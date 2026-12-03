@@ -1,0 +1,801 @@
+# Sprigphora: Technical Design Document
+
+| Field | Value |
+| --- | --- |
+| Status | Draft v0.2 |
+| Date | 2026-12-03 |
+| Based on | `docs/PRD.md` v0.8 |
+| Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
+
+The PRD says **what** Sprigphora does. This document says **how** we build it.
+When the two documents do not agree, the PRD wins for behavior, and this
+document wins for implementation. Requirement IDs (F-11, M-7, G-4, ...) refer
+to the PRD.
+
+Items marked **[Spike]** need a short test in M0 before we depend on them.
+Items marked **[Decided]** were design choices; §14 lists them and the reasons.
+
+## 1. MVP scope (summary)
+
+v1.0 = all P0 items of the PRD, plus F-9 (session restore), M-10 (front
+matter) and M-3 (GFM alerts). Hard rule: F-11, no passive edits.
+
+Not in v1.0, but the design keeps a seam for them: Live mode, Mermaid,
+outline, minimap, multiple workspaces per window, user theme files,
+rendered Markdown diff.
+
+## 2. Design rules
+
+1. **The UI thread only renders and handles input.** Parse, highlight
+   preparation, search, git, diff, file I/O and image decode run on the gpui
+   background executor. Results come back to the UI thread as versioned
+   snapshots.
+2. **Versioned results.** Each document has a version number. Each
+   background result carries the version it was made from. The UI drops a
+   result when its version is old.
+3. **Bytes are sacred (F-11).** The app writes a file only when the user
+   starts a save. Save writes the buffer text, and the encoder restores the
+   exact original byte form (BOM, line endings). Nothing else changes bytes.
+4. **Core logic has no gpui dependency.** Document, Markdown, git, diff,
+   search, theme and settings logic are plain Rust crates. They compile fast
+   and we test them without a window.
+5. **Traits at the edges.** File system watch, git and clock are behind
+   traits, so tests use fakes and run the same every time.
+6. **No code from Markforge or Moeka.** We study behavior only (PRD §4).
+
+## 3. Repository layout
+
+A Cargo workspace. Crate names use the `sprig-` prefix.
+
+```
+sprigphora/
+├── Cargo.toml                 workspace, shared dependency versions
+├── rust-toolchain.toml        pinned stable toolchain, edition 2024
+├── deny.toml                  cargo-deny: licenses, advisories, duplicates
+├── crates/
+│   ├── sprigphora/            bin: main, app init, menus, actions, keymap, window
+│   ├── sprig-ui/              gpui views: workspace view, tree, tabs, editor,
+│   │                          preview, git panel, diff view, search, status bar
+│   ├── sprig-document/        text buffer snapshot, file I/O, encoding, line endings, save
+│   ├── sprig-markdown/        pulldown-cmark → block model with source ranges
+│   ├── sprig-highlight/       Markdown token pass, code fence highlight → token ranges
+│   ├── sprig-workspace/       workspace model, file tree model, file index, watcher
+│   ├── sprig-search/          workspace search, Quick Open matcher
+│   ├── sprig-git/             GitBackend trait, git CLI backend, output parsers
+│   ├── sprig-diff/            line diff, word diff, side-by-side alignment
+│   ├── sprig-theme/           theme model, built-in themes, token styles
+│   ├── sprig-settings/        settings model, JSON load, validation
+│   └── sprig-test-support/    fixtures, fake watcher, fake git backend, helpers
+├── assets/
+│   ├── themes/                built-in theme JSON (embedded with include_str!)
+│   └── icons/
+├── fixtures/                  Markdown corpus, git output samples, golden images
+├── bundle/                    Info.plist, icons, build-app script (universal .app)
+└── docs/                      PRD.md, TDD.md
+```
+
+Dependency direction (an arrow means "uses"):
+
+```
+sprigphora → sprig-ui → { document, markdown, highlight, workspace,
+                          search, git, diff, theme, settings }
+markdown, highlight, diff, search, git, theme, settings, document: no gpui
+workspace: no gpui (uses notify behind a Watcher trait)
+```
+
+Only `sprig-ui` and `sprigphora` depend on gpui and gpui-component. If
+`sprig-ui` becomes slow to build, split it by feature (for example
+`sprig-ui-git`) later.
+
+## 4. Platform and dependencies
+
+| Area | Choice | Note |
+| --- | --- | --- |
+| Toolchain | Rust stable, edition 2024, pinned | `rust-toolchain.toml` |
+| UI | `gpui` + `gpui-component` | Pin exact versions (or git revisions). Use the gpui version that the chosen gpui-component release needs. Update on a schedule (R-2). |
+| Text | `ropey` | gpui-component `Input` stores text as `ropey::Rope`. A clone is cheap (shared nodes). |
+| Markdown | `pulldown-cmark` | See §6. |
+| Code highlight | gpui-component tree-sitter highlighter | **[Spike]** count the bundled languages (M-8 needs 40). **[Decided]** §14 C-4. |
+| Diff | `similar` | Line diff and word diff. |
+| Watch | `notify` (FSEvents) + own debouncer | §8. |
+| Search | `ignore`, `grep-searcher`, `grep-regex`, `grep-matcher` | §10. |
+| Fuzzy match | `nucleo-matcher` | Quick Open (T-6). |
+| Encoding | `encoding_rs`, `chardetng` | Detect non-UTF-8 files for read-only view (F-10). |
+| Settings | `serde`, `serde_json` (comments allowed) | §12. |
+| Errors | `thiserror` in libraries, `anyhow` in the app | |
+| Logs | `tracing`, `tracing-subscriber` | Log file in `~/Library/Logs/Sprigphora/`. No telemetry. |
+| Tests | `insta`, `proptest`, `tempfile`, `criterion` | §13. |
+| Mermaid (v1.1) | Ondine → SVG → `resvg` → image | §15. |
+
+License rule: all dependencies must be MIT, Apache-2.0, BSD, ISC, Zlib,
+Unicode or similar. `cargo-deny` in CI blocks GPL, LGPL and AGPL.
+`THIRD_PARTY_NOTICES.md` comes from `cargo-about` (or similar).
+
+## 5. Document model
+
+### 5.1 Ownership of text
+
+In v1.0, the source editor is gpui-component `Input` in code-editor mode.
+`Input` owns the live `ropey::Rope` while the user types.
+
+**[Decided] C-1.** `Input` is the single live text buffer. On
+each `InputEvent::Change`, the editor view takes a `Rope` clone (cheap) and
+gives it to the `Document` as a new snapshot with `version += 1`. All other
+parts (parse, preview, git gutter, search in open buffers) read snapshots,
+never the `Input` itself. In Read mode (no editor visible) the `Document`
+keeps the text without an `Input`.
+
+Reason: one buffer, no sync bugs between two ropes. For Live mode (v1.1),
+the custom element will own a rope in `sprig-document`, and the same
+snapshot interface stays.
+
+### 5.2 `Document` struct (sprig-document)
+
+```rust
+pub struct Document {
+    pub path: Option<PathBuf>,        // None for a new unsaved file
+    pub text: Rope,                   // latest snapshot (normalized to "\n")
+    pub version: u64,                 // +1 on every change
+    pub saved_version: u64,           // version at last load or save
+    pub format: ByteFormat,           // how to write the text back
+    pub disk: Option<DiskState>,      // what we last read or wrote
+    pub read_only: Option<ReadOnlyReason>,
+}
+
+pub struct ByteFormat {
+    pub bom: bool,                    // UTF-8 BOM present on load
+    pub line_ending: LineEnding,      // Lf or CrLf (Cr: read-only)
+    pub final_newline: bool,          // only recorded, never changed
+}
+
+pub struct DiskState {
+    pub mtime: SystemTime,
+    pub len: u64,
+    pub hash: u64,                    // xxh3 of the file bytes
+}
+```
+
+`is_dirty()` is `version != saved_version` **and** the text is not equal to
+the saved text. (Undo back to the saved state makes the tab clean again.
+Compare only when the length is equal, so the check stays cheap.)
+
+### 5.3 Load
+
+1. Read all bytes (on the background executor).
+2. If the bytes start with a UTF-8 BOM, record `bom = true` and remove it.
+3. Decode as UTF-8. If this fails, detect the encoding with `chardetng`,
+   decode with `encoding_rs`, and open read-only with a notice (F-10).
+4. Detect line endings. `"\n"` only → `Lf`. `"\r\n"` only → `CrLf`. Old Mac
+   `"\r"` only, or a mix → read-only with a notice. **[Decided] C-5.**
+5. Normalize to `"\n"` for the editor only if the M0 spike shows that
+   `Input` changes `"\r\n"`. **[Spike]** If `Input` keeps `"\r\n"`, keep the
+   text exactly as on disk, and skip normalize and restore.
+6. Files over 10 MB: open with large-file mode (§11.4).
+
+### 5.4 Save (F-4, F-11)
+
+1. If the document is clean, ⌘S does nothing. It does not write and it does
+   not touch the mtime.
+2. Check the disk: `stat` the path. If mtime or length is not equal to
+   `DiskState`, read and hash. If the hash changed, ask the user (overwrite,
+   reload, or cancel). Never overwrite an external change without asking.
+3. Encode: text → restore line endings (only if step 5 of §5.3 normalized
+   them) → add BOM if `bom` → bytes. This is the only transform, and it is
+   the exact inverse of load.
+4. Write atomically: temp file in the same folder (`.<name>.sprig-<rand>`),
+   `write_all`, `sync_all`, copy the file mode of the old file, `rename`
+   over the target. If the path is a symlink, write to the resolved target
+   path, so the link stays.
+5. Record the new `DiskState` and `saved_version`. Tell the watcher to
+   ignore the events from this write (§8.3).
+
+Known limit: rename breaks hard links. This is the same as most editors.
+Extended attributes are not kept in v1.0 (note in README).
+
+**F-11 invariant:** `encode(decode(bytes)) == bytes` for every file that
+opens editable. Tests in §13.3 check this.
+
+### 5.5 Undo
+
+`Input` has its own undo stack. v1.0 uses it. Markdown commands (E-10) and
+list continuation are edits through `Input`, so they are one undo step
+each. Live mode (v1.1) will need its own undo in `sprig-document`.
+
+## 6. Markdown model (sprig-markdown)
+
+### 6.1 Parser options
+
+`pulldown-cmark` with: `ENABLE_TABLES`, `ENABLE_FOOTNOTES`,
+`ENABLE_STRIKETHROUGH`, `ENABLE_TASKLISTS`, `ENABLE_GFM` (gives GFM alert
+kinds on block quotes, M-3), `ENABLE_YAML_STYLE_METADATA_BLOCKS` and
+`ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS` (front matter, M-10). Use
+`into_offset_iter()` to get the source byte range of each event.
+
+**[Spike]** pulldown-cmark does CommonMark autolinks (`<https://...>`) but,
+as far as we know, not GFM "extended autolinks" (bare `www.` and
+`https://` text). If this is still true, add our own pass on `Text` events
+that finds bare URLs with the GFM rules (M-2).
+
+### 6.2 Block model
+
+```rust
+pub struct MdDoc {
+    pub version: u64,
+    pub front_matter: Option<FrontMatter>,   // kind (Yaml|Toml) + range
+    pub blocks: Vec<Block>,                  // top-level blocks, in order
+    pub line_index: LineIndex,               // byte offset ↔ line
+    pub headings: Vec<HeadingRef>,           // for anchors (M-6), outline (v1.1)
+    pub footnotes: HashMap<String, BlockId>,
+}
+
+pub struct Block {
+    pub id: BlockId,
+    pub kind: BlockKind,          // Paragraph, Heading(level), Code{lang}, List{..},
+                                  // Item{task}, Quote{alert}, Table{align}, Html,
+                                  // FootnoteDef, Rule, ...
+    pub range: Range<usize>,      // source bytes
+    pub lines: Range<u32>,        // source lines
+    pub children: Vec<Block>,
+    pub inlines: Vec<Inline>,     // text, emphasis, strong, code, link, image, ...
+}
+```
+
+The block model is the single source for the preview, scroll sync, link
+anchors, and later the outline, Live mode and the rendered diff (PRD §9
+rule 2).
+
+### 6.3 Parse schedule
+
+- Parse the whole document on the background executor after a debounce of
+  about 100 ms from the last change (E-4).
+- pulldown-cmark is fast (roughly 1 ms for 100 KB on an M1, to confirm with
+  the benchmark). Full re-parse is the v1.0 plan. Incremental parse is an
+  optimization for later, only if P-5 fails.
+- One parse task per document at a time. A new change cancels the waiting
+  task. A result with an old version is dropped.
+
+## 7. Source editor and highlighting
+
+### 7.1 Editor view (sprig-ui)
+
+`EditorView` wraps a gpui-component `InputState` in code-editor mode with
+line numbers, soft wrap and current line highlight (E-7). It adds:
+
+- Markdown commands (E-10): bold, italic, code, link, heading level, list,
+  task, quote. Each command is one edit through the `Input` API.
+- List continuation on Enter (E-10): read the current line, insert the next
+  marker. Only on Enter, never on save.
+- Find and replace (E-8): use the `Input` search if it has regex and case
+  options. **[Spike]** If not, a find bar in `sprig-ui` that searches the
+  rope snapshot and sets selections.
+- Zoom (E-12): a font size multiplier in settings state, applied to the
+  editor and the preview.
+- Git gutter marks (G-4): see §9.6.
+
+### 7.2 Markdown source highlighting (M-7, M-9, A-3a)
+
+gpui-component `Input` highlights with its own tree-sitter
+`SyntaxHighlighter` and a `HighlightTheme`. Its style type is gpui
+`HighlightStyle`, which can set color, background, font weight, italic,
+underline and strikethrough. That is enough for A-3a. But (in 0.5.x) there
+is no public API to add our own highlight ranges.
+
+The M0 spike tries these paths, in this order. **[Decided] C-2.**
+
+1. **Custom queries (no fork).** Register our own Markdown language entry
+   in the gpui-component language registry, with the `markdown` and
+   `markdown_inline` tree-sitter grammars and our own highlight queries.
+   The queries give capture names such as `md.heading.marker.1`,
+   `md.strong`, `md.link.url`. The theme maps each name to a style. This
+   covers most of M-7, because `markdown_inline` has emphasis, strong,
+   code spans, links, images and strikethrough.
+2. **Small patch.** If the registry cannot take our queries or capture
+   names, vendor gpui-component and add one hook: an optional
+   `HighlightProvider` that returns `Vec<(Range<usize>, HighlightStyle)>`
+   for a visible range. Our provider uses `sprig-highlight` tokens. Offer
+   the patch upstream.
+3. **Custom element.** If neither works, build our own editor element
+   before M1 (PRD §5). This is the largest cost, but Live mode needs a
+   custom element later anyway.
+
+`sprig-highlight` keeps the token list (`MdToken` enum: heading marker and
+text for H1–H6, emphasis, strong, strike, code, link text/url/title, image,
+list marker, task open/done, quote, table pipe/header, HTML, footnote,
+front matter, syntax marker). The theme keys in A-3a are the same enum.
+
+Front matter (M-10): an injection of the YAML or TOML grammar into the front
+matter range, if the registry supports injections. **[Spike]**
+
+M-9: tree-sitter re-parses only the changed region. That part is in
+gpui-component. If we use path 2, the provider computes tokens only for
+the visible range plus a margin, from the last block model, and patches
+tokens of changed lines with a fast line-local scan.
+
+### 7.3 Code fences (M-8)
+
+The editor uses tree-sitter language injection for fenced code (path 1),
+or the provider calls the gpui-component highlighter per fence (path 2).
+The preview uses the same highlighter (§9.1), so colors are the same in
+both views.
+
+## 8. Workspace, file tree and file watching
+
+### 8.1 Workspace model (sprig-workspace)
+
+One workspace per window in v1.0 (W-1). Data:
+
+- `root: PathBuf` (canonical path).
+- `tree: FileTree`: nodes with `name`, `kind`, `children: Option<Vec<NodeId>>`
+  (`None` = not loaded yet, lazy load, W-4), git badge, change dot.
+- `file_index`: a flat list of all files (respect `.gitignore`), for Quick
+  Open (T-6). Built on the background executor with `ignore::WalkParallel`,
+  then kept up to date from watch events.
+
+v1.1 (W-2, W-3): a window holds `Vec<Workspace>`. Keep tab and pane state
+in a `WorkspaceState` struct now, so v1.1 only adds the list.
+
+### 8.2 Watcher
+
+```rust
+pub trait Watcher: Send + Sync {
+    fn watch(&self, root: &Path) -> Result<WatchHandle>;
+}
+pub enum FsEvent { Created(PathBuf), Removed(PathBuf), Modified(PathBuf),
+                   Renamed { from: PathBuf, to: PathBuf }, Rescan(PathBuf) }
+```
+
+The real implementation uses `notify` with the FSEvents backend, one
+recursive watch per workspace root. A debouncer collects events for 100 ms
+and gives one batch. The fake implementation in `sprig-test-support` lets
+tests send batches by hand.
+
+Batch handling (W-7, F-5):
+
+- **Tree:** for each path, update only the loaded part of the tree. Keep
+  expansion and selection. On `Rescan` (FSEvents dropped events), reload
+  that subtree from disk.
+- **Open documents:** see §8.3.
+- **Git:** events under `.git/` are not shown in the tree. Changes to
+  `.git/index`, `.git/HEAD` and `.git/refs/**` start a git refresh (§9.4).
+  Events in `.git/objects/` are ignored.
+
+### 8.3 External changes to open files (F-5)
+
+1. On an event for an open file, `stat` it. If mtime and length are equal
+   to `DiskState`, ignore it.
+2. **Own writes:** after our own save, `DiskState` already has the new
+   mtime, length and hash, so step 1 drops our own events.
+3. Otherwise read and hash. If the hash is equal, update `DiskState` only
+   (a `touch` is not a change).
+4. If the document is clean: reload. Keep the cursor and scroll at the
+   same line numbers (clamped). Reload does not change the file (F-11).
+5. If the document is dirty: show a bar in the tab: "This file changed on
+   disk. Reload / Keep mine / Compare". Compare opens the source diff of
+   disk vs. buffer (uses §9.5).
+6. If the file was deleted: mark the tab "deleted on disk". Keep the
+   buffer. Save creates the file again.
+
+## 9. Rendering
+
+### 9.1 Preview (E-1 to E-4, M-1 to M-6, M-10)
+
+**[Decided] C-3.** Our own preview renderer, built from the
+block model with gpui elements, not gpui-component `TextView`. Reasons:
+
+- Scroll sync (E-3, P0) needs to know the screen position of each source
+  block. Our renderer records this; `TextView` parses the Markdown itself
+  and does not give source positions.
+- Token styles (A-3a), GFM alerts, front matter, footnotes and relative
+  image paths need full control.
+- Live mode and the rendered diff (v1.1) need the same block renderer.
+
+Cost: more work in M0/M1 than `TextView`. We reuse gpui-component parts
+where they fit (scroll bars, the code highlighter, text styles).
+
+Structure:
+
+- `PreviewView` holds the last `MdDoc` and a gpui `list()` element (variable
+  height, virtual: it lays out only visible blocks). One list item = one
+  top-level block. This keeps big documents fast (P-4).
+- Each block renders to gpui elements: `StyledText` with highlight runs
+  for inline styles, `div` grids for tables, a checkbox glyph for tasks
+  (read-only in v1.0), a colored bar and icon for alerts, a dim collapsible
+  box for front matter.
+- Code fences: the gpui-component highlighter on the background executor;
+  cache by `(lang, code hash, theme id)`.
+- Images (M-5): resolve relative paths from the document folder. Load and
+  decode on the background executor. Remote images use an HTTP client on
+  the background executor, with a size limit and a cache. The setting
+  `preview.block_remote_images` stops all remote loads. Use gpui `img()`
+  with the decoded image.
+- Links (M-6): ⌘-click. Relative `.md` path → open in a tab. `#anchor` →
+  scroll to the heading (GitHub slug rules). URL → `open` in the browser.
+- Raw HTML (v1.0): show it as dim source text. No HTML rendering, no
+  scripts (M-4 is v1.1).
+
+On a new `MdDoc`, the list keeps its scroll anchor (block id + offset
+inside the block), so the view does not jump.
+
+### 9.2 Scroll sync (E-3)
+
+- Map: source line → block (from `Block.lines`). Preview: block → y range
+  (from list layout).
+- Editor scrolls → find the block at the top visible source line → find the
+  fraction inside the block → scroll the preview to the same fraction of
+  that block's y range. The other direction is the same in reverse.
+- Avoid loops: the side the user scrolls is the "driver" for 150 ms. Scroll
+  events from the other side are ignored in that time.
+- Blocks that are not laid out yet: the gpui list estimates heights; sync
+  is approximate there and becomes exact after layout.
+
+### 9.3 View modes and splits (E-1 to E-2c)
+
+`DocumentView` holds the mode (`Read`, `SplitV`, `SplitH`), the split
+fraction (default 0.5 for `SplitV`, preview 0.3 for `SplitH`), and the side
+order. The divider is a drag handle with a minimum size per side;
+double-click resets. All of this state goes into the session file (F-9).
+The editor `Input` is created when a split mode is first used, and kept
+while the tab is open.
+
+### 9.4 Git status in the UI (G-2, G-3, W-6)
+
+`GitStore` (in `sprig-ui`, one per window) keeps the last `RepoStatus` per
+repository. Tree badges, folder dots, the Git panel and the status bar read
+from it. Refresh triggers: file events (§8.2), window focus, and after each
+git write. Refresh rules:
+
+- One status job per repository at a time.
+- A trigger while a job runs sets a "dirty" flag. When the job ends, one
+  more job runs. So a burst of events makes at most two jobs.
+- Folder dots: computed from the status list when it arrives (walk up the
+  parent paths), not on each render.
+
+### 9.5 Diff view (G-7, G-8, G-10)
+
+- Get both sides as text (§10.3), compute the diff in `sprig-diff` on the
+  background executor.
+- Side by side (G-7): two columns, aligned rows. Where one side has no
+  line, show an empty filler row. Word-level changes inside changed line
+  pairs are highlight runs.
+- Inline (G-8): one column with `-` and `+` rows.
+- Rows have one fixed height (no soft wrap in the diff view), so the view
+  uses gpui `uniform_list` and stays fast on big files (P-4).
+- Targets in v1.0: working tree vs. index, index vs. HEAD, working tree vs.
+  HEAD. "Working tree" means the buffer text if the file is open and dirty.
+
+### 9.6 Gutter marks (G-4)
+
+After a debounce (300 ms) from a change, diff the buffer snapshot against
+the index blob (or HEAD if the file is not in the index) on the background
+executor. The result is a list of line ranges with `Added`, `Modified`,
+`Deleted`. **[Spike]** How to draw marks in the `Input` gutter: the
+gpui-component diagnostics API only draws wavy underlines. If there is no
+gutter hook, draw a thin column next to the `Input` that scrolls with it,
+or add the hook in the vendored patch (§7.2 path 2).
+
+## 10. Git backend (sprig-git)
+
+### 10.1 Trait
+
+```rust
+#[async_trait]   // or plain async fn in trait, edition 2024
+pub trait GitBackend: Send + Sync {
+    async fn discover(&self, path: &Path) -> Result<Option<RepoInfo>>;
+    async fn status(&self, repo: &RepoId) -> Result<RepoStatus>;
+    async fn blob(&self, repo: &RepoId, rev: BlobRev, path: &Path) -> Result<Option<Vec<u8>>>;
+    async fn branches(&self, repo: &RepoId) -> Result<Vec<Branch>>;
+    async fn stage(&self, repo: &RepoId, paths: &[PathBuf]) -> Result<()>;
+    async fn unstage(&self, repo: &RepoId, paths: &[PathBuf]) -> Result<()>;
+    async fn discard(&self, repo: &RepoId, paths: &[PathBuf]) -> Result<()>;
+    async fn commit(&self, repo: &RepoId, msg: &CommitMessage, amend: bool) -> Result<Oid>;
+    async fn create_branch(&self, repo: &RepoId, name: &str, start: Option<&str>) -> Result<()>;
+    async fn switch_branch(&self, repo: &RepoId, name: &str) -> Result<()>;
+    async fn delete_branch(&self, repo: &RepoId, name: &str, force: bool) -> Result<()>;
+    async fn fetch(&self, repo: &RepoId, progress: ProgressSink) -> Result<()>;
+    async fn pull(&self, repo: &RepoId, progress: ProgressSink) -> Result<()>;
+    async fn push(&self, repo: &RepoId, set_upstream: bool, progress: ProgressSink) -> Result<()>;
+}
+```
+
+`CliGitBackend` is the v1.0 implementation. `FakeGitBackend` (in
+`sprig-test-support`) holds state in memory for UI tests. A `gix` backend
+for reads can come later if profiling shows a need (PRD §5).
+
+### 10.2 Finding git
+
+- macOS GUI apps get a short `PATH`. At startup, on the background
+  executor, run the login shell once (`$SHELL -l -c 'command -v git'`) with
+  a 2 s timeout. Then also try `/opt/homebrew/bin/git`, `/usr/local/bin/git`.
+  A setting `git.path` overrides all of this.
+- For `/usr/bin/git`: first run `xcode-select -p`. If it fails, the Command
+  Line Tools are not installed; do not run `/usr/bin/git` (it opens the
+  Apple install dialog). Git features are off, with a message (PRD §5).
+- Run `git --version`. Below 2.30: git features off, with a message (R-5).
+
+### 10.3 Running commands
+
+- Every command: `git -C <repo>` with `--no-pager`, `-c color.ui=false`,
+  `-c core.quotepath=false`, env `LC_ALL=C`, `GIT_TERMINAL_PROMPT=0`.
+  Read commands also set `GIT_OPTIONAL_LOCKS=0`, so status does not fight
+  with the user's terminal for `index.lock`.
+- Inherit the rest of the environment. macOS gives GUI apps
+  `SSH_AUTH_SOCK`, so the SSH agent works. HTTPS uses the user's
+  credential helper (G-18). There are no interactive prompts in v1.0; an
+  auth error shows the git message and a hint.
+- Status: `git status --porcelain=v2 --branch -z --untracked-files=all`.
+  The parser reads branch, upstream, ahead/behind, and entries (ordinary,
+  renamed, unmerged, untracked, ignored). (G-2, G-3)
+- Blobs: one long-lived `git cat-file --batch` process per repository for
+  `HEAD:path` and `:path` (index). This is much faster than one process
+  per blob. Restart it if it dies.
+- Diff: we do not parse `git diff` output. We get both blobs and diff them
+  in `sprig-diff`. This gives one code path for the diff view, the gutter
+  and dirty buffers.
+- Write commands go through a per-repository queue: one at a time, in
+  order. Reads can run in parallel with each other.
+- Remote commands: `--progress`; read stderr line by line (split on `\r`
+  and `\n`) and send progress to the UI. Cancel kills the process. (G-17,
+  G-18)
+- Pull uses the user's git config (`pull.rebase`, `pull.ff`).
+- Discard (G-14) after confirm: tracked file → `git restore --worktree`
+  (and `--staged` when the user asks); untracked file → move to Trash, not
+  delete.
+
+### 10.4 Repository discovery (G-1)
+
+`git rev-parse --show-toplevel --absolute-git-dir` for each workspace root
+and for each open file outside a workspace. Cache by folder. Support many
+repositories in one window (nested repos and submodules show as separate
+repos).
+
+## 11. Performance approach (PRD §8.1)
+
+### 11.1 Threads
+
+- UI thread: input, layout, paint. No file I/O, no process spawn, no parse.
+- Background executor: everything else. Results go back with
+  `cx.spawn` / `update`.
+- Work that a new change makes old is cancelled (drop the task) or its
+  result is dropped by version check.
+
+### 11.2 Start time (P-1)
+
+- Show the window first, then restore the session. Load file text and tree
+  roots in parallel on the background executor.
+- Load the theme and settings synchronously (small files), so the first
+  frame has the right colors.
+- Find git and build the file index after the first frame.
+
+### 11.3 Frame time (P-2, P-4, P-8)
+
+- Virtual lists everywhere: preview (`list`), diff (`uniform_list`), tree
+  and search results (`uniform_list`).
+- Cache heavy results by content hash (code fence highlight, images,
+  diffs).
+- No timers that redraw when nothing changes (P-8). Cursor blink comes
+  from `Input`; check its idle cost in the M0 spike.
+
+### 11.4 Large files (P-3)
+
+Over 5 MB: preview updates only on save or a manual command; git gutter
+off. Over 10 MB: also no Markdown inline styles; show a notice. Limits are
+settings.
+
+### 11.5 Measure
+
+- `criterion` benchmarks: parse 100 KB and 1 MB, block model build, token
+  pass, diff of 1 MB with 1% changes, git status parse of 100,000 entries,
+  search in a 10,000-file fixture.
+- `tracing` spans with timing on key paths (open, parse, save, status).
+  In dev builds, export to Instruments with signposts.
+- Typing latency (P-2): a dev-only overlay that logs key event time to
+  frame present time; check by hand on an M1 before each release.
+
+## 12. Themes and settings
+
+### 12.1 Theme model (sprig-theme)
+
+```rust
+pub struct Theme {
+    pub id: String, pub name: String, pub appearance: Appearance, // Light | Dark
+    pub ui: UiColors,                       // maps to gpui-component ThemeColor
+    pub syntax: HashMap<String, TokenStyle>,// code highlight capture names
+    pub markdown: HashMap<MdToken, TokenStyle>, // A-3a
+    pub diff: DiffColors,                   // added, removed, word marks, filler
+    pub git: GitColors,                     // badges, gutter marks
+}
+pub struct TokenStyle {
+    pub fg: Option<Hsla>, pub bg: Option<Hsla>,
+    pub weight: Option<FontWeight>, pub italic: Option<bool>,
+    pub underline: Option<bool>, pub strikethrough: Option<bool>,
+}
+```
+
+- Built-in themes (A-1) are JSON files in `assets/themes/`, embedded with
+  `include_str!`. They use the same loader that user themes will use in
+  v1.1 (A-3), so the file format gets tested from day one.
+- Missing keys fall back to the base light or dark theme (A-5 is v1.1, but
+  the fallback code is needed for the built-ins anyway).
+- Apply: set the gpui-component theme global and our `ActiveTheme` global,
+  then refresh windows. The editor highlight theme and the preview read
+  token styles from `ActiveTheme`.
+- Appearance (A-2): light, dark, or follow macOS. gpui gives the window
+  appearance and a change callback.
+
+### 12.2 Settings (sprig-settings)
+
+- File: `~/Library/Application Support/Sprigphora/settings.json`. JSON with
+  `//` comments allowed.
+- Typed struct with `serde` defaults for every field. Unknown keys: warn,
+  do not fail.
+- K-1: ⌘, opens the file in a tab. On save (ours or external, via the
+  watcher), parse and apply. K-2: on error, keep the last good settings and
+  show the error with the line number.
+- The app never writes to `settings.json` by itself (F-11 also covers
+  this file). Defaults live in code. A "show default settings" command
+  opens a read-only tab.
+
+### 12.3 Session state (F-9)
+
+- File: `~/Library/Application Support/Sprigphora/session.json`. This is
+  app state, not user text, so the app writes it.
+- Content: windows (frame, workspace root), tabs (path, mode, split
+  fraction and order, cursor, scroll anchor), active tab, recent files and
+  workspaces (F-7).
+- Write: debounced 1 s after a change, and on quit. Atomic write.
+- Restore: skip missing files with a notice. Restore never writes a
+  document file.
+
+### 12.4 UI text
+
+All UI strings are in one module, `sprig-ui/src/strings.rs`, so that
+translation is easy later (PRD §2.2).
+
+## 13. Test strategy
+
+### 13.1 Layers
+
+| Layer | What | Tools | Runs |
+| --- | --- | --- | --- |
+| Unit | Pure logic in core crates | `cargo test` | Every push |
+| Snapshot | Block model, tokens, git parsers, diff output | `insta` | Every push |
+| Property | F-11 round trip, line endings, diff invariants | `proptest` | Every push |
+| Git integration | `CliGitBackend` against real temp repos | `tempfile` + system git | Every push (macOS) |
+| UI / end-to-end | Views, actions, keys, flows, headless | gpui `TestAppContext`, `VisualTestContext` | Every push (macOS) |
+| Screenshot | A few: themes, preview, diff | Real window + image compare | Every push (macOS), small set |
+| Benchmark | P-2, P-3, P-5, P-6 paths | `criterion` | Main branch; warn on regression |
+| Manual smoke | What automation cannot cover | Checklist in `docs/` | Before each release |
+
+### 13.2 UI and end-to-end tests (most e2e coverage)
+
+We test the app the same way Zed tests its own UI: with gpui's test
+support, in Rust, with no real window server.
+
+- Enable the gpui `test-support` feature in `dev-dependencies`.
+- Tests use `#[gpui::test]`. They create the app state and a window
+  (`cx.add_window(...)`, then `VisualTestContext`), send keys
+  (`cx.simulate_keystrokes("cmd-s")`), dispatch actions, run all ready
+  tasks (`cx.run_until_parked()`), and move the fake clock
+  (`cx.executor().advance_clock(...)`) for debounces.
+- The test executor is deterministic, so tests do not depend on timing.
+- Real files in a `tempfile` folder; the fake `Watcher` and
+  `FakeGitBackend` from `sprig-test-support`, so events come exactly when
+  the test sends them.
+- Assertions read view and model state (open tabs, dirty flags, preview
+  blocks, selected tree node, file bytes on disk), not pixels.
+
+Example flows (one test each, at minimum):
+
+1. Open workspace → tree loads → open file → tab shows → no write to disk.
+2. Type → dirty dot → ⌘S → bytes on disk equal buffer → clean.
+3. External change, clean buffer → reload, cursor kept.
+4. External change, dirty buffer → bar shows → each choice does the right
+   thing.
+5. Close dirty tab / quit → guard shows (F-6).
+6. Mode cycle ⌘E, swap ⌥⌘E, divider drag and reset.
+7. Scroll sync both ways.
+8. Quick Open, workspace search stream and open at match.
+9. Git panel: stage, unstage, commit, branch switch (fake backend).
+10. Session restore: quit → start → same tabs, modes, cursors.
+
+### 13.3 F-11 tests (no passive edits)
+
+These tests are required and block a merge when they fail.
+
+- **Round trip corpus:** for each file in `fixtures/roundtrip/` (LF, CRLF,
+  BOM, no final newline, trailing spaces, tabs, unaligned tables, mixed
+  list markers, NFD Unicode, very long lines): load → save (forced) →
+  bytes are identical.
+- **Property:** random UTF-8 text with random line ending style, BOM and
+  final newline: `encode(decode(b)) == b`.
+- **No write without edit:** open, switch modes, scroll, reload, restore
+  session, run git status → file mtime and bytes do not change.
+- **Edit locality:** type one character → the saved file differs from the
+  original only at that position.
+- **UI level:** an e2e test that runs flows 1–10 and checks the hash of
+  every fixture file at the end.
+
+### 13.4 Git integration tests
+
+- Each test makes a temp repo with the real `git` CLI, makes the needed
+  state (commits, branches, staged files, conflicts, renames, unicode
+  paths), then calls `CliGitBackend`.
+- Remote tests use a local bare repo as `origin` (no network).
+- Parser snapshot tests use saved `porcelain=v2` output from several git
+  versions (2.30, Apple git, latest), stored in `fixtures/git/`.
+- CI runs the integration tests with the git that the macOS runner has,
+  plus a job with git 2.30 built from source (cached), to check R-5.
+
+### 13.5 Screenshot tests (few)
+
+- Scope: each built-in theme × (Read mode, Split mode) with one fixture
+  document that has every token type; the side-by-side diff view; GFM
+  alerts and front matter. About 8 images.
+- These need real rendering (Metal), so they run on a macOS runner with a
+  real window, not on the gpui test platform. **[Spike]** pick the capture
+  method in M0: render offscreen through gpui if it can, else capture the
+  window with CoreGraphics.
+- Compare with a tolerance (perceptual diff), because fonts and GPUs give
+  small pixel changes. Golden images are in `fixtures/golden/`. An env var
+  (`SPRIG_UPDATE_GOLDEN=1`) writes new goldens; a person reviews them in the
+  PR.
+
+### 13.6 Why not XCUITest or Appium
+
+gpui gives only limited macOS accessibility data, so XCUITest and Appium
+cannot find most controls. Such tests are fragile and slow. We do not use
+them. The gpui headless tests cover the flows, and the manual checklist
+covers the rest.
+
+### 13.7 Manual smoke checklist (before each release)
+
+Real FSEvents from other apps (Finder, VS Code, `git checkout`), Finder
+"Open With", drag and drop, command-line open, VoiceOver labels, Reduce
+motion and Increase contrast, push and pull with SSH and HTTPS remotes,
+first start on a Mac without Command Line Tools, typing latency (P-2) on an
+M1 and an Intel Mac.
+
+### 13.8 CI (GitHub Actions)
+
+- `macos-latest` (arm64): `cargo fmt --check`, `cargo clippy -D warnings`,
+  `cargo test --workspace`, `cargo deny check`, screenshot tests, release
+  build of a universal binary (`aarch64` + `x86_64` + `lipo`) and `.app`
+  bundle.
+- Benchmarks on `main` only. Warn (do not fail) on a regression over 10%.
+
+## 14. Design decisions
+
+These choices were accepted on 2026-12-03.
+
+| ID | Question | Options | Decision |
+| --- | --- | --- | --- |
+| C-1 | Who owns the live text? | (a) `Input` rope, `Document` keeps snapshots; (b) own rope in `Document`, mirrored into `Input` | (a): one buffer, no sync bugs. Live mode (v1.1) moves ownership to `sprig-document` behind the same snapshot API. |
+| C-2 | How to get M-7 styles into `Input`? | (1) own tree-sitter queries, (2) small vendored patch with a highlight hook, (3) custom editor element | Spike (1) first, then (2). Use (3) only if both fail. |
+| C-3 | Preview renderer | (a) own renderer from the block model; (b) gpui-component `TextView` | (a): needed for scroll sync, token styles, alerts, and later Live mode and rendered diff. |
+| C-4 | Code fence highlighter | (a) gpui-component tree-sitter highlighter; (b) `syntect` + `two-face` | (a) if it has 40+ languages: one highlighter and one theme format for editor and preview. Else (b) for the preview only. |
+| C-5 | Files with mixed or `\r`-only line endings | (a) open read-only with a notice; (b) keep a per-line ending table and restore it on save | (a) for v1.0: rare files, zero F-11 risk. (b) later if users ask. |
+| C-6 | Crate layout | (a) core crates + one `sprig-ui` crate (§3); (b) one crate per feature with UI inside | (a): fast core tests, simple start. Split `sprig-ui` later if build time grows. |
+
+## 15. Seams for v1.1
+
+| Feature | Seam in v1.0 |
+| --- | --- |
+| Live mode | Block model with source ranges (§6); snapshot API on `Document` (§5.1); preview block renderer (§9.1). |
+| Mermaid | Preview block renderer has a `Code{lang}` path with an async image slot (same as images). v1.1 pipeline: Ondine compiles the source to SVG, we set theme colors and the app font in the SVG, `resvg` rasterizes it at the display scale on a background worker. Cache by hash of (source, theme, scale). One job queue per window with a limit; drop stale jobs when the source changes. |
+| Outline | `MdDoc.headings` (§6.2). |
+| Minimap | Token list from `sprig-highlight`; gutter mark list (§9.6). |
+| Multiple workspaces | `WorkspaceState` struct per workspace (§8.1). |
+| User themes | Built-ins already use the JSON loader (§12.1). |
+| Rendered diff | Block model + `sprig-diff` word diff. |
+| Blame, history | `GitBackend` trait gets new methods; CLI impl adds parsers. |
+
+## 16. Milestone mapping
+
+| Milestone | Technical work |
+| --- | --- |
+| M0 | Workspace setup, CI, `cargo-deny`. App shell, tree, Read and Split modes, settings, two themes. **Spikes:** C-2 highlight path, `Input` line-ending behavior, gutter hook, find/replace options, language count (C-4), autolinks, screenshot capture, idle CPU. |
+| M1 | Document load/save with F-11 tests, tabs, Quick Open, M-7 highlighting, code fences, find/replace, watcher and reload, session restore. |
+| M2 | Workspace search. |
+| M3 | `CliGitBackend` reads, status, badges, gutter, source diff views. |
+| M4 | Git writes, progress, errors. |
+| v1.0 | Benchmarks against §8.1, accessibility pass, manual checklist, tagged source release. |
