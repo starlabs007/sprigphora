@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.2 |
+| Status | Draft v0.3 (S-01 result) |
 | Date | 2026-12-03 |
 | Based on | `docs/PRD.md` v0.8 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -14,6 +14,10 @@ to the PRD.
 
 Items marked **[Spike]** need a short test in M0 before we depend on them.
 Items marked **[Decided]** were design choices; §14 lists them and the reasons.
+
+Name note: in this document, `Input` means the gpui-component code editor.
+In gpui-component 0.12 that is `EditorState` (state) and `Editor` (element),
+from `gpui-base`.
 
 ## 1. MVP scope (summary)
 
@@ -92,9 +96,10 @@ Only `sprig-ui` and `sprigphora` depend on gpui and gpui-component. If
 | Area | Choice | Note |
 | --- | --- | --- |
 | Toolchain | Rust stable, edition 2024, pinned | `rust-toolchain.toml` |
-| UI | `gpui` + `gpui-component` | Pin exact versions (or git revisions). Use the gpui version that the chosen gpui-component release needs. Update on a schedule (R-2). |
+| UI | `gpui` + `gpui-component` | Pin exact versions (or git revisions). Use the gpui version that the chosen gpui-component release needs. Update on a schedule (R-2). S-01 used `gpui-component` =0.12.0, `gpui-base` =0.12.0, `gpui-pre` 0.3.15 (through `gpui-kit` =0.12.0). |
 | Text | `ropey` | gpui-component `Input` stores text as `ropey::Rope`. A clone is cheap (shared nodes). |
 | Markdown | `pulldown-cmark` | See §6. |
+| Markdown source grammar | `tree-sitter-md` 0.5 (block and inline grammars) | Source highlighting only, §7.2. MIT. |
 | Code highlight | gpui-component tree-sitter highlighter | **[Spike]** count the bundled languages (M-8 needs 40). **[Decided]** §14 C-4. |
 | Diff | `similar` | Line diff and word diff. |
 | Watch | `notify` (FSEvents) + own debouncer | §8. |
@@ -274,49 +279,80 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
 
 ### 7.2 Markdown source highlighting (M-7, M-9, A-3a)
 
-gpui-component `Input` highlights with its own tree-sitter
-`SyntaxHighlighter` and a `HighlightTheme`. Its style type is gpui
-`HighlightStyle`, which can set color, background, font weight, italic,
-underline and strikethrough. That is enough for A-3a. But (in 0.5.x) there
-is no public API to add our own highlight ranges.
+**[Decided] C-2** (spike S-01, issue #2, code and numbers in
+`spikes/s01-md-highlight/`): keep the gpui-component editor and install our
+own highlighter. No fork, no vendored patch, no custom element in v1.0.
 
-The M0 spike tries these paths, in this order. **[Decided] C-2.**
+gpui-component 0.12 has a public seam for this:
+`EditorState::set_highlighter_factory(InputHighlighterFactory)` installs an
+app-owned `InputHighlighter` (`update`, `styles`, `fold_ranges`). `styles`
+returns `Vec<(Range<usize>, HighlightStyle)>` for the range the editor
+paints. gpui `HighlightStyle` sets color, background, font weight, italic,
+underline and strikethrough, so A-3a is complete.
 
-1. **Custom queries (no fork).** Register our own Markdown language entry
-   in the gpui-component language registry, with the `markdown` and
-   `markdown_inline` tree-sitter grammars and our own highlight queries.
-   The queries give capture names such as `md.heading.marker.1`,
-   `md.strong`, `md.link.url`. The theme maps each name to a style. This
-   covers most of M-7, because `markdown_inline` has emphasis, strong,
-   code spans, links, images and strikethrough.
-2. **Small patch.** If the registry cannot take our queries or capture
-   names, vendor gpui-component and add one hook: an optional
-   `HighlightProvider` that returns `Vec<(Range<usize>, HighlightStyle)>`
-   for a visible range. Our provider uses `sprig-highlight` tokens. Offer
-   the patch upstream.
-3. **Custom element.** If neither works, build our own editor element
-   before M1 (PRD §5). This is the largest cost, but Live mode needs a
-   custom element later anyway.
+Do not use gpui-component injection layers for Markdown. Every paragraph is
+an injection, and gpui-component runs the injection query over the whole
+document on every edit, with size caps (4096 combined ranges, 512 KB, 16k
+lazy layers). In S-01 this gave 56–177 ms per keystroke at 1 MB, and inline
+styles were lost after about 250 KB. gpui-component's own `markdown`
+language took 373 ms.
+
+`MdHighlighter` (in `sprig-ui`, uses `sprig-highlight`):
+
+1. **On each edit:** incremental parse of the tree-sitter-md **block**
+   grammar only, with our block query (`md.*` capture names). Through
+   gpui-component's `SyntaxHighlighter` with a language entry that has no
+   injections, or tree-sitter directly.
+2. **On `styles(range)`:** walk the block tree for the range. Parse each
+   `inline` and `pipe_table_cell` node with the inline grammar (included
+   ranges skip `block_continuation`, so `> ` and list indents are not
+   inline text). Highlight fenced code (§7.3) and front matter (M-10: YAML
+   for `---`, TOML for `+++`) with the gpui-component highlighter for that
+   language. Cache each result by content hash, with positions relative to
+   the node, so an edit elsewhere keeps the cache. Bound the cache.
+3. **Merge:** lay the inline and code runs over the block runs, field by
+   field (strong inside a heading keeps the heading color and adds bold).
+4. **Resolve:** our style table maps `md.*` names to `TokenStyle` from
+   `ActiveTheme` (A-3a). Other names (code) use the code highlight theme.
+   The editor's own resolver knows only 41 fixed names, so our highlighter
+   ignores it.
+
+S-01 numbers (release build, typing in the middle of the file): 1 MB,
+keystroke p50 0.48 ms, p95 0.85 ms, visible styles 0.21 ms; 10 MB,
+keystroke p95 12 ms. Every M-7 token was styled in the real editor window.
 
 `sprig-highlight` keeps the token list (`MdToken` enum: heading marker and
 text for H1–H6, emphasis, strong, strike, code, link text/url/title, image,
-list marker, task open/done, quote, table pipe/header, HTML, footnote,
-front matter, syntax marker). The theme keys in A-3a are the same enum.
+image alt, list marker, task open/done, quote, quote marker, table
+pipe/header/delimiter, HTML, footnote, alert label, front matter, escape,
+code block, code info string, syntax marker). The theme keys in A-3a are
+the same enum. The queries map capture names to this enum.
 
-Front matter (M-10): an injection of the YAML or TOML grammar into the front
-matter range, if the registry supports injections. **[Spike]**
+Notes from S-01:
 
-M-9: tree-sitter re-parses only the changed region. That part is in
-gpui-component. If we use path 2, the provider computes tokens only for
-the visible range plus a margin, from the last block model, and patches
-tokens of changed lines with a fast line-local scan.
+- tree-sitter-md has no footnote node. `[^x]` is a shortcut link whose text
+  starts with `^`: match it with a query predicate. GFM alert labels
+  (`[!NOTE]`, M-3) are the same.
+- In the block tree, `inline` nodes also have anonymous punctuation
+  children. Exclude only `block_continuation` from the inline parse.
+- Overlapping captures merge field by field; later patterns win. Put
+  general patterns first and syntax markers last.
+
+To do in M1 (not covered by S-01):
+
+- **First parse off the UI thread.** A full parse takes 200 ms at 1 MB
+  (P-3). Show the text first; apply styles when the background parse ends.
+  Keep a sync time budget per edit (about 2 ms) with a background reparse
+  above a size limit, for slower Macs and large files (§11.4).
+- Theme change: rebuild or re-read the style table, then repaint.
+- Fold ranges: none in v1.0 (E-11 is P2).
 
 ### 7.3 Code fences (M-8)
 
-The editor uses tree-sitter language injection for fenced code (path 1),
-or the provider calls the gpui-component highlighter per fence (path 2).
-The preview uses the same highlighter (§9.1), so colors are the same in
-both views.
+The editor highlights each fence lazily with the gpui-component highlighter
+for its info string, cached by content (§7.2 step 2). The preview uses the
+same highlighter (§9.1), so colors are the same in both views. The language
+count is spike S-05 (C-4).
 
 ## 8. Workspace, file tree and file watching
 
@@ -471,7 +507,9 @@ executor. The result is a list of line ranges with `Added`, `Modified`,
 `Deleted`. **[Spike]** How to draw marks in the `Input` gutter: the
 gpui-component diagnostics API only draws wavy underlines. If there is no
 gutter hook, draw a thin column next to the `Input` that scrolls with it,
-or add the hook in the vendored patch (§7.2 path 2).
+or add the hook in a vendored patch. Note from S-01: gpui-component 0.12
+has `LineDecorationProvider` and configurable gutter columns; check these
+first (spike S-03).
 
 ## 10. Git backend (sprig-git)
 
@@ -770,7 +808,7 @@ These choices were accepted on 2026-12-03.
 | ID | Question | Options | Decision |
 | --- | --- | --- | --- |
 | C-1 | Who owns the live text? | (a) `Input` rope, `Document` keeps snapshots; (b) own rope in `Document`, mirrored into `Input` | (a): one buffer, no sync bugs. Live mode (v1.1) moves ownership to `sprig-document` behind the same snapshot API. |
-| C-2 | How to get M-7 styles into `Input`? | (1) own tree-sitter queries, (2) small vendored patch with a highlight hook, (3) custom editor element | Spike (1) first, then (2). Use (3) only if both fail. |
+| C-2 | How to get M-7 styles into `Input`? | (1) own tree-sitter queries in gpui-component injection layers, (2) small vendored patch with a highlight hook, (3) custom editor element, (1b) own `InputHighlighter` through the public factory API (gpui-component 0.12) | (1b), from spike S-01: block parse per edit, lazy cached inline and code per visible range. (1) was correct but too slow and capped for Markdown. (2) is not needed: 0.12 has the hook. (3) not needed for v1.0. |
 | C-3 | Preview renderer | (a) own renderer from the block model; (b) gpui-component `TextView` | (a): needed for scroll sync, token styles, alerts, and later Live mode and rendered diff. |
 | C-4 | Code fence highlighter | (a) gpui-component tree-sitter highlighter; (b) `syntect` + `two-face` | (a) if it has 40+ languages: one highlighter and one theme format for editor and preview. Else (b) for the preview only. |
 | C-5 | Files with mixed or `\r`-only line endings | (a) open read-only with a notice; (b) keep a per-line ending table and restore it on save | (a) for v1.0: rare files, zero F-11 risk. (b) later if users ask. |
@@ -793,7 +831,7 @@ These choices were accepted on 2026-12-03.
 
 | Milestone | Technical work |
 | --- | --- |
-| M0 | Workspace setup, CI, `cargo-deny`. App shell, tree, Read and Split modes, settings, two themes. **Spikes:** C-2 highlight path, `Input` line-ending behavior, gutter hook, find/replace options, language count (C-4), autolinks, screenshot capture, idle CPU. |
+| M0 | Workspace setup, CI, `cargo-deny`. App shell, tree, Read and Split modes, settings, two themes. **Spikes:** C-2 highlight path (done, S-01), `Input` line-ending behavior, gutter hook, find/replace options, language count (C-4), autolinks, screenshot capture, idle CPU. |
 | M1 | Document load/save with F-11 tests, tabs, Quick Open, M-7 highlighting, code fences, find/replace, watcher and reload, session restore. |
 | M2 | Workspace search. |
 | M3 | `CliGitBackend` reads, status, badges, gutter, source diff views. |
