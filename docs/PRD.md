@@ -2,11 +2,12 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.7 |
+| Status | Draft v0.8 |
 | Date | 2026-12-03 |
 | License | MIT (public, free, open source) |
 | Platform | macOS 13 Ventura or later (Apple silicon and Intel) |
 | Stack | Rust, gpui, gpui-component |
+| Technical design | [TDD.md](TDD.md) |
 | Bundle ID | `io.github.starlabs007.sprigphora` |
 
 ## 1. Summary
@@ -82,10 +83,8 @@ Take these features and design ideas from Markforge:
   toggle, Save button when the file is dirty, Open button.
 - The translucent window backdrop with blur, and the more translucent sidebar
   (`backdrop_opacity` setting).
-- The preview: gpui-component `TextView` (Markdown) with tree-sitter
-  highlighting in code fences.
-- The source editor: gpui-component `Input` in code-editor mode, with
-  tree-sitter Markdown.
+- The preview: rendered Markdown, with syntax highlighting in code fences.
+- The source editor: a code editor with Markdown syntax highlighting.
 - Live reload of files and folders that change on disk (debounced). For example, a folder that another app creates in a workspace appears in the tree.
 - Zoom (⌘+ / ⌘- / ⌘0) for editor and preview.
 - Light, dark and "follow system" appearance.
@@ -93,8 +92,8 @@ Take these features and design ideas from Markforge:
 - Settings as a JSON file in `~/Library/Application Support/Sprigphora/`,
   which the app opens in itself and applies on save.
 - Unsaved-changes guard on close, quit, open and reload.
-- Git through the system `git` CLI, on a background thread. This keeps SSH
-  agents and credential helpers working the same as in the terminal.
+- Git through the system `git` CLI. This keeps SSH agents and credential
+  helpers working the same as in the terminal.
 - File tree git badges (M, A, U, !) and dots on folders with changes.
 - The keyboard shortcuts in §7.12.
 
@@ -134,18 +133,20 @@ tables). Sprigphora must never do this (see F-11).
 
 ## 5. Platform and technical constraints
 
+This section has only the decisions that set what we build. The technical
+design (crates, libraries, document model, git backend, file watch,
+rendering, performance, tests) is in [TDD.md](TDD.md).
+
 | Item | Decision |
 | --- | --- |
 | OS | macOS 13 Ventura or later. Universal binary (arm64 + x86_64). |
-| Language | Rust, stable toolchain, edition 2024. Pin the version in `rust-toolchain.toml`. |
-| UI | `gpui` (from Zed) and `gpui-component` (Longbridge). Pin both to a known-good revision. |
-| Markdown parser | `pulldown-cmark` with GFM options (tables, task lists, strikethrough, footnotes, autolinks). gpui-component `TextView` for the preview where it is sufficient. |
-| Source highlighting | tree-sitter Markdown (from gpui-component) plus our own inline Markdown styles. See §7.4. |
-| Mermaid | Ondine (MIT, pure Rust) → SVG → `resvg` → image. Background worker plus cache. |
-| Git | System `git` CLI for all git operations (read and write), on a background executor, behind our own `GitBackend` trait, so that `gix` reads can be added later if profiling shows a need. When git is not installed, the editor works fully and git features are off, with a message. To find git, look on `PATH`; for `/usr/bin/git`, first check `xcode-select -p`, because running that file without the Command Line Tools opens the Apple install dialog. |
-| Source editor | v1.0: gpui-component `Input` (code-editor mode). The document model (rope buffer, block model) stays in our own crates, so that Live mode (v1.1) can use a custom gpui element. M0 spike: confirm that `Input` can show the inline Markdown styles of M-7. If it cannot, change to a custom editor element before M1. |
-| File watch | `notify` (FSEvents). |
-| Search | `ignore` + `grep`-style crates (ripgrep libraries). |
+| Language | Rust, stable toolchain, edition 2024. |
+| UI | `gpui` (from Zed) and `gpui-component` (Longbridge). No web view for the main UI. |
+| Markdown | CommonMark + GFM (see §7.5). |
+| Mermaid | Ondine (MIT, pure Rust). Never blocks the UI. (v1.1) |
+| Git | System `git` CLI (git 2.30 or later) for all git operations, read and write. When git is not installed, the editor works fully and git features are off, with a message. The app must not open the Apple "install Command Line Tools" dialog. |
+| Source editor | v1.0: gpui-component `Input` (code-editor mode), if the M0 spike shows that it can show the Markdown styles of M-7. If it cannot, a custom editor element before M1. Live mode (v1.1) uses a custom element. |
+| Dependencies | Only licenses that are compatible with MIT (no GPL). |
 | Bundle ID | `io.github.starlabs007.sprigphora`. Do not change it: settings and saved state are stored under it. |
 | Distribution | v1.0: source only. Users build the app themselves (`cargo` build steps in the README). Later, when an active Apple Developer ID is available: signed and notarized `.dmg` on GitHub Releases, and a Homebrew cask (the official cask repo requires signed and notarized apps). |
 | Updates | No in-app updater in v1.0. Sparkle (or similar) only after signed releases start. |
@@ -264,10 +265,9 @@ with the title bar control or shortcuts. The choice is per tab, and a default is
 | M-9 | Highlighting is incremental (only changed region) and never blocks typing. | P0 |
 | M-10 | Front matter: a YAML (`---`) or TOML (`+++`) block at the start of the file. The source editor highlights it as YAML/TOML. The preview shows it as a dim, collapsible block, not as normal text. | P0 |
 
-Note on M-7: tree-sitter-markdown alone gives block-level tokens. Moeka is
-better because it also colors inline structure. We add an inline pass (from
-`pulldown-cmark` offsets or the tree-sitter `markdown_inline` grammar) that
-maps to theme tokens.
+Note on M-7: block-level highlighting alone is not sufficient. Moeka is
+better because it also colors inline structure (emphasis, links, code). We
+must do the same. The method is in TDD §7.2.
 
 ### 7.6 Mermaid diagrams (v1.1)
 
@@ -440,49 +440,24 @@ Measure on a base Apple silicon Mac (M1, 8 GB) unless noted.
 
 ### 8.3 Engineering
 
-- CI on GitHub Actions: `cargo fmt`, `clippy -D warnings`, tests, release build.
-- Unit tests for parser, highlighter, diff, git output parsing, theme loading.
-- Snapshot tests for rendering where gpui test support allows.
-- Benchmarks for P-2, P-3, P-5 in CI (warn on regression).
+- CI on GitHub Actions: format, lint (no warnings), tests, release build.
+- Automatic tests for F-11 (no passive edits) block a merge when they fail.
+- Benchmarks for P-2, P-3, P-5. CI warns on regression.
 - Release (v1.0): tagged source release with build steps. CI builds a universal binary to prove the build works.
 - Release (later, needs an active Developer ID): signed, notarized, universal binary, `.dmg`, Homebrew cask.
 - `THIRD_PARTY_NOTICES.md` for all dependencies.
+- Test strategy, tools and layers: TDD §13.
 
-## 9. Architecture outline
+## 9. Architecture
 
-```
-sprigphora (bin)
-├── app          window, actions, menus, key bindings, session restore
-├── workspace    workspaces, file tree model, file watch (notify)
-├── document     buffer (rope), undo, file I/O, encoding, dirty state
-├── editor       source editor (gpui-component Input); Live mode element in v1.1
-├── markdown     pulldown-cmark parse → block model with source ranges
-├── highlight    tree-sitter + inline Markdown tokens → theme styles
-├── preview      rendered view, scroll sync, images, links
-├── mermaid      Ondine → SVG theming → resvg → image; worker + cache
-├── outline      heading tree from block model
-├── minimap      snapshot renderer
-├── search       workspace search (ignore + grep crates)
-├── git          GitBackend trait; git CLI impl, status/diff/blame/log parsers, write ops
-├── diff         line + word diff (e.g. `similar`), rendered block diff
-├── theme        built-in themes, user theme loader, schema, hot reload
-└── settings     JSON settings, key bindings
-```
-
-Key design rules:
-
-1. The UI thread only renders and handles input. Parse, highlight, search,
-   git and Mermaid run on background executors and post results back.
-2. One block model per document (from `pulldown-cmark` with source ranges).
-   Preview, Live mode, outline, scroll sync and rendered diff all use it.
-3. All heavy results have a cache keyed by content hash and version.
-4. Keep modules as separate crates where it helps build time and tests.
+The architecture, the crate layout and the design rules are in
+[TDD.md](TDD.md) (§2 and §3).
 
 ## 10. Milestones
 
 | Milestone | Content |
 | --- | --- |
-| M0 Foundation | Repo setup, CI, app shell in the Markforge style: window, title bar, one workspace, file tree, Read and Split modes, settings, built-in light/dark. Spike: inline Markdown styles (M-7) in gpui-component `Input` (see §5). |
+| M0 Foundation | Repo setup, CI, app shell in the Markforge style: window, title bar, one workspace, file tree, Read and Split modes, settings, built-in light/dark. Spikes: inline Markdown styles (M-7) in gpui-component `Input`, and the other spikes in TDD §16. |
 | M1 Editor core | Tabs, Quick Open, Markdown source highlighting (M-7), code fence highlighting, find/replace, live reload, session restore, no-passive-edit tests (F-11). |
 | M2 Search | Workspace search. |
 | M3 Git read | Status, badges, gutter marks, side-by-side and inline source diff. |
