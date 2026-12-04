@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.3 (S-01 result) |
+| Status | Draft v0.4 (S-01, S-02 results) |
 | Date | 2026-12-03 |
 | Based on | `docs/PRD.md` v0.8 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -172,9 +172,12 @@ Compare only when the length is equal, so the check stays cheap.)
    decode with `encoding_rs`, and open read-only with a notice (F-10).
 4. Detect line endings. `"\n"` only → `Lf`. `"\r\n"` only → `CrLf`. Old Mac
    `"\r"` only, or a mix → read-only with a notice. **[Decided] C-5.**
-5. Normalize to `"\n"` for the editor only if the M0 spike shows that
-   `Input` changes `"\r\n"`. **[Spike]** If `Input` keeps `"\r\n"`, keep the
-   text exactly as on disk, and skip normalize and restore.
+5. If `CrLf`: normalize `"\r\n"` to `"\n"`. **[Decided] C-7** (spike S-02,
+   issue #3, code in `spikes/s02-crlf/`). The editor rope and every
+   snapshot never contain `"\r"`. `Input` itself keeps `"\r\n"`, but Enter
+   inserts a bare `"\n"` and Paste inserts `"\r\n"` as is, so keeping the
+   disk form would make mixed files. Normalizing also keeps `"\r"` out of
+   the highlighter, block model, search and column numbers.
 6. Files over 10 MB: open with large-file mode (§11.4).
 
 ### 5.4 Save (F-4, F-11)
@@ -184,9 +187,13 @@ Compare only when the length is equal, so the check stays cheap.)
 2. Check the disk: `stat` the path. If mtime or length is not equal to
    `DiskState`, read and hash. If the hash changed, ask the user (overwrite,
    reload, or cancel). Never overwrite an external change without asking.
-3. Encode: text → restore line endings (only if step 5 of §5.3 normalized
-   them) → add BOM if `bom` → bytes. This is the only transform, and it is
-   the exact inverse of load.
+3. Encode: text → restore line endings (`"\n"` → `"\r\n"` if `CrLf`) →
+   add BOM if `bom` → bytes. This is the only transform, and it is the
+   exact inverse of load. (Exact because C-5 opens mixed files read-only,
+   so a `CrLf` file has no bare `"\n"`.) Safety net: if a `"\r"` got into
+   the text in spite of the Paste guard (§7.1), encode maps it to the
+   file's ending, so a save never writes a mixed file. Debug builds assert
+   that snapshots have no `"\r"`.
 4. Write atomically: temp file in the same folder (`.<name>.sprig-<rand>`),
    `write_all`, `sync_all`, copy the file mode of the old file, `rename`
    over the target. If the path is a symlink, write to the resolved target
@@ -276,6 +283,13 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
 - Zoom (E-12): a font size multiplier in settings state, applied to the
   editor and the preview.
 - Git gutter marks (G-4): see §9.6.
+- Paste guard (C-7): a `capture_action` for `Paste` on the parent of
+  `Editor`. If the clipboard text has `"\r"`, insert the text with
+  `"\r\n"` and bare `"\r"` changed to `"\n"` (`EditorState::replace`, one
+  undo step) and stop propagation. Else `Input` pastes as usual. The
+  system clipboard is not changed. Known gap: with `"\r"` in the
+  clipboard, one-line-per-cursor paste is not done (all text goes to each
+  cursor).
 
 ### 7.2 Markdown source highlighting (M-7, M-9, A-3a)
 
@@ -813,6 +827,7 @@ These choices were accepted on 2026-12-03.
 | C-4 | Code fence highlighter | (a) gpui-component tree-sitter highlighter; (b) `syntect` + `two-face` | (a) if it has 40+ languages: one highlighter and one theme format for editor and preview. Else (b) for the preview only. |
 | C-5 | Files with mixed or `\r`-only line endings | (a) open read-only with a notice; (b) keep a per-line ending table and restore it on save | (a) for v1.0: rare files, zero F-11 risk. (b) later if users ask. |
 | C-6 | Crate layout | (a) core crates + one `sprig-ui` crate (§3); (b) one crate per feature with UI inside | (a): fast core tests, simple start. Split `sprig-ui` later if build time grows. |
+| C-7 | Line endings in the editor | (A) keep `"\r\n"` in the rope as on disk; (B) normalize to `"\n"` on load, restore on save | (B), from spike S-02: `Input` keeps `"\r\n"`, but Enter inserts `"\n"` and Paste keeps `"\r\n"`, so (A) needs our own Enter and Paste and `"\r"` handling in all parsers. (B) needs one transform at the edge and a Paste guard. Round trip exact on all fixtures. |
 
 ## 15. Seams for v1.1
 
@@ -831,7 +846,7 @@ These choices were accepted on 2026-12-03.
 
 | Milestone | Technical work |
 | --- | --- |
-| M0 | Workspace setup, CI, `cargo-deny`. App shell, tree, Read and Split modes, settings, two themes. **Spikes:** C-2 highlight path (done, S-01), `Input` line-ending behavior, gutter hook, find/replace options, language count (C-4), autolinks, screenshot capture, idle CPU. |
+| M0 | Workspace setup, CI, `cargo-deny`. App shell, tree, Read and Split modes, settings, two themes. **Spikes:** C-2 highlight path (done, S-01), `Input` line-ending behavior (done, S-02), gutter hook, find/replace options, language count (C-4), autolinks, screenshot capture, idle CPU. |
 | M1 | Document load/save with F-11 tests, tabs, Quick Open, M-7 highlighting, code fences, find/replace, watcher and reload, session restore. |
 | M2 | Workspace search. |
 | M3 | `CliGitBackend` reads, status, badges, gutter, source diff views. |
