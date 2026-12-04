@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# Each spike has its own `[workspace]` and its own Cargo.lock.
+exclude = ["spikes"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+repository = "https://github.com/starlabs007/sprigphora"
+
+[workspace.dependencies]
+# Add a dependency here when a crate first uses it
+# (cargo warns about unused workspace dependencies).
+
+# Workspace crates.
+sprig-ui = { path = "crates/sprig-ui" }
+
+# UI. Pin exact versions and update them together (TDD §4, R-2).
+# Only sprig-ui and sprigphora may use these (TDD §3).
+gpui-component = "=0.12.0"
+gpui-base = "=0.12.0"
+# Keep gpui-kit: without it, gpui-component does not build (feature unification, S-02).
+gpui-kit = "=0.12.0"
+# Same crate as gpui-kit uses, under its lib name `gpui` (for `#[gpui::test]`).
+gpui = { package = "gpui-pre", version = "=0.3.15" }
+
+# Errors and logs. Add `thiserror` with the first library error type.
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Data.
+serde_json = "1"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

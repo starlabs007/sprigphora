@@ -1,0 +1,7 @@
+# Latest stable on the day M0-01 started. Update it on a schedule,
+# together with the gpui updates (TDD §4, R-2).
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+# Both targets for the universal macOS build (TDD §13.8).
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]

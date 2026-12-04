@@ -1,0 +1,16 @@
+[package]
+name = "sprig-test-support"
+description = "Fixtures, fakes and test helpers. No gpui."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
