@@ -22,6 +22,10 @@ env:
   # The core crates have no gpui (TDD §2 rule 4), so they build on Linux.
   # These are the crates that do not.
   UI_CRATES: --exclude sprig-ui --exclude sprigphora
+  # Pinned so CI makes the same THIRD_PARTY_NOTICES.md as a local run.
+  # Change them together with the versions in the TDD §13.8 install line.
+  CARGO_DENY_VERSION: 0.22.3
+  CARGO_ABOUT_VERSION: 0.9.3
 
 jobs:
   fast:
@@ -34,7 +38,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all --check
-      # TODO(#22): add `cargo deny check` here with deny.toml.
+      - name: Install cargo-deny and cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@${{ env.CARGO_DENY_VERSION }},cargo-about@${{ env.CARGO_ABOUT_VERSION }}
+      - name: cargo-deny (licenses, advisories, bans, sources)
+        run: cargo deny check
+      - name: Third-party notices are current
+        run: scripts/notices.sh --check
       - name: Clippy (core crates)
         run: cargo clippy --workspace $UI_CRATES --all-targets -- -D warnings
       - name: Test (core crates)

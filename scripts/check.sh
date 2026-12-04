@@ -11,7 +11,18 @@ step() { printf '\n==> %s\n' "$*"; }
 step "Format"
 cargo fmt --all --check
 
-# TODO(#22): add `cargo deny check` here with deny.toml.
+for tool in cargo-deny cargo-about; do
+  if ! command -v "$tool" >/dev/null; then
+    echo "error: $tool is not installed. See TDD §13.8 (Local)." >&2
+    exit 1
+  fi
+done
+
+step "cargo-deny"
+cargo deny check
+
+step "Third-party notices"
+scripts/notices.sh --check
 
 step "Clippy, core crates (fast job)"
 cargo clippy --workspace "${ui_crates[@]}" --all-targets -- -D warnings

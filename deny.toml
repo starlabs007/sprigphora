@@ -1,0 +1,76 @@
+# cargo-deny configuration (issue #22, TDD §3, §4).
+# Run: `cargo deny check`. CI runs it in the fast job.
+
+[graph]
+# Sprigphora ships for macOS only (PRD §8). Crates that only other
+# platforms use (for example Windows font crates) are not checked.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+all-features = false
+
+[advisories]
+# RustSec advisory database. A known vulnerability fails the check.
+# Unmaintained crates only give a warning (we cannot always replace a
+# crate deep in the gpui tree).
+unmaintained = "workspace"
+yanked = "warn"
+ignore = []
+
+[licenses]
+# Permissive licenses only. GPL, LGPL and AGPL are not on the list, so a
+# crate that has only those licenses fails. When a crate offers a choice
+# ("MIT OR GPL-2.0"), cargo-deny accepts it through the permissive one.
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "BSL-1.0",
+    "CC0-1.0",
+    "NCSA",
+    "Unlicense",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+]
+confidence-threshold = 0.9
+# The allow list is a policy, not a list of what the tree has now.
+# Do not warn when a license on it is not used at this time.
+unused-allowed-license = "allow"
+
+# Licenses that are not on the list above, allowed for one crate only.
+# Each one has a reason (decision on #22: an exception for each crate).
+exceptions = [
+    # MPL-2.0 is file-level copyleft: changes to its files must stay open.
+    # We use the crate as it is and do not change its files.
+    # Build time only: `dirs-sys` <- `dirs` <- `shellexpand` <- the
+    # `rust-embed-impl` macro (gpui-component assets). Not in the app binary.
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+    # Build dependency of gpui (makes C headers at build time). Its code is
+    # not in the app binary.
+    { allow = ["MPL-2.0"], crate = "cbindgen" },
+]
+
+[licenses.private]
+# Our own crates have `publish = false`; do not check their license.
+ignore = true
+
+[bans]
+# The gpui tree has many duplicate versions now. Warn, do not fail
+# (decision on #22).
+multiple-versions = "warn"
+wildcards = "deny"
+# Workspace path dependencies have no version; that is not a wildcard.
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+# crates.io only. To add a git source on purpose, list it in `allow-git`
+# with a comment that says why.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
