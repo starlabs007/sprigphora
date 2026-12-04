@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the CI checks on this Mac before a push (issue #21).
-# Same commands as the fast job and the macOS job in .github/workflows/ci.yml.
+# Same commands as the fast job (.github/workflows/ci.yml) and the macOS job
+# (.github/workflows/macos.yml).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.8 (cargo-deny and notices, §4, §13.8) |
+| Status | Draft v0.9 (macOS CI runs less often, §13.1, §13.8) |
 | Date | 2026-12-04 |
 | Based on | `docs/PRD.md` v0.8 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -848,9 +848,9 @@ translation is easy later (PRD §2.2).
 | Unit | Pure logic in core crates | `cargo test` | Every push |
 | Snapshot | Block model, tokens, git parsers, diff output | `insta` | Every push |
 | Property | F-11 round trip, line endings, diff invariants | `proptest` | Every push |
-| Git integration | `CliGitBackend` against real temp repos | `tempfile` + system git | Every push (macOS) |
-| UI / end-to-end | Views, actions, keys, flows, headless | gpui `TestAppContext`, `VisualTestContext` | Every push (macOS) |
-| Screenshot | A few: themes, preview, diff | Real window + image compare | Every push (macOS), small set |
+| Git integration | `CliGitBackend` against real temp repos | `tempfile` + system git | macOS job (§13.8) |
+| UI / end-to-end | Views, actions, keys, flows, headless | gpui `TestAppContext`, `VisualTestContext` | macOS job (§13.8) |
+| Screenshot | A few: themes, preview, diff | Real window + image compare | macOS job (§13.8), small set |
 | Benchmark | P-2, P-3, P-5, P-6 paths | `criterion` | Main branch; warn on regression |
 | Manual smoke | What automation cannot cover | Checklist in `docs/` | Before each release |
 
@@ -965,22 +965,27 @@ M1 and an Intel Mac.
 
 ### 13.8 CI (GitHub Actions)
 
-macOS runners are slow, so the macOS jobs run only at review points.
-Workflows: `.github/workflows/ci.yml` and `release-build.yml`.
+macOS runners are slow, so the macOS jobs do not run on PRs to `dev`.
+Workflows: `.github/workflows/ci.yml`, `macos.yml` and `release-build.yml`.
 
 - Triggers: PRs to `dev` and `main`, and pushes to `dev` and `main`. No CI
   on pushes to feature branches. Docs, `*.md` and `spikes/` changes start no
-  job. A new push cancels the old run of the same PR or branch.
+  job on a PR or push. A new push cancels the old run of the same PR or
+  branch.
 - Fast job (`ubuntu-latest`), on each PR update and push: `cargo fmt
   --check`, `cargo deny check`, `scripts/notices.sh --check` (fails when
   `THIRD_PARTY_NOTICES.md` is not current), `cargo clippy
   -D warnings` and `cargo test` for the core crates (all except `sprig-ui`
   and `sprigphora`). This also guards §2 rule 4: a core crate with gpui does
   not build on Linux.
-- macOS job (`macos-15`, pinned for C-11), only on PRs that are not drafts:
-  `cargo clippy --workspace -D warnings` and `cargo test --workspace`, with
-  the gpui UI tests and the screenshot tests. Debug build. Work in progress
-  stays a draft PR.
+- macOS job (`macos-15`, pinned for C-11), in `macos.yml`: `cargo clippy
+  --workspace -D warnings` and `cargo test --workspace`, with the gpui UI
+  tests and the screenshot tests. Debug build. It runs:
+  - on each push to `dev` (after a merge);
+  - on PRs to `main` that are not drafts (the release gate);
+  - by hand (`workflow_dispatch`), on any branch.
+- Only runs on `dev` save the macOS build cache. `dev` is the default
+  branch, so other runs can restore it. They do not upload.
 - Universal build (`macos-15`), on push to `main` and by hand: release build
   for `aarch64` and `x86_64`, then `lipo`. The `.app` bundle joins this job
   in M1 (F-1, F-2).
@@ -993,6 +998,10 @@ Workflows: `.github/workflows/ci.yml` and `release-build.yml`.
   crate's license, add a `clarify` entry in `about.toml`.
 - No branch protection. Merge only with green checks; if the PR branch is
   out of date, update it and wait for the checks first.
+- Before the merge of a PR to `dev` that changes UI code, git integration or
+  dependencies, update the branch and run `scripts/check.sh` on a Mac, or
+  start the macOS job by hand. This includes the F-11 UI test (§13.3).
+- If the macOS job fails on `dev`, fix it with a new PR before other merges.
 - Later: benchmarks on `main` only, warn (do not fail) on a regression over
   10% (with the first `criterion` benchmark). Git 2.30 job in M3 (§13.4).
 
