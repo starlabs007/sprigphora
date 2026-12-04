@@ -888,14 +888,34 @@ These tests are required and block a merge when they fail.
 - Scope: each built-in theme × (Read mode, Split mode) with one fixture
   document that has every token type; the side-by-side diff view; GFM
   alerts and front matter. About 8 images.
-- These need real rendering (Metal), so they run on a macOS runner with a
-  real window, not on the gpui test platform. **[Spike]** pick the capture
-  method in M0: render offscreen through gpui if it can, else capture the
-  window with CoreGraphics.
-- Compare with a tolerance (perceptual diff), because fonts and GPUs give
-  small pixel changes. Golden images are in `fixtures/golden/`. An env var
-  (`SPRIG_UPDATE_GOLDEN=1`) writes new goldens; a person reviews them in the
-  PR.
+- Capture (C-11, from spike S-07): render offscreen through gpui, with no
+  window server and no window. `HeadlessAppContext::with_platform` with the
+  macOS text system (CoreText) and `current_headless_renderer()` (Metal),
+  then `capture_screenshot(window)` gives an `RgbaImage`. Needs the
+  `test-support` feature (dev-dependencies only). The pixels are the same
+  as a real window. No Screen Recording (TCC) permission, no `.app`.
+- The test window has a fixed scale factor of 2.0, so the images do not
+  depend on the display.
+- The macOS platform must be made on the main thread, so the screenshot
+  tests are one `[[test]]` target with `harness = false` and a `fn main()`.
+- Before each capture: `run_until_parked`, `advance_clock` (for debounced
+  work such as the inline highlight), then `render_frame`.
+- CoreGraphics (`CGWindowListCreateImage`), `screencapture` and
+  ScreenCaptureKit are not used: without the Screen Recording permission
+  they give NULL or a blank image.
+- Compare with a tolerance: a pixel differs when one channel moves more
+  than 24 of 255; an image fails when more than 0.1 % of pixels differ or
+  the size differs. On a fail, write a diff image. Local runs are exact; the
+  tolerance is for other GPUs and small font changes. Golden images are in
+  `fixtures/golden/`. An env var (`SPRIG_UPDATE_GOLDEN=1`) writes new
+  goldens; a person reviews them in the PR. A missing golden is a fail.
+- Fonts come from the system, so pin the CI runner image (for example
+  `macos-15`) and change it only with a golden update.
+- Checked in CI (GitHub-hosted arm64 runners `macos-15` and
+  `macos-latest`): the Metal headless renderer works, the images are stable
+  run to run, and goldens made on a dev Mac pass (exact on the same macOS
+  version, max channel delta 1 on macOS 15). So goldens can be made on a
+  dev Mac.
 
 ### 13.6 Why not XCUITest or Appium
 
@@ -936,6 +956,7 @@ These choices were accepted on 2026-12-03.
 | C-8 | How to draw git gutter marks (G-4)? | (1) gutter hook in `Input`, (2) own column next to `Input` that scrolls with it, (3) hook in a vendored patch | (1), from spike S-03: gpui-base 0.12 `GutterDecorationCollection` (bars, deleted-line boundaries, edit tracking, soft wrap) and `OverviewRulerDecorationCollection` for the scrollbar, with our bucketing. (2) and (3) not needed. |
 | C-9 | Find and replace (E-8) | (a) built-in `Input` search and panel; (b) own find bar in `sprig-ui`: own `regex` matcher on the snapshot, driving `EditorState` through public API | (b), from spike S-04: the built-in search has no regex, no whole word, ASCII-only case, and a closed panel and matcher. (b) needs no fork; replace one and replace all are one undo step each. |
 | C-10 | GFM extended autolinks (M-2) | (a) own pass on `Text` runs in `sprig-markdown`, GFM rules on source bytes; (b) `linkify` crate on the same runs; (c) other parser with GFM autolinks (`comrak`) | (a), from spike S-06: pulldown-cmark 0.13.6 has no extended autolinks. (a) passes all 11 GFM spec examples, keeps exact source ranges, costs about 3 ms at 1 MB, no new dependency. (b) does not follow GFM (8/24 cases wrong). (c) would move the whole block model and C-2 off pulldown-cmark for one feature. |
+| C-11 | How do screenshot tests capture pixels (§13.5)? | (a) offscreen through gpui: `HeadlessAppContext` + Metal headless renderer; (b) real window, `Window::render_to_image`; (c) real window, CoreGraphics / `screencapture` / ScreenCaptureKit | (a), from spike S-07: real Metal and CoreText pixels, same as a real window, deterministic, no window server and no TCC permission. (b) works but needs a GUI session. (c) gives NULL or blank images without Screen Recording permission. Checked on GitHub-hosted `macos-15` and `macos-latest` runners: works, stable, dev-Mac goldens pass. |
 | C-12 | Cursor blink and idle CPU (P-8) | (a) gpui-component default: blink every 500 ms forever; (b) blink, stop 5 s after the last activity (`CursorBlink::with_idle_timeout`); (c) no blink (`CursorBlink::steady()`) | (b), from spike S-08: (a) draws 2 frames/s and uses 1.3–1.7% CPU when idle, also when the window is not active. (b) and (c) are 0.01% CPU, 0 frames/s. (b) keeps the blink that users expect while they work. Public API, no patch. |
 
 ## 15. Seams for v1.1
