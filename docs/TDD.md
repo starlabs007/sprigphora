@@ -223,10 +223,26 @@ kinds on block quotes, M-3), `ENABLE_YAML_STYLE_METADATA_BLOCKS` and
 `ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS` (front matter, M-10). Use
 `into_offset_iter()` to get the source byte range of each event.
 
-**[Spike]** pulldown-cmark does CommonMark autolinks (`<https://...>`) but,
-as far as we know, not GFM "extended autolinks" (bare `www.` and
-`https://` text). If this is still true, add our own pass on `Text` events
-that finds bare URLs with the GFM rules (M-2).
+GFM extended autolinks (M-2): **[Decided] C-10** (spike S-06, issue #7,
+code in `spikes/s06-autolinks/`). pulldown-cmark 0.13.6 does only
+CommonMark `<...>` autolinks; no option gives bare `www.`, `http(s)://`,
+`ftp://` or e-mail links. So `sprig-markdown` has its own pass:
+
+- Group `Text` events with back-to-back source ranges (a `\` escape gap
+  also joins) into runs. Skip text in links, images, code blocks and front
+  matter.
+- Scan the **source bytes** of each run with the GFM rules (a port of
+  cmark-gfm `autolink.c`: left edge, valid domain, cut at `<`, trailing
+  punctuation, unmatched `)`, trailing `&name;`, e-mail, `mailto:`/`xmpp:`).
+  The result is `AutoLink { range, href, kind }` with exact source ranges;
+  it becomes `Inline::Link` in the block model.
+- Result: 11/11 GFM spec autolink examples pass (pulldown-cmark alone:
+  0/11); no other GFM spec output changes. Cost at 1 MB: about 3 ms (parse:
+  4 ms), linear on bad inputs.
+- Known differences from GitHub: a link stops where pulldown-cmark already
+  made another inline (`www.a.com/*b*` links only `www.a.com/`), and a link
+  inside an open `[` is still a link. Rare.
+- `linkify` was rejected: its rules are not GFM (wrong on 8/24 cases).
 
 ### 6.2 Block model
 
@@ -907,6 +923,7 @@ These choices were accepted on 2026-12-03.
 | C-7 | Line endings in the editor | (A) keep `"\r\n"` in the rope as on disk; (B) normalize to `"\n"` on load, restore on save | (B), from spike S-02: `Input` keeps `"\r\n"`, but Enter inserts `"\n"` and Paste keeps `"\r\n"`, so (A) needs our own Enter and Paste and `"\r"` handling in all parsers. (B) needs one transform at the edge and a Paste guard. Round trip exact on all fixtures. |
 | C-8 | How to draw git gutter marks (G-4)? | (1) gutter hook in `Input`, (2) own column next to `Input` that scrolls with it, (3) hook in a vendored patch | (1), from spike S-03: gpui-base 0.12 `GutterDecorationCollection` (bars, deleted-line boundaries, edit tracking, soft wrap) and `OverviewRulerDecorationCollection` for the scrollbar, with our bucketing. (2) and (3) not needed. |
 | C-9 | Find and replace (E-8) | (a) built-in `Input` search and panel; (b) own find bar in `sprig-ui`: own `regex` matcher on the snapshot, driving `EditorState` through public API | (b), from spike S-04: the built-in search has no regex, no whole word, ASCII-only case, and a closed panel and matcher. (b) needs no fork; replace one and replace all are one undo step each. |
+| C-10 | GFM extended autolinks (M-2) | (a) own pass on `Text` runs in `sprig-markdown`, GFM rules on source bytes; (b) `linkify` crate on the same runs; (c) other parser with GFM autolinks (`comrak`) | (a), from spike S-06: pulldown-cmark 0.13.6 has no extended autolinks. (a) passes all 11 GFM spec examples, keeps exact source ranges, costs about 3 ms at 1 MB, no new dependency. (b) does not follow GFM (8/24 cases wrong). (c) would move the whole block model and C-2 off pulldown-cmark for one feature. |
 
 ## 15. Seams for v1.1
 
