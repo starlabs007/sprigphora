@@ -93,6 +93,11 @@ Only `sprig-ui` and `sprigphora` depend on gpui and gpui-component. If
 `sprig-ui` becomes slow to build, split it by feature (for example
 `sprig-ui-git`) later.
 
+Action types live in `sprig-ui` (`actions.rs`), because its views handle
+some of them. `sprigphora` binds keys to them, builds the menu bar and
+handles the app-level ones. A menu item is enabled only when a handler for
+its action exists.
+
 ## 4. Platform and dependencies
 
 | Area | Choice | Note |
