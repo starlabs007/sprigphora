@@ -717,8 +717,20 @@ repos).
   and search results (`uniform_list`).
 - Cache heavy results by content hash (code fence highlight, images,
   diffs).
-- No timers that redraw when nothing changes (P-8). Cursor blink comes
-  from `Input`; check its idle cost in the M0 spike.
+- No timers that redraw when nothing changes (P-8). gpui draws only on
+  demand: on macOS 14+ the `CADisplayLink` pauses when no frame is needed
+  (spike S-08: 0 frames/s idle). The only idle wake source in `Input` is
+  the cursor blink: the default (500 ms, never stops, also when the window
+  is not active) draws 2 frames/s, 1.3–1.7% CPU with a 1 MB file. At
+  start-up set `Theme::cursor_blink` to
+  `CursorBlink::default().with_idle_timeout(5 s)` (C-12): idle CPU then
+  0.01%, 0 frames/s, in all cases (focused, unfocused, not active,
+  hidden, minimized, blurred backdrop).
+- Our own code follows the same rule: no repeating timers, event-driven
+  file watcher, animations stop when done.
+- Risk: on macOS 13 gpui uses `CVDisplayLink`, which ticks while the
+  window is visible (frames are skipped, but the app wakes each refresh).
+  Check idle wakeups on macOS 13 in the M1 manual test (§11.5).
 
 ### 11.4 Large files (P-3)
 
@@ -945,6 +957,7 @@ These choices were accepted on 2026-12-03.
 | C-9 | Find and replace (E-8) | (a) built-in `Input` search and panel; (b) own find bar in `sprig-ui`: own `regex` matcher on the snapshot, driving `EditorState` through public API | (b), from spike S-04: the built-in search has no regex, no whole word, ASCII-only case, and a closed panel and matcher. (b) needs no fork; replace one and replace all are one undo step each. |
 | C-10 | GFM extended autolinks (M-2) | (a) own pass on `Text` runs in `sprig-markdown`, GFM rules on source bytes; (b) `linkify` crate on the same runs; (c) other parser with GFM autolinks (`comrak`) | (a), from spike S-06: pulldown-cmark 0.13.6 has no extended autolinks. (a) passes all 11 GFM spec examples, keeps exact source ranges, costs about 3 ms at 1 MB, no new dependency. (b) does not follow GFM (8/24 cases wrong). (c) would move the whole block model and C-2 off pulldown-cmark for one feature. |
 | C-11 | How do screenshot tests capture pixels (§13.5)? | (a) offscreen through gpui: `HeadlessAppContext` + Metal headless renderer; (b) real window, `Window::render_to_image`; (c) real window, CoreGraphics / `screencapture` / ScreenCaptureKit | (a), from spike S-07: real Metal and CoreText pixels, same as a real window, deterministic, no window server and no TCC permission. (b) works but needs a GUI session. (c) gives NULL or blank images without Screen Recording permission. Checked on GitHub-hosted `macos-15` and `macos-latest` runners: works, stable, dev-Mac goldens pass. |
+| C-12 | Cursor blink and idle CPU (P-8) | (a) gpui-component default: blink every 500 ms forever; (b) blink, stop 5 s after the last activity (`CursorBlink::with_idle_timeout`); (c) no blink (`CursorBlink::steady()`) | (b), from spike S-08: (a) draws 2 frames/s and uses 1.3–1.7% CPU when idle, also when the window is not active. (b) and (c) are 0.01% CPU, 0 frames/s. (b) keeps the blink that users expect while they work. Public API, no patch. |
 
 ## 15. Seams for v1.1
 
