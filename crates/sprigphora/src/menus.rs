@@ -1,0 +1,61 @@
+//! The macOS menu bar.
+//!
+//! macOS asks the app if each menu item can run before it shows a menu. An
+//! item is enabled only if a handler for its action exists, so items for
+//! later work (for example Settings before M0-09) show as disabled.
+
+use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType};
+use sprig_ui::{
+    actions::{
+        About, CloseWindow, CycleViewMode, Hide, HideOthers, Minimize, OpenFolder, OpenSettings,
+        Quit, ShowAll, ShowHelp, ToggleFullScreen, ToggleSidebar, Zoom,
+    },
+    strings,
+};
+
+/// Set the menu bar of the app.
+pub fn set_menus(cx: &mut App) {
+    cx.set_menus([
+        Menu::new(strings::APP_NAME).items([
+            MenuItem::action(strings::menu_about(), About),
+            MenuItem::separator(),
+            MenuItem::action(strings::MENU_SETTINGS, OpenSettings),
+            MenuItem::separator(),
+            MenuItem::os_submenu(strings::MENU_SERVICES, SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action(strings::menu_hide(), Hide),
+            MenuItem::action(strings::MENU_HIDE_OTHERS, HideOthers),
+            MenuItem::action(strings::MENU_SHOW_ALL, ShowAll),
+            MenuItem::separator(),
+            MenuItem::action(strings::menu_quit(), Quit),
+        ]),
+        Menu::new(strings::MENU_FILE).items([
+            MenuItem::action(strings::MENU_OPEN_FOLDER, OpenFolder),
+            MenuItem::separator(),
+            MenuItem::action(strings::MENU_CLOSE_WINDOW, CloseWindow),
+        ]),
+        // The text input of gpui-component handles these actions; they are
+        // enabled when a text field has focus.
+        Menu::new(strings::MENU_EDIT).items([
+            MenuItem::os_action(strings::MENU_UNDO, Undo, OsAction::Undo),
+            MenuItem::os_action(strings::MENU_REDO, Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action(strings::MENU_CUT, Cut, OsAction::Cut),
+            MenuItem::os_action(strings::MENU_COPY, Copy, OsAction::Copy),
+            MenuItem::os_action(strings::MENU_PASTE, Paste, OsAction::Paste),
+            MenuItem::os_action(strings::MENU_SELECT_ALL, SelectAll, OsAction::SelectAll),
+        ]),
+        Menu::new(strings::MENU_VIEW).items([
+            MenuItem::action(strings::MENU_TOGGLE_SIDEBAR, ToggleSidebar),
+            MenuItem::action(strings::MENU_CYCLE_VIEW_MODE, CycleViewMode),
+            MenuItem::separator(),
+            MenuItem::action(strings::MENU_TOGGLE_FULL_SCREEN, ToggleFullScreen),
+        ]),
+        Menu::new(strings::MENU_WINDOW).items([
+            MenuItem::action(strings::MENU_MINIMIZE, Minimize),
+            MenuItem::action(strings::MENU_ZOOM, Zoom),
+        ]),
+        Menu::new(strings::MENU_HELP).items([MenuItem::action(strings::menu_help(), ShowHelp)]),
+    ]);
+}

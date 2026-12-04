@@ -1,37 +1,36 @@
 //! Sprigphora app: main, app init, menus, actions, keymap and windows.
+//!
+//! Usage: `sprigphora [FOLDER...]`. Each folder opens in its own window.
 
+mod app;
+mod keymap;
 mod logging;
+mod menus;
 
-use gpui_kit::{AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
-use sprig_ui::{WorkspaceView, strings};
+use std::path::PathBuf;
 
-/// Default window size (width, height) in points. Used only when there is
-/// no saved window frame: on the first start, or with no session. From M1,
-/// session restore (F-9, TDD §12.3) opens each window with its saved frame.
-const DEFAULT_WINDOW_SIZE: (f32, f32) = (1100., 760.);
+use gpui_kit::App;
 
 fn main() {
     logging::init();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "start");
+    let folders: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
 
-    gpui_kit::application().run(|cx| {
-        gpui_kit::init(cx);
-        let (width, height) = DEFAULT_WINDOW_SIZE;
-        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(strings::APP_NAME.into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        match gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| WorkspaceView::new())) {
-            Ok(_) => cx.activate(true),
-            Err(err) => {
-                tracing::error!("cannot open the window: {err:#}");
-                cx.quit();
-            }
-        }
+    let application = gpui_kit::application();
+    application.on_reopen(app::reopen);
+    application.run(move |cx| {
+        app::init(cx);
+        open_start_windows(folders, cx);
+        // Start-up (TDD §11.2): the window first, then the rest.
+        menus::set_menus(cx);
+        cx.activate(true);
     });
+}
+
+/// Open the folders from the command line, or one empty window.
+fn open_start_windows(folders: Vec<PathBuf>, cx: &mut App) {
+    app::open_folders(folders, cx);
+    if cx.windows().is_empty() && app::open_workspace_window(None, cx).is_none() {
+        cx.quit();
+    }
 }
