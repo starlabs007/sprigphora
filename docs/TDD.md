@@ -277,9 +277,24 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
   task, quote. Each command is one edit through the `Input` API.
 - List continuation on Enter (E-10): read the current line, insert the next
   marker. Only on Enter, never on save.
-- Find and replace (E-8): use the `Input` search if it has regex and case
-  options. **[Spike]** If not, a find bar in `sprig-ui` that searches the
-  rope snapshot and sets selections.
+- Find and replace (E-8): **[Decided] C-9** (spike S-04, issue #5, code in
+  `spikes/s04-find-replace/`). Our own find bar in `sprig-ui`. The
+  built-in `Input` search is literal only: no regex, no whole word, and
+  ASCII-only case folding. Its panel and matcher are closed. The find bar:
+  - Matcher: `regex` crate on the rope snapshot (Unicode case folding,
+    `^`/`$` per line, literal mode escapes the query). Whole word is a check
+    on the chars around each match. Empty matches are skipped; a bad regex
+    shows an error. Regex replace expands `$1`.
+  - Highlight: two `EditorState` range decoration collections (fill for all
+    matches, frame for the current one). They follow edits; we re-scan on
+    each new snapshot while the bar is open.
+  - Next/previous: our match index with wrap, then `set_selected_range`
+    (the editor scrolls to it). The bar shows `n/total`.
+  - Replace one: select the match, `replace`. Replace all: one `replace`
+    over the range from the first to the last match. Each is one undo step.
+  - `Editor` is not `searchable`, so ⌘F and ⌥⌘F reach `EditorView`.
+    `replace` ignores read-only, so the bar disables replace for read-only
+    documents. Set read-only on the `Editor` element, not only on the state.
 - Zoom (E-12): a font size multiplier in settings state, applied to the
   editor and the preview.
 - Git gutter marks (G-4): see §9.6.
@@ -857,6 +872,7 @@ These choices were accepted on 2026-12-03.
 | C-6 | Crate layout | (a) core crates + one `sprig-ui` crate (§3); (b) one crate per feature with UI inside | (a): fast core tests, simple start. Split `sprig-ui` later if build time grows. |
 | C-7 | Line endings in the editor | (A) keep `"\r\n"` in the rope as on disk; (B) normalize to `"\n"` on load, restore on save | (B), from spike S-02: `Input` keeps `"\r\n"`, but Enter inserts `"\n"` and Paste keeps `"\r\n"`, so (A) needs our own Enter and Paste and `"\r"` handling in all parsers. (B) needs one transform at the edge and a Paste guard. Round trip exact on all fixtures. |
 | C-8 | How to draw git gutter marks (G-4)? | (1) gutter hook in `Input`, (2) own column next to `Input` that scrolls with it, (3) hook in a vendored patch | (1), from spike S-03: gpui-base 0.12 `GutterDecorationCollection` (bars, deleted-line boundaries, edit tracking, soft wrap) and `OverviewRulerDecorationCollection` for the scrollbar, with our bucketing. (2) and (3) not needed. |
+| C-9 | Find and replace (E-8) | (a) built-in `Input` search and panel; (b) own find bar in `sprig-ui`: own `regex` matcher on the snapshot, driving `EditorState` through public API | (b), from spike S-04: the built-in search has no regex, no whole word, ASCII-only case, and a closed panel and matcher. (b) needs no fork; replace one and replace all are one undo step each. |
 
 ## 15. Seams for v1.1
 
