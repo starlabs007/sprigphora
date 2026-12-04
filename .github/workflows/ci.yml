@@ -1,12 +1,10 @@
 # CI for pull requests and for dev and main (issue #21, TDD §13.8).
-# Fast job on Linux for each PR update; macOS job only on PRs that are not drafts.
+# Fast job on Linux for each PR update. The macOS job is in macos.yml.
 name: CI
 
 on:
   pull_request:
     branches: [dev, main]
-    # ready_for_review: start the macOS job when a draft becomes ready.
-    types: [opened, reopened, synchronize, ready_for_review]
     paths-ignore: ["docs/**", "**/*.md", "spikes/**"]
   push:
     branches: [dev, main]
@@ -50,19 +48,3 @@ jobs:
         run: cargo clippy --workspace $UI_CRATES --all-targets -- -D warnings
       - name: Test (core crates)
         run: cargo test --workspace $UI_CRATES
-
-  macos:
-    name: macOS (all crates)
-    # Only on PRs that are not drafts. Not on pushes to dev or main.
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
-    # Pin the runner image (S-07, C-11).
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install toolchain (from rust-toolchain.toml)
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Test
-        run: cargo test --workspace

@@ -1,0 +1,45 @@
+# macOS CI: all crates (issues #21 and #37, TDD §13.8).
+# macOS runners are slow, so this does not run on PRs to dev.
+name: macOS CI
+
+on:
+  # After a merge to dev. This run also makes the cache that other runs use.
+  push:
+    branches: [dev]
+    paths-ignore: ["docs/**", "**/*.md", "spikes/**"]
+  # The release gate. Only on PRs that are not drafts.
+  pull_request:
+    branches: [main]
+    # ready_for_review: start the job when a draft becomes ready.
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths-ignore: ["docs/**", "**/*.md", "spikes/**"]
+  # By hand, on any branch.
+  workflow_dispatch:
+
+# A new run stops the old run of the same PR or branch.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    name: macOS (all crates)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # Pin the runner image (S-07, C-11).
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain (from rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Save only on dev. Other runs restore it and do not upload, which
+          # saves time and space in the repo cache limit.
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
