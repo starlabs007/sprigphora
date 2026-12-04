@@ -1,0 +1,61 @@
+# cargo-about configuration (issue #22, PRD §8.3).
+# Makes THIRD_PARTY_NOTICES.md. Run: `scripts/notices.sh`.
+
+# Sprigphora ships for macOS only, same as `[graph] targets` in deny.toml.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+# Our own crates are not third-party.
+private = { ignore = true }
+# Same allow list as `[licenses] allow` in deny.toml. cargo-deny is the
+# license gate; this list only tells cargo-about which licenses to print.
+accepted = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "BSL-1.0",
+    "CC0-1.0",
+    "NCSA",
+    "Unlicense",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "MPL-2.0",
+]
+
+# cargo-about reads a source file of schemars (src/_private/regex_syntax.rs,
+# Rust code with an MIT header) as its license text. Use the crate's own
+# LICENSE file. The checksum makes the check fail if the file changes in a
+# new version, so we look at it again then.
+[schemars.clarify]
+license = "MIT"
+[[schemars.clarify.files]]
+path = "LICENSE"
+license = "MIT"
+checksum = "1954992a2b32e8a2af24a4c11b726902e344c1934b947a77f04d404908f8db30"
+
+# Same problem: cargo-about reads examples/list.rs (Rust code with an MIT
+# header) as the license text. Use the crate's LICENSE file.
+[globwalk.clarify]
+license = "MIT"
+[[globwalk.clarify.files]]
+path = "LICENSE"
+license = "MIT"
+checksum = "3234ac55816264ee7b6c7ee27efd61cf0a1fe775806870e3d9b4c41ea73c5cb1"
+
+# Same problem: cargo-about reads ext/qoi/qoifuzz.c (C code of the reference
+# encoder, used only for tests and benchmarks, not built into the crate) as
+# the license text. Use the crate's own license files.
+[qoi.clarify]
+license = "MIT OR Apache-2.0"
+[[qoi.clarify.files]]
+path = "LICENSE-MIT"
+license = "MIT"
+checksum = "45adbcb6d50e4b2875f22f2b997bbf6689c6825fbf7e8285a29ed35896dbfa21"
+[[qoi.clarify.files]]
+path = "LICENSE-APACHE"
+license = "Apache-2.0"
+checksum = "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90"

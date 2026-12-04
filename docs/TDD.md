@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.7 (CI plan, §13.8) |
+| Status | Draft v0.8 (cargo-deny and notices, §4, §13.8) |
 | Date | 2026-12-04 |
 | Based on | `docs/PRD.md` v0.8 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -56,6 +56,8 @@ sprigphora/
 ├── Cargo.toml                 workspace, shared dependency versions
 ├── rust-toolchain.toml        pinned stable toolchain, edition 2024
 ├── deny.toml                  cargo-deny: licenses, advisories, duplicates
+├── about.toml, about.hbs      cargo-about: config and template for the notices
+├── THIRD_PARTY_NOTICES.md     made by scripts/notices.sh, do not edit
 ├── crates/
 │   ├── sprigphora/            bin: main, app init, menus, actions, keymap, window
 │   ├── sprig-ui/              gpui views: workspace view, tree, tabs, editor,
@@ -113,8 +115,14 @@ Only `sprig-ui` and `sprigphora` depend on gpui and gpui-component. If
 | Mermaid (v1.1) | Ondine → SVG → `resvg` → image | §15. |
 
 License rule: all dependencies must be MIT, Apache-2.0, BSD, ISC, Zlib,
-Unicode or similar. `cargo-deny` in CI blocks GPL, LGPL and AGPL.
-`THIRD_PARTY_NOTICES.md` comes from `cargo-about` (or similar).
+Unicode or similar. `cargo-deny` in CI blocks GPL, LGPL and AGPL
+(`deny.toml`). A license that is not on the list (for example MPL-2.0) is
+allowed only for one crate at a time, with the reason in `deny.toml`. Only
+crates.io is a permitted source. Duplicate versions give a warning.
+`THIRD_PARTY_NOTICES.md` comes from `cargo-about` (`about.toml`,
+`about.hbs`). Assets that are not crates (fonts, icons, adapted themes) are
+listed by hand in the "Assets" table in `about.hbs`. Only the macOS targets
+are checked, because the app ships for macOS only.
 
 ## 5. Document model
 
@@ -941,7 +949,8 @@ Workflows: `.github/workflows/ci.yml` and `release-build.yml`.
   on pushes to feature branches. Docs, `*.md` and `spikes/` changes start no
   job. A new push cancels the old run of the same PR or branch.
 - Fast job (`ubuntu-latest`), on each PR update and push: `cargo fmt
-  --check`, `cargo deny check` (added with `deny.toml`, #22), `cargo clippy
+  --check`, `cargo deny check`, `scripts/notices.sh --check` (fails when
+  `THIRD_PARTY_NOTICES.md` is not current), `cargo clippy
   -D warnings` and `cargo test` for the core crates (all except `sprig-ui`
   and `sprigphora`). This also guards §2 rule 4: a core crate with gpui does
   not build on Linux.
@@ -952,7 +961,13 @@ Workflows: `.github/workflows/ci.yml` and `release-build.yml`.
 - Universal build (`macos-15`), on push to `main` and by hand: release build
   for `aarch64` and `x86_64`, then `lipo`. The `.app` bundle joins this job
   in M1 (F-1, F-2).
-- Local: `scripts/check.sh` runs the fast and macOS job commands.
+- Local: `scripts/check.sh` runs the fast and macOS job commands. It needs
+  `cargo-deny` and `cargo-about`, at the versions in `ci.yml`:
+  `cargo install --locked cargo-deny@0.22.3` and
+  `cargo install --locked cargo-about@0.9.3 --features cli`.
+- After a dependency change, run `scripts/notices.sh` and commit
+  `THIRD_PARTY_NOTICES.md`. If `cargo-about` reads a wrong file as a
+  crate's license, add a `clarify` entry in `about.toml`.
 - No branch protection. Merge only with green checks; if the PR branch is
   out of date, update it and wait for the checks first.
 - Later: benchmarks on `main` only, warn (do not fail) on a regression over

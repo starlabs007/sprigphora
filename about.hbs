@@ -1,0 +1,38 @@
+# Third-party notices
+
+<!-- Made by `scripts/notices.sh` from about.toml and about.hbs. Do not edit
+     this file by hand: change about.hbs (the "Other assets" section is in
+     it) and run the script again. -->
+
+Sprigphora uses the third-party software listed below. This file gives the
+license of each item, as each license requires.
+
+## Assets
+
+Fonts, icons, theme colors and other files that are not Rust crates. Add an
+entry when the app takes in such a file, or adapts one from another project.
+
+| Asset | Source | License |
+| --- | --- | --- |
+| None at this time. | | |
+
+## Rust crates
+
+{{#each overview}}
+- {{{name}}} ({{count}})
+{{/each}}
+
+{{#each licenses}}
+### {{{name}}}
+
+Used by:
+
+{{#each used_by}}
+- [{{crate.name}} {{crate.version}}]({{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}})
+{{/each}}
+
+```text
+{{{text}}}
+```
+
+{{/each}}
