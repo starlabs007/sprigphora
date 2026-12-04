@@ -1,0 +1,17 @@
+[package]
+name = "sprig-ui"
+description = "gpui views of Sprigphora: workspace view, tree, tabs, editor, preview and more."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+gpui.workspace = true
+gpui-base.workspace = true
+gpui-component.workspace = true
+gpui-kit.workspace = true
+
+[lints]
+workspace = true

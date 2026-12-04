@@ -1,0 +1,13 @@
+[package]
+name = "sprig-theme"
+description = "Theme model, built-in themes and token styles. No gpui."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "sprig-settings"
+description = "Settings model, JSON load and validation. No gpui."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

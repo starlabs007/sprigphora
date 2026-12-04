@@ -1,0 +1,13 @@
+[package]
+name = "sprig-markdown"
+description = "Markdown block model with source ranges (pulldown-cmark). No gpui."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
