@@ -1,0 +1,17 @@
+[package]
+name = "s06-autolinks"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# Throwaway spike for issue S-06 (#7). Not part of the app workspace.
+[workspace]
+
+[dependencies]
+pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
+# Only for the comparison in tests/linkify.rs (MIT OR Apache-2.0).
+linkify = "0.12.0"
+
+[profile.release]
+debug = false
