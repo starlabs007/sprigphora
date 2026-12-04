@@ -1,0 +1,57 @@
+# CI for pull requests and for dev and main (issue #21, TDD §13.8).
+# Fast job on Linux for each PR update; macOS job only on PRs that are not drafts.
+name: CI
+
+on:
+  pull_request:
+    branches: [dev, main]
+    # ready_for_review: start the macOS job when a draft becomes ready.
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths-ignore: ["docs/**", "**/*.md", "spikes/**"]
+  push:
+    branches: [dev, main]
+    paths-ignore: ["docs/**", "**/*.md", "spikes/**"]
+
+# A new push stops the old run of the same PR or branch.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The core crates have no gpui (TDD §2 rule 4), so they build on Linux.
+  # These are the crates that do not.
+  UI_CRATES: --exclude sprig-ui --exclude sprigphora
+
+jobs:
+  fast:
+    name: Fast (Linux, core crates)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain (from rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      # TODO(#22): add `cargo deny check` here with deny.toml.
+      - name: Clippy (core crates)
+        run: cargo clippy --workspace $UI_CRATES --all-targets -- -D warnings
+      - name: Test (core crates)
+        run: cargo test --workspace $UI_CRATES
+
+  macos:
+    name: macOS (all crates)
+    # Only on PRs that are not drafts. Not on pushes to dev or main.
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    # Pin the runner image (S-07, C-11).
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain (from rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
