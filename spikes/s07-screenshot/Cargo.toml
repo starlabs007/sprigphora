@@ -1,0 +1,23 @@
+[package]
+name = "s07-screenshot"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# Throwaway spike for issue S-07 (#8). Not part of the app workspace.
+[workspace]
+
+[dependencies]
+gpui-kit = { version = "=0.12.0", features = ["test-support"] }
+gpui-component = { version = "=0.12.0", features = [
+    "test-support",
+    "tree-sitter-markdown",
+    "tree-sitter-markdown-inline",
+    "tree-sitter-rust",
+] }
+gpui-base = { version = "=0.12.0", features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+core-graphics = "0.24"
+core-foundation = "0.10"
+anyhow = "1"
