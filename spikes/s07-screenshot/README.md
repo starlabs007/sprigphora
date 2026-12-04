@@ -85,9 +85,9 @@ channel moves more than 24 (of 255). An image fails when more than 0.1 %
 of pixels differ, or when the size differs. On fail, write
 `out/<name>.diff.png` (golden faded to gray, differing pixels magenta).
 
-- Locally the output is exact (0 pixels differ), so the tolerance is only
-  for other GPUs (CI paravirtual GPU vs Apple silicon) and small OS font
-  changes.
+- Locally and on a runner with the same macOS version the output is exact
+  (0 pixels differ). A different macOS version (15 vs 26) gave a max
+  channel delta of 1, so the tolerance has a large margin.
 - It detects real changes: missing inline highlight was 0.41 % of pixels
   (8,390 over the threshold) → FAIL.
 - We do not need a perceptual library (SSIM, `dssim`) now. If CI shows
@@ -97,21 +97,26 @@ of pixels differ, or when the size differs. On fail, write
   the PR. A missing golden is written on first run (the app should fail
   instead, so a new test needs an explicit update).
 
-## What must be checked in CI (not proved locally)
+## CI check (GitHub Actions)
 
-We did not run this on a GitHub-hosted runner (that needs a push). Use
-`ci-check.yml` (a draft workflow) on a throwaway branch to check:
+`ci-check.yml` ran on a throwaway branch (`spike/s07-ci-check`, run
+47253301458) on two GitHub-hosted arm64 runners: `macos-15` (macOS 15.8.2)
+and `macos-latest` (macOS 26.7.2). Both jobs passed.
 
-1. `MetalHeadlessRenderer::new()` works on `macos-15` / `macos-latest`
-   arm64 runners (they are VMs with a paravirtual Metal GPU).
-2. Two runs on the same runner give the same image (run-to-run stability).
-3. How much the runner image differs from goldens made on a dev Mac. If it
-   is over the tolerance, make goldens in CI (a `workflow_dispatch` job with
-   `SPRIG_UPDATE_GOLDEN=1` that uploads them as an artifact) and not on dev
-   Macs.
+1. **Metal headless renderer works** on both runners (VMs with a
+   paravirtual GPU). No setup, no permissions.
+2. **Run-to-run stable:** same image in the same process and in a second
+   process on the same runner (0 pixels differ).
+3. **Goldens from the dev Mac (macOS 26.7.3) pass on both runners:**
+   - `macos-latest` (26.7.2): byte-exact (0 pixels differ).
+   - `macos-15`: 125 (light) and 105 (dark) of 2,016,000 pixels differ,
+     max channel delta 1, far under the tolerance.
+4. Time: about 0.1–0.7 s to make the context, 0.4–0.9 s for each image on
+   the runner (first image up to 3.9 s, cold start). Build about 8 min
+   without a cache.
 
-If 1 fails, the fallback is method B on the runner's GUI session; C, D and
-E stay out because of TCC.
+So goldens can be made on a dev Mac and checked in CI. Still pin the
+runner image: a different macOS major version gives small changes.
 
 ## Run
 
@@ -131,4 +136,4 @@ SPRIG_UPDATE_GOLDEN=1 ./target/release/s07-screenshot headless
 - `fixtures/sample.md`: front matter, heading, inline styles, alert, lists,
   code fence, table.
 - `golden/`: light and dark goldens from the dev Mac above.
-- `ci-check.yml`: draft workflow for the CI check.
+- `ci-check.yml`: the workflow used for the CI check.

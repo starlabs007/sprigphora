@@ -899,11 +899,11 @@ These tests are required and block a merge when they fail.
   goldens; a person reviews them in the PR. A missing golden is a fail.
 - Fonts come from the system, so pin the CI runner image (for example
   `macos-15`) and change it only with a golden update.
-- Still to check on the first CI run: the Metal headless renderer on the
-  GitHub-hosted arm64 runner (a VM with a paravirtual GPU), run-to-run
-  stability there, and the size of the difference from goldens made on a
-  dev Mac. If the difference is over the tolerance, make goldens in CI
-  (a manual job with `SPRIG_UPDATE_GOLDEN=1` that uploads them).
+- Checked in CI (GitHub-hosted arm64 runners `macos-15` and
+  `macos-latest`): the Metal headless renderer works, the images are stable
+  run to run, and goldens made on a dev Mac pass (exact on the same macOS
+  version, max channel delta 1 on macOS 15). So goldens can be made on a
+  dev Mac.
 
 ### 13.6 Why not XCUITest or Appium
 
@@ -944,7 +944,7 @@ These choices were accepted on 2026-12-03.
 | C-8 | How to draw git gutter marks (G-4)? | (1) gutter hook in `Input`, (2) own column next to `Input` that scrolls with it, (3) hook in a vendored patch | (1), from spike S-03: gpui-base 0.12 `GutterDecorationCollection` (bars, deleted-line boundaries, edit tracking, soft wrap) and `OverviewRulerDecorationCollection` for the scrollbar, with our bucketing. (2) and (3) not needed. |
 | C-9 | Find and replace (E-8) | (a) built-in `Input` search and panel; (b) own find bar in `sprig-ui`: own `regex` matcher on the snapshot, driving `EditorState` through public API | (b), from spike S-04: the built-in search has no regex, no whole word, ASCII-only case, and a closed panel and matcher. (b) needs no fork; replace one and replace all are one undo step each. |
 | C-10 | GFM extended autolinks (M-2) | (a) own pass on `Text` runs in `sprig-markdown`, GFM rules on source bytes; (b) `linkify` crate on the same runs; (c) other parser with GFM autolinks (`comrak`) | (a), from spike S-06: pulldown-cmark 0.13.6 has no extended autolinks. (a) passes all 11 GFM spec examples, keeps exact source ranges, costs about 3 ms at 1 MB, no new dependency. (b) does not follow GFM (8/24 cases wrong). (c) would move the whole block model and C-2 off pulldown-cmark for one feature. |
-| C-11 | How do screenshot tests capture pixels (§13.5)? | (a) offscreen through gpui: `HeadlessAppContext` + Metal headless renderer; (b) real window, `Window::render_to_image`; (c) real window, CoreGraphics / `screencapture` / ScreenCaptureKit | (a), from spike S-07: real Metal and CoreText pixels, same as a real window, deterministic, no window server and no TCC permission. (b) works but needs a GUI session. (c) gives NULL or blank images without Screen Recording permission. To check on the first CI run: Metal on the GitHub-hosted runner. |
+| C-11 | How do screenshot tests capture pixels (§13.5)? | (a) offscreen through gpui: `HeadlessAppContext` + Metal headless renderer; (b) real window, `Window::render_to_image`; (c) real window, CoreGraphics / `screencapture` / ScreenCaptureKit | (a), from spike S-07: real Metal and CoreText pixels, same as a real window, deterministic, no window server and no TCC permission. (b) works but needs a GUI session. (c) gives NULL or blank images without Screen Recording permission. Checked on GitHub-hosted `macos-15` and `macos-latest` runners: works, stable, dev-Mac goldens pass. |
 
 ## 15. Seams for v1.1
 
