@@ -100,7 +100,7 @@ Only `sprig-ui` and `sprigphora` depend on gpui and gpui-component. If
 | Text | `ropey` | gpui-component `Input` stores text as `ropey::Rope`. A clone is cheap (shared nodes). |
 | Markdown | `pulldown-cmark` | See §6. |
 | Markdown source grammar | `tree-sitter-md` 0.5 (block and inline grammars) | Source highlighting only, §7.2. MIT. |
-| Code highlight | gpui-component tree-sitter highlighter | **[Spike]** count the bundled languages (M-8 needs 40). **[Decided]** §14 C-4. |
+| Code highlight | gpui-component tree-sitter highlighter + our own grammar crates (`tree-sitter-haskell`, `-r`, `-objc`, `-dart`, `-powershell`, `-xml`, `-nix`, `-dockerfile-updated`, `-ini`, `-scss`, `-erlang`, `-elm`) | Spike S-05: bundled grammars give 30 working languages; with ours, 46 (M-8 needs 40). All MIT or Apache-2.0. About +8.7 MB in the `.dmg` (P-10). §7.3. **[Decided]** §14 C-4. |
 | Diff | `similar` | Line diff and word diff. |
 | Watch | `notify` (FSEvents) + own debouncer | §8. |
 | Search | `ignore`, `grep-searcher`, `grep-regex`, `grep-matcher` | §10. |
@@ -380,8 +380,42 @@ To do in M1 (not covered by S-01):
 
 The editor highlights each fence lazily with the gpui-component highlighter
 for its info string, cached by content (§7.2 step 2). The preview uses the
-same highlighter (§9.1), so colors are the same in both views. The language
-count is spike S-05 (C-4).
+same highlighter (§9.1), so colors are the same in both views.
+`SyntaxHighlighter` is `Send`, so the preview runs it on the background
+executor (S-05).
+
+Languages (spike S-05, C-4): gpui-component 0.12 bundles 34 grammar
+features, but only 30 give colors. `swift`, `csharp`, `cmake`, `proto` and
+`graphql` have an empty query, and `cpp` and `tsx` miss their base (C, JS)
+query. At start, before the first highlighter, we:
+
+1. Turn on the bundled grammar features one by one (not
+   `tree-sitter-languages`).
+2. Register 12 more grammars with `LanguageRegistry::register` and the
+   crate's own highlight query: haskell, r, objc, dart, powershell, xml,
+   nix, dockerfile, ini, scss, erlang, elm.
+3. Re-register swift, csharp, cmake, proto with the crate's query, and cpp
+   (C++ + C query) and tsx (TS + JSX + JS query).
+
+Result: 46 languages. OCaml, F#, Julia also work, but add 2.7 MB to the
+`.dmg`; add them only if users ask. GraphQL needs our own query (later).
+Rules from the spike:
+
+- **One highlighter per language, reused.** `SyntaxHighlighter::new`
+  compiles the query each time: up to 150 ms (swift, haskell), 20–40 ms
+  for many common languages. A reused highlighter takes under 0.2 ms for a
+  small fence. Create each one on the background executor the first time
+  its language shows; show the fence plain until it is ready.
+- **Own alias map.** gpui-component knows few aliases and is case
+  sensitive. We map the info string (first word, lower case, without `{.`)
+  to a registry name: `js`/`jsx`/`mjs` → javascript, `sh`/`shell`/`zsh`/
+  `console` → bash, `yml` → yaml, `py` → python, `h` → c, `cc`/`c++` →
+  cpp, `cs`/`c#` → csharp, `golang` → go, `ps1`/`pwsh` → powershell,
+  `docker`/`containerfile` → dockerfile, `svg`/`plist` → xml, `hs` →
+  haskell, and similar. Unknown: plain text.
+
+Cost: about +8.7 MB in the compressed `.dmg`, +64 MB on disk; about 10 s
+more for a clean build (once; grammar crates are cached).
 
 ## 8. Workspace, file tree and file watching
 
@@ -867,7 +901,7 @@ These choices were accepted on 2026-12-03.
 | C-1 | Who owns the live text? | (a) `Input` rope, `Document` keeps snapshots; (b) own rope in `Document`, mirrored into `Input` | (a): one buffer, no sync bugs. Live mode (v1.1) moves ownership to `sprig-document` behind the same snapshot API. |
 | C-2 | How to get M-7 styles into `Input`? | (1) own tree-sitter queries in gpui-component injection layers, (2) small vendored patch with a highlight hook, (3) custom editor element, (1b) own `InputHighlighter` through the public factory API (gpui-component 0.12) | (1b), from spike S-01: block parse per edit, lazy cached inline and code per visible range. (1) was correct but too slow and capped for Markdown. (2) is not needed: 0.12 has the hook. (3) not needed for v1.0. |
 | C-3 | Preview renderer | (a) own renderer from the block model; (b) gpui-component `TextView` | (a): needed for scroll sync, token styles, alerts, and later Live mode and rendered diff. |
-| C-4 | Code fence highlighter | (a) gpui-component tree-sitter highlighter; (b) `syntect` + `two-face` | (a) if it has 40+ languages: one highlighter and one theme format for editor and preview. Else (b) for the preview only. |
+| C-4 | Code fence highlighter | (a) gpui-component tree-sitter highlighter; (b) `syntect` + `two-face` | (a), from spike S-05: one highlighter and one theme format for editor and preview. Bundled grammars give only 30 languages, but `LanguageRegistry::register` takes our own grammar crates, so we reach 46 (§7.3). (b) not needed. |
 | C-5 | Files with mixed or `\r`-only line endings | (a) open read-only with a notice; (b) keep a per-line ending table and restore it on save | (a) for v1.0: rare files, zero F-11 risk. (b) later if users ask. |
 | C-6 | Crate layout | (a) core crates + one `sprig-ui` crate (§3); (b) one crate per feature with UI inside | (a): fast core tests, simple start. Split `sprig-ui` later if build time grows. |
 | C-7 | Line endings in the editor | (A) keep `"\r\n"` in the rope as on disk; (B) normalize to `"\n"` on load, restore on save | (B), from spike S-02: `Input` keeps `"\r\n"`, but Enter inserts `"\n"` and Paste keeps `"\r\n"`, so (A) needs our own Enter and Paste and `"\r"` handling in all parsers. (B) needs one transform at the edge and a Paste guard. Round trip exact on all fixtures. |
