@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 pulldown-cmark.workspace = true
+unicode-properties.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

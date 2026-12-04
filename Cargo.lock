@@ -6829,6 +6829,7 @@ dependencies = [
  "insta",
  "proptest",
  "pulldown-cmark",
+ "unicode-properties",
 ]
 
 [[package]]

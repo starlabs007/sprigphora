@@ -98,11 +98,15 @@ impl Builder<'_> {
                 self.push_block(block);
             }
             Event::TaskListMarker(checked) => {
-                if let Some(Frame::Block(Block {
-                    kind: BlockKind::Item { task },
-                    ..
-                })) = self.stack.last_mut()
-                {
+                // In a loose list the marker is inside the item's paragraph,
+                // so search down for the item.
+                if let Some(task) = self.stack.iter_mut().rev().find_map(|f| match f {
+                    Frame::Block(Block {
+                        kind: BlockKind::Item { task },
+                        ..
+                    }) => Some(task),
+                    _ => None,
+                }) {
                     *task = Some(checked);
                 }
             }
@@ -207,10 +211,14 @@ impl Builder<'_> {
                     BlockKind::Heading { level } => {
                         let mut text = String::new();
                         block.inlines.iter().for_each(|i| i.plain_text(&mut text));
+                        // GitHub removes a line break from the anchor, but
+                        // the words stay apart in the text.
+                        let slug = self.slugger.slug(&text);
+                        let text = text.replace('\n', " ");
                         self.headings.push(HeadingRef {
                             block: block.id,
                             level: *level,
-                            slug: self.slugger.slug(&text),
+                            slug,
                             text,
                             range: block.range.clone(),
                         });

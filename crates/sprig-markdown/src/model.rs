@@ -231,7 +231,8 @@ pub struct HeadingRef {
     pub block: BlockId,
     /// Heading level, 1 to 6.
     pub level: u8,
-    /// Plain text of the heading (text and code spans).
+    /// Plain text of the heading (text and code spans; a line break is a
+    /// space).
     pub text: String,
     /// Unique anchor with the GitHub rules (`#slug`).
     pub slug: String,
@@ -251,10 +252,12 @@ impl Block {
 }
 
 impl Inline {
-    /// Plain text of this inline and its children (text and code only).
+    /// Plain text of this inline and its children (text and code; a line
+    /// break is `\n`).
     pub fn plain_text(&self, out: &mut String) {
         match &self.kind {
             InlineKind::Text(t) | InlineKind::Code(t) => out.push_str(t),
+            InlineKind::SoftBreak | InlineKind::HardBreak => out.push('\n'),
             // GitHub uses the text content: alt text of images is not in it.
             InlineKind::Image { .. } => {}
             _ => self.children.iter().for_each(|c| c.plain_text(out)),

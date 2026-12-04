@@ -12,17 +12,7 @@
 
 use std::collections::HashMap;
 
-/// Unicode blocks of combining marks. GitHub keeps marks (category `M`).
-/// `char::is_alphanumeric` does not cover all of them, so we add these
-/// blocks: they hold the marks of decomposed (NFD) Latin, Greek and
-/// Cyrillic text. Marks in other blocks are rare in headings.
-const COMBINING_MARKS: [std::ops::RangeInclusive<char>; 5] = [
-    '\u{0300}'..='\u{036F}', // Combining Diacritical Marks
-    '\u{1AB0}'..='\u{1AFF}', // Combining Diacritical Marks Extended
-    '\u{1DC0}'..='\u{1DFF}', // Combining Diacritical Marks Supplement
-    '\u{20D0}'..='\u{20FF}', // Combining Diacritical Marks for Symbols
-    '\u{FE20}'..='\u{FE2F}', // Combining Half Marks
-];
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory as _};
 
 /// Separator between a slug and its duplicate count, and the replacement
 /// for a space.
@@ -36,7 +26,7 @@ pub fn slugify(text: &str) -> String {
             ' ' => Some(SEP),
             '_' | '-' => Some(c),
             c if c.is_alphanumeric() => Some(c),
-            c if COMBINING_MARKS.iter().any(|r| r.contains(&c)) => Some(c),
+            c if c.general_category_group() == GeneralCategoryGroup::Mark => Some(c),
             _ => None,
         })
         .collect()
