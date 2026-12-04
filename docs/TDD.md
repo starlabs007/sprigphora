@@ -515,15 +515,43 @@ git write. Refresh rules:
 
 ### 9.6 Gutter marks (G-4)
 
+**[Decided] C-8** (spike S-03, issue #4, code and numbers in
+`spikes/s03-gutter/`): use the public gutter decoration API of
+gpui-base 0.12. No column next to `Input`, no vendored patch.
+
 After a debounce (300 ms) from a change, diff the buffer snapshot against
 the index blob (or HEAD if the file is not in the index) on the background
 executor. The result is a list of line ranges with `Added`, `Modified`,
-`Deleted`. **[Spike]** How to draw marks in the `Input` gutter: the
-gpui-component diagnostics API only draws wavy underlines. If there is no
-gutter hook, draw a thin column next to the `Input` that scrolls with it,
-or add the hook in a vendored patch. Note from S-01: gpui-component 0.12
-has `LineDecorationProvider` and configurable gutter columns; check these
-first (spike S-03).
+`Deleted` (a replaced block is `Modified`; `Deleted` is an empty range at
+the line below the removed lines). Drop a result whose snapshot is older
+than the buffer.
+
+Drawing:
+
+- `EditorView` makes one `GutterDecorationCollection`
+  (`EditorState::create_gutter_decorations_collection`) and one
+  `OverviewRulerDecorationCollection` (scrollbar marks, left lane) when a
+  tracked file opens. The strip (3 px, before the line numbers) is reserved
+  while the collection exists, so text does not move when marks arrive.
+  No repository or untracked file: no collections.
+- After each diff, line ranges become UTF-8 byte ranges of the snapshot,
+  `GutterDecoration::new(range).with_color(theme color)`, and one `set`
+  with the whole list. A non-empty range marks every line it touches,
+  with all soft-wrap rows; an empty range draws a pill on the line
+  boundary (deleted lines).
+- The editor moves the ranges with each edit, so marks stay on their lines
+  until the next diff. Small errors (undo, Enter at the end of a marked
+  line) last until that diff.
+- Scrollbar marks: the editor merges only touching marks of one color, so
+  many mixed marks make one quad each, each frame (5000 marks: 32 ms per
+  frame). Bucket them to about 400 entries (strongest kind wins) before
+  `set`: 0.45 ms per keystroke and frame.
+- Not used: `LineDecorationProvider` (per-frame, rows not tracked across
+  edits, square icons only).
+
+Cost on 5 MB with 5000 marks: keystroke and frame 0.19 ms (gutter) and
+0.45 ms (gutter + bucketed scrollbar), 0.16 ms with no marks. The spike's
+line diff took 100–130 ms on the background executor.
 
 ## 10. Git backend (sprig-git)
 
@@ -828,6 +856,7 @@ These choices were accepted on 2026-12-03.
 | C-5 | Files with mixed or `\r`-only line endings | (a) open read-only with a notice; (b) keep a per-line ending table and restore it on save | (a) for v1.0: rare files, zero F-11 risk. (b) later if users ask. |
 | C-6 | Crate layout | (a) core crates + one `sprig-ui` crate (§3); (b) one crate per feature with UI inside | (a): fast core tests, simple start. Split `sprig-ui` later if build time grows. |
 | C-7 | Line endings in the editor | (A) keep `"\r\n"` in the rope as on disk; (B) normalize to `"\n"` on load, restore on save | (B), from spike S-02: `Input` keeps `"\r\n"`, but Enter inserts `"\n"` and Paste keeps `"\r\n"`, so (A) needs our own Enter and Paste and `"\r"` handling in all parsers. (B) needs one transform at the edge and a Paste guard. Round trip exact on all fixtures. |
+| C-8 | How to draw git gutter marks (G-4)? | (1) gutter hook in `Input`, (2) own column next to `Input` that scrolls with it, (3) hook in a vendored patch | (1), from spike S-03: gpui-base 0.12 `GutterDecorationCollection` (bars, deleted-line boundaries, edit tracking, soft wrap) and `OverviewRulerDecorationCollection` for the scrollbar, with our bucketing. (2) and (3) not needed. |
 
 ## 15. Seams for v1.1
 
