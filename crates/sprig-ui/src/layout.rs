@@ -1,0 +1,52 @@
+//! Fixed sizes of the app shell, in points.
+//!
+//! The minimum window size of the app is made from these values, so that
+//! the sidebar, the content area and the split panes cannot get too small.
+
+/// Width of the left sidebar.
+pub const SIDEBAR_WIDTH: f32 = 240.;
+
+/// Smallest width of one pane in a split (editor or preview, E-2). The
+/// content area must hold two of them side by side.
+pub const MIN_PANE_WIDTH: f32 = 240.;
+
+/// Smallest height of the content area. Enough for some lines of text and
+/// for the two panes of a horizontal split (E-2b).
+pub const MIN_CONTENT_HEIGHT: f32 = 320.;
+
+/// Height of the status bar.
+pub const STATUS_BAR_HEIGHT: f32 = 24.;
+
+/// Height of the switch at the bottom of the sidebar.
+pub const SIDEBAR_SWITCH_HEIGHT: f32 = 32.;
+
+/// Horizontal padding in the title bar, the status bar and the sidebar.
+pub const BAR_PADDING_X: f32 = 8.;
+
+/// Space between items in a bar.
+pub const BAR_GAP: f32 = 6.;
+
+/// Number of split panes side by side in the widest view mode (E-2).
+pub const MAX_PANES_SIDE_BY_SIDE: f32 = 2.;
+
+/// Height of the title bar. Same value as `gpui_component::TITLE_BAR_HEIGHT`
+/// (that one is `Pixels` and cannot be read in a `const`). A test checks
+/// that the two stay equal.
+pub const TITLE_BAR_HEIGHT: f32 = 34.;
+
+/// Smallest width of a window: the sidebar and two split panes side by side.
+pub const MIN_WINDOW_WIDTH: f32 = SIDEBAR_WIDTH + MAX_PANES_SIDE_BY_SIDE * MIN_PANE_WIDTH;
+
+/// Smallest height of a window: the title bar, the content area and the
+/// status bar.
+pub const MIN_WINDOW_HEIGHT: f32 = TITLE_BAR_HEIGHT + MIN_CONTENT_HEIGHT + STATUS_BAR_HEIGHT;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_bar_height_matches_gpui_component() {
+        assert_eq!(gpui_component::TITLE_BAR_HEIGHT, gpui::px(TITLE_BAR_HEIGHT));
+    }
+}

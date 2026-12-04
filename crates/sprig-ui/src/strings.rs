@@ -5,3 +5,103 @@
 
 /// The app name, as the user sees it (window title, menus).
 pub const APP_NAME: &str = "Sprigphora";
+
+/// Text of the About panel, below the app name.
+pub fn about_detail(version: &str) -> String {
+    format!("Version {version}")
+}
+
+/// Button that closes a panel or an alert.
+pub const OK: &str = "OK";
+
+// Menu bar (macOS). AppKit fills a menu named exactly "Window" with the list
+// of windows, so translate `MENU_WINDOW` with the system name of that menu.
+
+/// File menu.
+pub const MENU_FILE: &str = "File";
+/// Edit menu.
+pub const MENU_EDIT: &str = "Edit";
+/// View menu.
+pub const MENU_VIEW: &str = "View";
+/// Window menu.
+pub const MENU_WINDOW: &str = "Window";
+/// Help menu.
+pub const MENU_HELP: &str = "Help";
+
+/// App menu: About.
+pub fn menu_about() -> String {
+    format!("About {APP_NAME}")
+}
+/// App menu: Settings.
+pub const MENU_SETTINGS: &str = "Settings…";
+/// App menu: Services submenu.
+pub const MENU_SERVICES: &str = "Services";
+/// App menu: Hide.
+pub fn menu_hide() -> String {
+    format!("Hide {APP_NAME}")
+}
+/// App menu: Hide Others.
+pub const MENU_HIDE_OTHERS: &str = "Hide Others";
+/// App menu: Show All.
+pub const MENU_SHOW_ALL: &str = "Show All";
+/// App menu: Quit.
+pub fn menu_quit() -> String {
+    format!("Quit {APP_NAME}")
+}
+
+/// File menu: Open Folder.
+pub const MENU_OPEN_FOLDER: &str = "Open Folder…";
+/// File menu: Close Window.
+pub const MENU_CLOSE_WINDOW: &str = "Close Window";
+
+/// Edit menu: Undo.
+pub const MENU_UNDO: &str = "Undo";
+/// Edit menu: Redo.
+pub const MENU_REDO: &str = "Redo";
+/// Edit menu: Cut.
+pub const MENU_CUT: &str = "Cut";
+/// Edit menu: Copy.
+pub const MENU_COPY: &str = "Copy";
+/// Edit menu: Paste.
+pub const MENU_PASTE: &str = "Paste";
+/// Edit menu: Select All.
+pub const MENU_SELECT_ALL: &str = "Select All";
+
+/// View menu: Toggle Sidebar.
+pub const MENU_TOGGLE_SIDEBAR: &str = "Toggle Sidebar";
+/// View menu: Cycle View Mode.
+pub const MENU_CYCLE_VIEW_MODE: &str = "Cycle View Mode";
+/// View menu: Enter or exit full screen.
+pub const MENU_TOGGLE_FULL_SCREEN: &str = "Toggle Full Screen";
+
+/// Window menu: Minimize.
+pub const MENU_MINIMIZE: &str = "Minimize";
+/// Window menu: Zoom.
+pub const MENU_ZOOM: &str = "Zoom";
+
+/// Help menu: open the project page.
+pub fn menu_help() -> String {
+    format!("{APP_NAME} Help")
+}
+
+// Window content.
+
+/// Folder picker: the button that selects the folder.
+pub const OPEN_FOLDER_PROMPT: &str = "Open";
+/// Empty window: the button that opens a folder.
+pub const OPEN_FOLDER_BUTTON: &str = "Open Folder";
+/// Empty window: the text above the button.
+pub const NO_FOLDER_OPEN: &str = "No folder is open.";
+/// Empty window: tip for drag and drop.
+pub const DROP_FOLDER_TIP: &str = "Or drop a folder on this window.";
+
+/// Sidebar panel switch: the Files panel (file tree, M0-05).
+pub const PANEL_FILES: &str = "Files";
+
+/// Status bar: view mode Read (E-1).
+pub const VIEW_MODE_READ: &str = "Read";
+
+/// Status bar: cursor position (1-based line and column).
+pub fn cursor_position(line: usize, column: usize) -> String {
+    format!("Ln {line}, Col {column}")
+}

@@ -1,0 +1,64 @@
+//! Actions of the app shell (M0-04).
+//!
+//! The action types live here, because views in this crate handle some of
+//! them (for example [`ToggleSidebar`]). The `sprigphora` crate binds keys
+//! to them, puts them in the menu bar and handles the app-level ones.
+//!
+//! A menu item is enabled only when some handler for its action exists. So
+//! an action that has no handler yet (for example [`OpenSettings`] before
+//! M0-09) shows as a disabled menu item.
+
+use std::path::PathBuf;
+
+/// Namespace of all Sprigphora actions (as in key binding files, K-4).
+macro_rules! sprig_actions {
+    ($($(#[$attr:meta])* $name:ident),* $(,)?) => {
+        $(
+            $(#[$attr])*
+            #[derive(Clone, PartialEq, Debug, Default, gpui::Action)]
+            #[action(namespace = sprigphora)]
+            pub struct $name;
+        )*
+    };
+}
+
+sprig_actions!(
+    /// Show the About panel.
+    About,
+    /// Open the settings file (K-1). Handled from M0-09.
+    OpenSettings,
+    /// Hide the app (⌘H).
+    Hide,
+    /// Hide the other apps (⌥⌘H).
+    HideOthers,
+    /// Show all apps.
+    ShowAll,
+    /// Quit the app.
+    Quit,
+    /// Show the folder picker and open the selected folder (W-1).
+    OpenFolder,
+    /// Close the active window.
+    CloseWindow,
+    /// Show or hide the left sidebar.
+    ToggleSidebar,
+    /// Go to the next view mode (Read, Split). Handled from M0-08.
+    CycleViewMode,
+    /// Enter or exit full screen.
+    ToggleFullScreen,
+    /// Minimize the active window.
+    Minimize,
+    /// Zoom the active window.
+    Zoom,
+    /// Open the project page in the browser.
+    ShowHelp,
+);
+
+/// Open these folders, each as a workspace (W-1). The app activates a
+/// window that has the folder open already, else uses an empty window, else
+/// opens a new window.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = sprigphora, no_json)]
+pub struct OpenFolderPaths {
+    /// The folders to open.
+    pub paths: Vec<PathBuf>,
+}

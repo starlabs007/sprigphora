@@ -14,5 +14,10 @@ anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+# For `#[gpui::test]` (same crate as gpui-kit uses).
+gpui = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

@@ -1,21 +1,235 @@
-use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
+use std::path::{Path, PathBuf};
 
-/// The root view of a workspace window.
-///
-/// Empty for now. The app shell (M0-04) adds the title bar, sidebar, editor
-/// area and status bar.
-#[derive(Default)]
-pub struct WorkspaceView;
+use gpui::{
+    Context, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::{
+    ActiveTheme as _, Selectable as _, TitleBar,
+    breadcrumb::{Breadcrumb, BreadcrumbItem},
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    status_bar::StatusBar,
+    v_flex,
+};
 
-impl WorkspaceView {
-    /// Make an empty workspace view.
-    pub fn new() -> Self {
-        Self
+use crate::{
+    actions::{OpenFolder, OpenFolderPaths, ToggleSidebar},
+    layout, strings,
+};
+
+/// The panels of the left sidebar. Git (M3) and Search (M2) come later;
+/// until then the switch shows only Files.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SidebarPanel {
+    /// Workspace and file tree (W-4, M0-05).
+    #[default]
+    Files,
+}
+
+impl SidebarPanel {
+    /// All panels, in the order of the switch.
+    pub const ALL: [SidebarPanel; 1] = [SidebarPanel::Files];
+
+    fn label(self) -> &'static str {
+        match self {
+            SidebarPanel::Files => strings::PANEL_FILES,
+        }
     }
 }
 
+/// The root view of a workspace window (PRD §6): title bar, left sidebar,
+/// content area and status bar. A window has at most one workspace folder
+/// (W-1). With no folder it shows the empty state with an "Open Folder"
+/// button.
+pub struct WorkspaceView {
+    root: Option<PathBuf>,
+    sidebar_visible: bool,
+    sidebar_panel: SidebarPanel,
+    focus_handle: FocusHandle,
+}
+
+impl WorkspaceView {
+    /// Make a workspace view, with or without a workspace folder, and focus
+    /// it, so that window key bindings (for example ⌘B) reach it.
+    pub fn new(root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+        let mut this = Self {
+            root: None,
+            sidebar_visible: true,
+            sidebar_panel: SidebarPanel::default(),
+            focus_handle,
+        };
+        if let Some(root) = root {
+            this.set_root(root, window, cx);
+        }
+        this
+    }
+
+    /// The workspace folder of this window, if one is open.
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    /// Open `root` as the workspace folder of this window. The window title
+    /// becomes the folder name.
+    pub fn set_root(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        window.set_window_title(&workspace_name(&root));
+        self.root = Some(root);
+        cx.notify();
+    }
+
+    /// Whether the left sidebar is visible.
+    pub fn sidebar_visible(&self) -> bool {
+        self.sidebar_visible
+    }
+
+    /// The panel that the sidebar shows.
+    pub fn sidebar_panel(&self) -> SidebarPanel {
+        self.sidebar_panel
+    }
+
+    fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_visible = !self.sidebar_visible;
+        cx.notify();
+    }
+
+    /// Folders dropped on the window (W-1). An empty window opens the first
+    /// one itself; the app opens the others in their own windows.
+    fn drop_paths(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        let mut folders = paths.paths().iter().filter(|p| p.is_dir()).cloned();
+        if self.root.is_none()
+            && let Some(first) = folders.next()
+        {
+            self.set_root(first, window, cx);
+        }
+        let paths: Vec<PathBuf> = folders.collect();
+        if !paths.is_empty() {
+            window.dispatch_action(Box::new(OpenFolderPaths { paths }), cx);
+        }
+    }
+
+    fn render_title_bar(&self) -> impl IntoElement {
+        let breadcrumb = self
+            .root
+            .as_deref()
+            .map(|root| Breadcrumb::new().child(BreadcrumbItem::new(workspace_name(root))));
+        TitleBar::new().child(
+            h_flex()
+                .id("title-bar-content")
+                .flex_1()
+                .justify_between()
+                .pr(px(layout::BAR_PADDING_X))
+                .child(div().id("breadcrumb").children(breadcrumb))
+                // Place for the mode switch (Read | Split, M0-08).
+                .child(div().id("mode-switch")),
+        )
+    }
+
+    fn render_sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let switch = h_flex()
+            .id("sidebar-switch")
+            .h(px(layout::SIDEBAR_SWITCH_HEIGHT))
+            .px(px(layout::BAR_PADDING_X))
+            .gap(px(layout::BAR_GAP))
+            .border_t_1()
+            .border_color(theme.sidebar_border)
+            .children(SidebarPanel::ALL.map(|panel| {
+                Button::new(SharedString::from(panel.label()))
+                    .ghost()
+                    .label(panel.label())
+                    .selected(panel == self.sidebar_panel)
+            }));
+        v_flex()
+            .id("sidebar")
+            .w(px(layout::SIDEBAR_WIDTH))
+            .flex_none()
+            .h_full()
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            // Panel content (file tree, M0-05).
+            .child(div().id("sidebar-panel").flex_1())
+            .child(switch)
+    }
+
+    fn render_content(&self, cx: &Context<Self>) -> impl IntoElement {
+        let content = div().id("content").flex_1().h_full();
+        if self.root.is_some() {
+            // Tabs and panes come with M0-07 and M0-08.
+            return content;
+        }
+        let muted = cx.theme().muted_foreground;
+        content.child(
+            v_flex()
+                .id("empty-state")
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap(px(layout::BAR_GAP))
+                .child(div().text_color(muted).child(strings::NO_FOLDER_OPEN))
+                .child(
+                    Button::new("open-folder")
+                        .primary()
+                        .label(strings::OPEN_FOLDER_BUTTON)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(OpenFolder), cx);
+                        }),
+                )
+                .child(div().text_color(muted).child(strings::DROP_FOLDER_TIP)),
+        )
+    }
+
+    fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        // Cursor position (line, column) comes with the editor (M0-08).
+        StatusBar::new()
+            .h(px(layout::STATUS_BAR_HEIGHT))
+            .px(px(layout::BAR_PADDING_X))
+            .bg(theme.status_bar)
+            .border_t_1()
+            .border_color(theme.status_bar_border)
+            .text_color(theme.muted_foreground)
+            .left(div().id("view-mode").child(strings::VIEW_MODE_READ))
+    }
+}
+
+/// The name of a workspace, as the title bar and the window title show it:
+/// the last part of the folder path.
+pub fn workspace_name(root: &Path) -> String {
+    root.file_name()
+        .unwrap_or(root.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
 impl Render for WorkspaceView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(div())
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .id("workspace")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::toggle_sidebar))
+            .on_drop(cx.listener(Self::drop_paths))
+            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+            .size_full()
+            // Opaque in M0. The translucent backdrop is A-10 (v1.1).
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(self.render_title_bar())
+            .child(
+                h_flex()
+                    .id("body")
+                    .flex_1()
+                    .min_h_0()
+                    .when(self.sidebar_visible, |this| {
+                        this.child(self.render_sidebar(cx))
+                    })
+                    .child(self.render_content(cx)),
+            )
+            .child(self.render_status_bar(cx))
     }
 }
