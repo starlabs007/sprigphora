@@ -1,0 +1,21 @@
+[package]
+name = "s04-find-replace"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# Throwaway spike for issue S-04 (#5). Not part of the app workspace.
+[workspace]
+
+[dependencies]
+regex = "1"
+ropey = "=2.0.0-beta.1"
+
+[dev-dependencies]
+# Not used in code, but gpui-component needs its features to build.
+gpui-kit = { version = "=0.12.0", features = ["test-support"] }
+gpui-component = { version = "=0.12.0" }
+gpui-base = { version = "=0.12.0", features = ["test-support"] }
+# Same crate as gpui-kit uses, under its lib name, for `#[gpui::test]`.
+gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
