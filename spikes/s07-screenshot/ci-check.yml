@@ -1,0 +1,32 @@
+# Draft only (not active). To check S-07 in CI, copy to
+# .github/workflows/s07-screenshot.yml on a throwaway branch and push.
+name: s07-screenshot-check
+on: [workflow_dispatch, push]
+jobs:
+  headless:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: spikes/s07-screenshot
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sw_vers && system_profiler SPDisplaysDataType || true
+      - run: cargo build --release --locked
+      # 1) Compare with goldens made on a dev Mac (may fail: other GPU/OS).
+      - run: ./target/release/s07-screenshot headless
+        continue-on-error: true
+      # 2) Re-render twice on the runner: must be stable run to run.
+      - run: SPRIG_UPDATE_GOLDEN=1 ./target/release/s07-screenshot headless
+      - run: ./target/release/s07-screenshot headless
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: s07-${{ matrix.os }}
+          path: |
+            spikes/s07-screenshot/out
+            spikes/s07-screenshot/golden
