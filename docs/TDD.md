@@ -701,8 +701,20 @@ repos).
   and search results (`uniform_list`).
 - Cache heavy results by content hash (code fence highlight, images,
   diffs).
-- No timers that redraw when nothing changes (P-8). Cursor blink comes
-  from `Input`; check its idle cost in the M0 spike.
+- No timers that redraw when nothing changes (P-8). gpui draws only on
+  demand: on macOS 14+ the `CADisplayLink` pauses when no frame is needed
+  (spike S-08: 0 frames/s idle). The only idle wake source in `Input` is
+  the cursor blink: the default (500 ms, never stops, also when the window
+  is not active) draws 2 frames/s, 1.3–1.7% CPU with a 1 MB file. At
+  start-up set `Theme::cursor_blink` to
+  `CursorBlink::default().with_idle_timeout(5 s)` (C-12): idle CPU then
+  0.01%, 0 frames/s, in all cases (focused, unfocused, not active,
+  hidden, minimized, blurred backdrop).
+- Our own code follows the same rule: no repeating timers, event-driven
+  file watcher, animations stop when done.
+- Risk: on macOS 13 gpui uses `CVDisplayLink`, which ticks while the
+  window is visible (frames are skipped, but the app wakes each refresh).
+  Check idle wakeups on macOS 13 in the M1 manual test (§11.5).
 
 ### 11.4 Large files (P-3)
 
@@ -907,6 +919,7 @@ These choices were accepted on 2026-12-03.
 | C-7 | Line endings in the editor | (A) keep `"\r\n"` in the rope as on disk; (B) normalize to `"\n"` on load, restore on save | (B), from spike S-02: `Input` keeps `"\r\n"`, but Enter inserts `"\n"` and Paste keeps `"\r\n"`, so (A) needs our own Enter and Paste and `"\r"` handling in all parsers. (B) needs one transform at the edge and a Paste guard. Round trip exact on all fixtures. |
 | C-8 | How to draw git gutter marks (G-4)? | (1) gutter hook in `Input`, (2) own column next to `Input` that scrolls with it, (3) hook in a vendored patch | (1), from spike S-03: gpui-base 0.12 `GutterDecorationCollection` (bars, deleted-line boundaries, edit tracking, soft wrap) and `OverviewRulerDecorationCollection` for the scrollbar, with our bucketing. (2) and (3) not needed. |
 | C-9 | Find and replace (E-8) | (a) built-in `Input` search and panel; (b) own find bar in `sprig-ui`: own `regex` matcher on the snapshot, driving `EditorState` through public API | (b), from spike S-04: the built-in search has no regex, no whole word, ASCII-only case, and a closed panel and matcher. (b) needs no fork; replace one and replace all are one undo step each. |
+| C-12 | Cursor blink and idle CPU (P-8) | (a) gpui-component default: blink every 500 ms forever; (b) blink, stop 5 s after the last activity (`CursorBlink::with_idle_timeout`); (c) no blink (`CursorBlink::steady()`) | (b), from spike S-08: (a) draws 2 frames/s and uses 1.3–1.7% CPU when idle, also when the window is not active. (b) and (c) are 0.01% CPU, 0 frames/s. (b) keeps the blink that users expect while they work. Public API, no patch. |
 
 ## 15. Seams for v1.1
 
