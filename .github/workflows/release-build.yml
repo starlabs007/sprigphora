@@ -1,0 +1,44 @@
+# Universal release build (aarch64 + x86_64) on main (issue #21, PRD §8.3).
+name: Universal build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**/*.md", "spikes/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  BIN: sprigphora
+  ARM: aarch64-apple-darwin
+  INTEL: x86_64-apple-darwin
+
+jobs:
+  universal:
+    name: Universal release build
+    # Pin the runner image (S-07, C-11).
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain and targets (from rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build aarch64
+        run: cargo build --release --locked -p "$BIN" --target "$ARM"
+      - name: Build x86_64
+        run: cargo build --release --locked -p "$BIN" --target "$INTEL"
+      - name: Make universal binary
+        run: |
+          mkdir -p target/universal
+          lipo -create -output "target/universal/$BIN" \
+            "target/$ARM/release/$BIN" "target/$INTEL/release/$BIN"
+          lipo -info "target/universal/$BIN"
+          lipo "target/universal/$BIN" -verify_arch arm64 x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BIN }}-universal
+          path: target/universal/${{ env.BIN }}

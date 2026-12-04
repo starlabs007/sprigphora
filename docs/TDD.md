@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.6 (all M0 spike results, S-01 to S-08) |
+| Status | Draft v0.7 (CI plan, §13.8) |
 | Date | 2026-12-04 |
 | Based on | `docs/PRD.md` v0.8 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -934,11 +934,29 @@ M1 and an Intel Mac.
 
 ### 13.8 CI (GitHub Actions)
 
-- `macos-latest` (arm64): `cargo fmt --check`, `cargo clippy -D warnings`,
-  `cargo test --workspace`, `cargo deny check`, screenshot tests, release
-  build of a universal binary (`aarch64` + `x86_64` + `lipo`) and `.app`
-  bundle.
-- Benchmarks on `main` only. Warn (do not fail) on a regression over 10%.
+macOS runners are slow, so the macOS jobs run only at review points.
+Workflows: `.github/workflows/ci.yml` and `release-build.yml`.
+
+- Triggers: PRs to `dev` and `main`, and pushes to `dev` and `main`. No CI
+  on pushes to feature branches. Docs, `*.md` and `spikes/` changes start no
+  job. A new push cancels the old run of the same PR or branch.
+- Fast job (`ubuntu-latest`), on each PR update and push: `cargo fmt
+  --check`, `cargo deny check` (added with `deny.toml`, #22), `cargo clippy
+  -D warnings` and `cargo test` for the core crates (all except `sprig-ui`
+  and `sprigphora`). This also guards §2 rule 4: a core crate with gpui does
+  not build on Linux.
+- macOS job (`macos-15`, pinned for C-11), only on PRs that are not drafts:
+  `cargo clippy --workspace -D warnings` and `cargo test --workspace`, with
+  the gpui UI tests and the screenshot tests. Debug build. Work in progress
+  stays a draft PR.
+- Universal build (`macos-15`), on push to `main` and by hand: release build
+  for `aarch64` and `x86_64`, then `lipo`. The `.app` bundle joins this job
+  in M1 (F-1, F-2).
+- Local: `scripts/check.sh` runs the fast and macOS job commands.
+- No branch protection. Merge only with green checks; if the PR branch is
+  out of date, update it and wait for the checks first.
+- Later: benchmarks on `main` only, warn (do not fail) on a regression over
+  10% (with the first `criterion` benchmark). Git 2.30 job in M3 (§13.4).
 
 ## 14. Design decisions
 
