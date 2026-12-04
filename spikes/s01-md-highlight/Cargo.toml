@@ -1,0 +1,26 @@
+[package]
+name = "s01-md-highlight"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# Throwaway spike for issue S-01 (#2). Not part of the app workspace.
+[workspace]
+
+[dependencies]
+gpui-kit = { version = "=0.12.0" }
+gpui-component = { version = "=0.12.0", features = [
+    "tree-sitter-markdown",
+    "tree-sitter-markdown-inline",
+    "tree-sitter-yaml",
+    "tree-sitter-toml",
+    "tree-sitter-rust",
+    "tree-sitter-python",
+    "tree-sitter-javascript",
+] }
+gpui-base = "=0.12.0"
+tree-sitter = "0.26.13"
+tree-sitter-md = "0.5.1"
+ropey = "=2.0.0-beta.1"
+anyhow = "1"
