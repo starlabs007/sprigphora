@@ -1,0 +1,74 @@
+---
+source: crates/sprig-markdown/tests/snapshots.rs
+expression: "dump(&src, &doc)"
+---
+blocks:
+  #0 Heading { level: 1 } 0..26 L0..1
+    Text("See ") 2..6 "See "
+    Link { dest: "http://www.heading.example", title: "", kind: Autolink(Www) } 6..25 "www.heading.example"
+      Text("www.heading.example") 6..25 "www.heading.example"
+  #1 Paragraph 27..67 L2..3
+    Text("Visit ") 27..33 "Visit "
+    Link { dest: "http://www.commonmark.org/help", title: "", kind: Autolink(Www) } 33..56 "www.commonmark.org/help"
+      Text("www.commonmark.org/help") 33..56 "www.commonmark.org/help"
+    Text(" for more.") 56..66 " for more."
+  #2 Paragraph 68..108 L4..5
+    Text("Go to ") 68..74 "Go to "
+    Link { dest: "https://example.com/path?q=1&x=2", title: "", kind: Autolink(Url) } 74..106 "https://example.com/path?q=1&x=2"
+      Text("https://example.com/path?q=1&x=2") 74..106 "https://example.com/path?q=1&x=2"
+    Text(".") 106..107 "."
+  #3 Paragraph 109..141 L6..7
+    Text("FTP at ") 109..116 "FTP at "
+    Link { dest: "ftp://files.example.com", title: "", kind: Autolink(Url) } 116..139 "ftp://files.example.com"
+      Text("ftp://files.example.com") 116..139 "ftp://files.example.com"
+    Text(".") 139..140 "."
+  #4 Paragraph 142..218 L8..9
+    Text("Mail ") 142..147 "Mail "
+    Link { dest: "mailto:me@example.com", title: "", kind: Autolink(Email) } 147..161 "me@example.com"
+      Text("me@example.com") 147..161 "me@example.com"
+    Text(" or ") 161..165 " or "
+    Link { dest: "mailto:you@example.com", title: "", kind: Autolink(Email) } 165..187 "mailto:you@example.com"
+      Text("mailto:you@example.com") 165..187 "mailto:you@example.com"
+    Text(" or ") 187..191 " or "
+    Link { dest: "xmpp:chat@example.com/res", title: "", kind: Autolink(Email) } 191..216 "xmpp:chat@example.com/res"
+      Text("xmpp:chat@example.com/res") 191..216 "xmpp:chat@example.com/res"
+    Text(".") 216..217 "."
+  #5 Paragraph 219..269 L10..11
+    Text("(") 219..220 "("
+    Link { dest: "http://www.paren.example/a_(b)", title: "", kind: Autolink(Www) } 220..243 "www.paren.example/a_(b)"
+      Text("www.paren.example/a_(b)") 220..243 "www.paren.example/a_(b)"
+    Text(") and ") 243..249 ") and "
+    Emphasis 249..267 "*www.emph.example*"
+      Link { dest: "http://www.emph.example", title: "", kind: Autolink(Www) } 250..266 "www.emph.example"
+        Text("www.emph.example") 250..266 "www.emph.example"
+    Text(".") 267..268 "."
+  #6 Paragraph 270..352 L12..13
+    Text("Not a link: xwww.no.example, ") 270..299 "Not a link: xwww.no.example, "
+    Code("www.code.example") 299..317 "`www.code.example`"
+    Text(", ") 317..319 ", "
+    Link { dest: "https://x.y", title: "", kind: Inline } 319..350 "[www.text.example](https://x.y)"
+      Text("www.text.example") 320..336 "www.text.example"
+    Text(".") 350..351 "."
+  #7 Table { align: [None] } 353..392 L14..17
+    #8 TableHead 353..362 L14..15
+      #9 TableCell 354..360 L14..15
+        Text("Cell") 355..359 "Cell"
+    #10 TableRow 371..392 L16..17
+      #11 TableCell 372..390 L16..17
+        Link { dest: "http://www.cell.example", title: "", kind: Autolink(Www) } 373..389 "www.cell.example"
+          Text("www.cell.example") 373..389 "www.cell.example"
+  #12 List { start: None, tight: true } 393..413 L18..20
+    #13 Item { task: None } 393..413 L18..20
+      Link { dest: "http://www.item.example", title: "", kind: Autolink(Www) } 395..411 "www.item.example"
+        Text("www.item.example") 395..411 "www.item.example"
+  #14 Paragraph 413..487 L20..21
+    Text("Entity in link: ") 413..429 "Entity in link: "
+    Link { dest: "http://www.example.com/a&amp;b", title: "", kind: Autolink(Www) } 429..452 "www.example.com/a&amp;b"
+      Text("www.example.com/a&b") 429..452 "www.example.com/a&amp;b"
+    Text(" and trailing ") 452..466 " and trailing "
+    Link { dest: "http://www.example.com", title: "", kind: Autolink(Www) } 466..481 "www.example.com"
+      Text("www.example.com") 466..481 "www.example.com"
+    Text("&") 481..486 "&amp;"
+headings:
+  #0 h1 "See www.heading.example" -> "see-wwwheadingexample" 0..26
+footnotes:

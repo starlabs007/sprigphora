@@ -1,0 +1,41 @@
+---
+source: crates/sprig-markdown/tests/snapshots.rs
+expression: "dump(&src, &doc)"
+---
+blocks:
+  #0 List { start: None, tight: true } 0..51 L0..5
+    #1 Item { task: None } 0..12 L0..1
+      Text("tight one") 2..11 "tight one"
+    #2 Item { task: None } 12..51 L1..5
+      Text("tight two") 14..23 "tight two"
+      #3 List { start: None, tight: true } 26..51 L2..5
+        #4 Item { task: None } 26..35 L2..3
+          Text("nested") 28..34 "nested"
+        #5 Item { task: None } 37..51 L3..5
+          Text("nested two") 39..49 "nested two"
+  #6 List { start: Some(3), tight: true } 51..69 L5..8
+    #7 Item { task: None } 51..60 L5..6
+      Text("three") 54..59 "three"
+    #8 Item { task: None } 60..69 L6..8
+      Text("four") 63..67 "four"
+  #9 List { start: None, tight: false } 69..115 L8..14
+    #10 Item { task: None } 69..82 L8..10
+      #11 Paragraph 71..81 L8..9
+        Text("loose one") 71..80 "loose one"
+    #12 Item { task: None } 82..115 L10..14
+      #13 Paragraph 84..94 L10..11
+        Text("loose two") 84..93 "loose two"
+      #14 Paragraph 97..114 L12..13
+        Text("second paragraph") 97..113 "second paragraph"
+  #15 List { start: None, tight: true } 115..161 L14..18
+    #16 Item { task: Some(false) } 115..131 L14..15
+      Text("task open") 121..130 "task open"
+    #17 Item { task: Some(true) } 131..147 L15..16
+      Text("task done") 137..146 "task done"
+    #18 Item { task: None } 147..161 L16..18
+      Text("not a task") 149..159 "not a task"
+  #19 List { start: Some(1), tight: true } 161..175 L18..19
+    #20 Item { task: None } 161..175 L18..19
+      Text("paren list") 164..174 "paren list"
+headings:
+footnotes:

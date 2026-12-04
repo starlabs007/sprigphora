@@ -1,0 +1,52 @@
+---
+source: crates/sprig-markdown/tests/snapshots.rs
+expression: "dump(&src, &doc)"
+---
+blocks:
+  #0 Heading { level: 1 } 0..12 L0..1
+    Text("Heading 1") 2..11 "Heading 1"
+  #1 Heading { level: 2 } 13..29 L2..3
+    Text("Heading 2") 16..25 "Heading 2"
+  #2 Heading { level: 3 } 30..44 L4..5
+    Text("Heading 3") 34..43 "Heading 3"
+  #3 Heading { level: 4 } 44..59 L5..6
+    Text("Heading 4") 49..58 "Heading 4"
+  #4 Heading { level: 5 } 59..75 L6..7
+    Text("Heading 5") 65..74 "Heading 5"
+  #5 Heading { level: 6 } 75..92 L7..8
+    Text("Heading 6") 82..91 "Heading 6"
+  #6 Heading { level: 1 } 93..127 L9..11
+    Text("Setext heading 1") 93..109 "Setext heading 1"
+  #7 Heading { level: 2 } 128..162 L12..14
+    Text("Setext heading 2") 128..144 "Setext heading 2"
+  #8 Paragraph 163..199 L15..17
+    Text("A paragraph with two lines") 163..189 "A paragraph with two lines"
+    SoftBreak 189..190 "\n"
+    Text("of text.") 190..198 "of text."
+  #9 Rule 200..204 L18..19
+  #10 Code { lang: None, info: None, fenced: false } 209..239 L20..22
+    Text("indented code\n") 209..223 "indented code\n"
+    Text("second line\n") 227..239 "second line\n"
+  #11 Code { lang: Some("rust"), info: Some("rust ignore"), fenced: true } 240..271 L23..26
+    Text("fn main() {}\n") 255..268 "fn main() {}\n"
+  #12 Code { lang: None, info: None, fenced: true } 273..295 L27..30
+    Text("no info string\n") 277..292 "no info string\n"
+  #13 Html 297..343 L31..34
+    Html("<div class=\"note\">\n  <b>HTML block</b>\n</div>\n") 297..343 "<div class=\"note\">\n  <b>HTML block</b>\n</div>\n"
+  #14 Quote { alert: None } 344..375 L35..38
+    #15 Paragraph 346..354 L35..36
+      Text("A quote") 346..353 "A quote"
+    #16 Quote { alert: None } 358..375 L37..38
+      #17 Paragraph 360..375 L37..38
+        Text("A nested quote") 360..374 "A nested quote"
+  #18 Rule 376..380 L39..40
+headings:
+  #0 h1 "Heading 1" -> "heading-1" 0..12
+  #1 h2 "Heading 2" -> "heading-2" 13..29
+  #2 h3 "Heading 3" -> "heading-3" 30..44
+  #3 h4 "Heading 4" -> "heading-4" 44..59
+  #4 h5 "Heading 5" -> "heading-5" 59..75
+  #5 h6 "Heading 6" -> "heading-6" 75..92
+  #6 h1 "Setext heading 1" -> "setext-heading-1" 93..127
+  #7 h2 "Setext heading 2" -> "setext-heading-2" 128..162
+footnotes:
