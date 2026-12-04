@@ -35,6 +35,18 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Data.
 serde_json = "1"
 
+# Markdown (TDD §6.1). Exact pin: the autolink pass (C-10) and the block
+# model depend on its event and range details.
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+# Combining marks in heading anchors (M-6).
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
+
+# Tests and benchmarks (TDD §13.1, §11.5).
+insta = "1.49.0"
+proptest = "1.12.0"
+# No default features: no plots, no rayon (smaller dependency tree).
+criterion = { version = "0.8.2", default-features = false }
+
 [workspace.lints.rust]
 missing_docs = "warn"
 

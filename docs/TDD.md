@@ -266,20 +266,38 @@ pub struct MdDoc {
     pub blocks: Vec<Block>,                  // top-level blocks, in order
     pub line_index: LineIndex,               // byte offset ↔ line
     pub headings: Vec<HeadingRef>,           // for anchors (M-6), outline (v1.1)
-    pub footnotes: HashMap<String, BlockId>,
+    pub footnotes: BTreeMap<String, BlockId>, // sorted: stable output
 }
 
 pub struct Block {
     pub id: BlockId,
-    pub kind: BlockKind,          // Paragraph, Heading(level), Code{lang}, List{..},
-                                  // Item{task}, Quote{alert}, Table{align}, Html,
-                                  // FootnoteDef, Rule, ...
+    pub kind: BlockKind,          // Paragraph, Heading{level}, Code{lang,..}, List{..},
+                                  // Item{task}, Quote{alert}, Table{align}, TableHead,
+                                  // TableRow, TableCell, Html, FootnoteDef{label}, Rule
     pub range: Range<usize>,      // source bytes
     pub lines: Range<u32>,        // source lines
     pub children: Vec<Block>,
     pub inlines: Vec<Inline>,     // text, emphasis, strong, code, link, image, ...
 }
+
+pub struct Inline {
+    pub kind: InlineKind,         // Text, Code, Html, SoftBreak, HardBreak, Emphasis,
+                                  // Strong, Strikethrough, Link{dest,title,kind},
+                                  // Image{dest,title}, FootnoteRef
+    pub range: Range<usize>,      // source bytes
+    pub children: Vec<Inline>,    // content of emphasis, links, image alt
+}
 ```
+
+- All ranges are inside the text, on char boundaries and in source order
+  (a `proptest` checks this). Where pulldown-cmark starts a block on the
+  `\n` before it, the builder moves the start to the end of the block
+  before.
+- `LinkKind`: `Inline`, `Reference`, `Angle` / `AngleEmail` (CommonMark
+  `<...>`), `Autolink(Www|Url|Email)` (C-10).
+- Heading slugs (M-6) follow GitHub (`github-slugger`): lowercase, drop
+  punctuation, each space to `-`; duplicates get `-1`, `-2`, and so on,
+  up to the first free slug.
 
 The block model is the single source for the preview, scroll sync, link
 anchors, and later the outline, Live mode and the rendered diff (PRD §9

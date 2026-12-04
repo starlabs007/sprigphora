@@ -1,0 +1,25 @@
+---
+source: crates/sprig-markdown/tests/snapshots.rs
+expression: "dump(&src, &doc)"
+---
+blocks:
+  #0 Paragraph 0..41 L0..1
+    Text("Text with a note") 0..16 "Text with a note"
+    FootnoteRef("1") 16..20 "[^1]"
+    Text(" and another") 20..32 " and another"
+    FootnoteRef("long") 32..39 "[^long]"
+    Text(".") 39..40 "."
+  #1 FootnoteDef { label: "1" } 42..65 L2..4
+    #2 Paragraph 48..64 L2..3
+      Text("The first note.") 48..63 "The first note."
+  #3 FootnoteDef { label: "long" } 65..130 L4..8
+    #4 Paragraph 74..89 L4..5
+      Text("A longer note.") 74..88 "A longer note."
+    #5 Paragraph 94..129 L6..7
+      Text("With an indented second paragraph.") 94..128 "With an indented second paragraph."
+  #6 Paragraph 130..153 L8..9
+    Text("A missing note[^none].") 130..152 "A missing note[^none]."
+headings:
+footnotes:
+  "1" -> #1
+  "long" -> #3

@@ -1,0 +1,30 @@
+---
+source: crates/sprig-markdown/tests/snapshots.rs
+expression: "dump(&src, &doc)"
+---
+blocks:
+  #0 Quote { alert: Some(Note) } 0..32 L0..2
+    #1 Paragraph 12..32 L1..2
+      Text("Useful information.") 12..31 "Useful information."
+  #2 Quote { alert: Some(Tip) } 33..60 L3..5
+    #3 Paragraph 44..60 L4..5
+      Text("Helpful advice.") 44..59 "Helpful advice."
+  #4 Quote { alert: Some(Important) } 61..95 L6..8
+    #5 Paragraph 78..95 L7..8
+      Text("Key information.") 78..94 "Key information."
+  #6 Quote { alert: Some(Warning) } 96..124 L9..11
+    #7 Paragraph 111..124 L10..11
+      Text("Urgent info.") 111..123 "Urgent info."
+  #8 Quote { alert: Some(Caution) } 125..147 L12..14
+    #9 Paragraph 140..147 L13..14
+      Text("Risks.") 140..146 "Risks."
+  #10 Quote { alert: None } 148..178 L15..17
+    #11 Paragraph 150..178 L15..17
+      Text("[!UNKNOWN]") 150..160 "[!UNKNOWN]"
+      SoftBreak 160..161 "\n"
+      Text("A plain quote.") 163..177 "A plain quote."
+  #12 Quote { alert: None } 179..194 L18..19
+    #13 Paragraph 181..194 L18..19
+      Text("Plain quote.") 181..193 "Plain quote."
+headings:
+footnotes:

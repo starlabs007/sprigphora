@@ -1,0 +1,45 @@
+---
+source: crates/sprig-markdown/tests/snapshots.rs
+expression: "dump(&src, &doc)"
+---
+blocks:
+  #0 Heading { level: 1 } 0..8 L0..1
+    Text("Intro") 2..7 "Intro"
+  #1 Heading { level: 2 } 9..18 L2..3
+    Text("Intro") 12..17 "Intro"
+  #2 Heading { level: 2 } 19..28 L4..5
+    Text("Intro") 22..27 "Intro"
+  #3 Heading { level: 1 } 29..39 L6..7
+    Text("Intro-1") 31..38 "Intro-1"
+  #4 Heading { level: 1 } 40..56 L8..9
+    Text("Hello, World!") 42..55 "Hello, World!"
+  #5 Heading { level: 1 } 57..96 L10..11
+    Code("code") 59..65 "`code`"
+    Text(" and ") 65..70 " and "
+    Emphasis 70..80 "*emphasis*"
+      Text("emphasis") 71..79 "emphasis"
+    Text(" in ") 80..84 " in "
+    Link { dest: "x", title: "", kind: Inline } 84..95 "[a link](x)"
+      Text("a link") 85..91 "a link"
+  #6 Heading { level: 1 } 97..129 L12..13
+    Text("Ünïcödé Straße 日本語") 99..128 "Ünïcödé Straße 日本語"
+  #7 Heading { level: 1 } 130..151 L14..15
+    Text("Emoji 🎉 heading") 132..150 "Emoji 🎉 heading"
+  #8 Heading { level: 1 } 152..176 L16..17
+    Text("Spaces   around") 156..171 "Spaces   around"
+  #9 Heading { level: 1 } 177..203 L18..19
+    Text("snake_case & kebab-case") 179..202 "snake_case & kebab-case"
+  #10 Heading { level: 1 } 204..206 L20..21
+headings:
+  #0 h1 "Intro" -> "intro" 0..8
+  #1 h2 "Intro" -> "intro-1" 9..18
+  #2 h2 "Intro" -> "intro-2" 19..28
+  #3 h1 "Intro-1" -> "intro-1-1" 29..39
+  #4 h1 "Hello, World!" -> "hello-world" 40..56
+  #5 h1 "code and emphasis in a link" -> "code-and-emphasis-in-a-link" 57..96
+  #6 h1 "Ünïcödé Straße 日本語" -> "ünïcödé-straße-日本語" 97..129
+  #7 h1 "Emoji 🎉 heading" -> "emoji--heading" 130..151
+  #8 h1 "Spaces   around" -> "spaces---around" 152..176
+  #9 h1 "snake_case & kebab-case" -> "snake_case--kebab-case" 177..203
+  #10 h1 "" -> "" 204..206
+footnotes:

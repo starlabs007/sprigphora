@@ -1,0 +1,10 @@
+---
+source: crates/sprig-markdown/tests/snapshots.rs
+expression: "dump(&src, &doc)"
+---
+front_matter: Toml 0..23 content 4..20 "title = \"Hello\"\n"
+blocks:
+  #0 Paragraph 25..42 L4..5
+    Text("Text after TOML.") 25..41 "Text after TOML."
+headings:
+footnotes:

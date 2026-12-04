@@ -1,0 +1,11 @@
+---
+source: crates/sprig-markdown/tests/snapshots.rs
+expression: "dump(&src, &doc)"
+---
+front_matter: Yaml 0..33 content 4..30 "title: Hello\ntags: [a, b]\n"
+blocks:
+  #0 Heading { level: 1 } 35..56 L5..6
+    Text("After front matter") 37..55 "After front matter"
+headings:
+  #0 h1 "After front matter" -> "after-front-matter" 35..56
+footnotes:
