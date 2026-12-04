@@ -54,11 +54,13 @@ sprig_actions!(
 );
 
 /// Open these folders, each as a workspace (W-1). The app activates a
-/// window that has the folder open already, else uses an empty window, else
-/// opens a new window.
+/// window that has the folder open already, else uses an empty window
+/// (`target` first), else opens a new window.
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = sprigphora, no_json)]
 pub struct OpenFolderPaths {
     /// The folders to open.
     pub paths: Vec<PathBuf>,
+    /// The window to use first if it has no folder (the window of a drop).
+    pub target: Option<gpui::AnyWindowHandle>,
 }

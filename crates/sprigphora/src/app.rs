@@ -68,7 +68,11 @@ fn register_actions(cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &ShowHelp, cx| cx.open_url(env!("CARGO_PKG_REPOSITORY")));
     cx.on_action(|_: &OpenFolder, cx| prompt_for_folders(cx));
-    cx.on_action(|action: &OpenFolderPaths, cx| open_folders(action.paths.clone(), cx));
+    cx.on_action(|action: &OpenFolderPaths, cx| {
+        let OpenFolderPaths { paths, target } = action.clone();
+        // Deferred: see `with_active_window`.
+        cx.defer(move |cx| open_folders_for(paths, target, cx));
+    });
     cx.on_action(|_: &CloseWindow, cx| with_active_window(cx, |window, _| window.remove_window()));
     cx.on_action(|_: &Minimize, cx| with_active_window(cx, |window, _| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_active_window(cx, |window, _| window.zoom_window()));
@@ -90,12 +94,17 @@ fn register_actions(cx: &mut App) {
     });
 }
 
-fn with_active_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App)) {
-    if let Some(handle) = cx.active_window()
-        && let Err(err) = handle.update(cx, |_, window, cx| f(window, cx))
-    {
-        tracing::warn!("cannot use the active window: {err:#}");
-    }
+/// Run `f` on the active window. A global action handler runs while that
+/// window is in an update, and it cannot be updated again until that update
+/// ends. So the work is deferred.
+fn with_active_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
+    cx.defer(move |cx| {
+        if let Some(handle) = cx.active_window()
+            && let Err(err) = handle.update(cx, |_, window, cx| f(window, cx))
+        {
+            tracing::warn!("cannot use the active window: {err:#}");
+        }
+    });
 }
 
 /// The options of a new workspace window.
@@ -166,6 +175,12 @@ fn prompt_for_folders(cx: &mut App) {
 /// already, activate it. Else use the active window if it has no folder,
 /// then any window with no folder, else open a new window.
 pub fn open_folders(paths: Vec<PathBuf>, cx: &mut App) {
+    open_folders_for(paths, None, cx);
+}
+
+/// As [`open_folders`], but if `target` has no folder, it is used before
+/// the other empty windows (the window of a drop).
+fn open_folders_for(paths: Vec<PathBuf>, target: Option<AnyWindowHandle>, cx: &mut App) {
     for path in paths {
         let root = match std::fs::canonicalize(&path) {
             Ok(root) if root.is_dir() => root,
@@ -178,11 +193,11 @@ pub fn open_folders(paths: Vec<PathBuf>, cx: &mut App) {
                 continue;
             }
         };
-        open_folder(root, cx);
+        open_folder(root, target, cx);
     }
 }
 
-fn open_folder(root: PathBuf, cx: &mut App) {
+fn open_folder(root: PathBuf, target: Option<AnyWindowHandle>, cx: &mut App) {
     let windows = live_workspaces(cx);
     let has_root = |view: &Entity<WorkspaceView>, cx: &App| view.read(cx).root().is_some();
 
@@ -198,7 +213,7 @@ fn open_folder(root: PathBuf, cx: &mut App) {
     let empty = windows
         .iter()
         .filter(|(_, view)| !has_root(view, cx))
-        .min_by_key(|(handle, _)| Some(*handle) != active)
+        .min_by_key(|(handle, _)| (Some(*handle) != target, Some(*handle) != active))
         .cloned();
     match empty {
         Some((handle, view)) => {
@@ -248,6 +263,21 @@ mod tests {
     fn folders() -> (PathBuf, PathBuf) {
         let crate_dir = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
         (crate_dir.join("src"), crate_dir)
+    }
+
+    /// Drop `paths` on the middle of the window.
+    fn drop_on(handle: AnyWindowHandle, paths: Vec<PathBuf>, cx: &mut TestAppContext) {
+        let mut vcx = gpui::VisualTestContext::from_window(handle, cx);
+        let center = point(
+            px(DEFAULT_WINDOW_SIZE.0 / 2.),
+            px(DEFAULT_WINDOW_SIZE.1 / 2.),
+        );
+        vcx.simulate_event(gpui::FileDropEvent::Entered {
+            position: center,
+            paths: gpui::ExternalPaths(paths.into()),
+        });
+        vcx.simulate_event(gpui::FileDropEvent::Submit { position: center });
+        vcx.run_until_parked();
     }
 
     #[gpui::test]
@@ -319,21 +349,57 @@ mod tests {
         let (handle, view) = start(cx);
         let (first, second) = folders();
         let file = first.join("main.rs");
-        let mut vcx = gpui::VisualTestContext::from_window(handle, cx);
-        let center = point(
-            px(DEFAULT_WINDOW_SIZE.0 / 2.),
-            px(DEFAULT_WINDOW_SIZE.1 / 2.),
-        );
-        vcx.simulate_event(gpui::FileDropEvent::Entered {
-            position: center,
-            paths: gpui::ExternalPaths(vec![file, first.clone(), second.clone()].into()),
-        });
-        vcx.simulate_event(gpui::FileDropEvent::Submit { position: center });
-        vcx.run_until_parked();
+        drop_on(handle, vec![file, first.clone(), second.clone()], cx);
         // The empty window takes the first folder; the next one gets its own
         // window. The file is not a folder (files open in M1).
         assert_eq!(root(&view, cx), Some(first));
         assert_eq!(cx.windows().len(), 2);
+    }
+
+    #[gpui::test]
+    fn cmd_shift_w_closes_window(cx: &mut TestAppContext) {
+        let (handle, _) = start(cx);
+        // The test platform does not activate a new window by itself.
+        cx.update(|cx| handle.update(cx, |_, window, _| window.activate_window()))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(handle));
+        cx.simulate_keystrokes(handle, "cmd-shift-w");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 0);
+    }
+
+    #[gpui::test]
+    fn drop_of_open_folder_leaves_empty_window_empty(cx: &mut TestAppContext) {
+        let (_, view) = start(cx);
+        let (folder, _) = folders();
+        cx.update(|cx| open_folders(vec![folder.clone()], cx));
+        let (handle, empty) = cx
+            .update(|cx| open_workspace_window(None, cx))
+            .expect("the window opens");
+        cx.run_until_parked();
+
+        // A path that is not canonical, for the same folder.
+        drop_on(handle, vec![folder.join("..").join("src")], cx);
+        assert_eq!(root(&view, cx), Some(folder));
+        assert_eq!(root(&empty, cx), None);
+        assert_eq!(cx.windows().len(), 2);
+    }
+
+    #[gpui::test]
+    fn drop_prefers_the_target_window(cx: &mut TestAppContext) {
+        let (target, view) = start(cx);
+        let (other_handle, other) = cx
+            .update(|cx| open_workspace_window(None, cx))
+            .expect("the window opens");
+        cx.update(|cx| other_handle.update(cx, |_, window, _| window.activate_window()))
+            .unwrap();
+        cx.run_until_parked();
+
+        let (folder, _) = folders();
+        drop_on(target, vec![folder.clone()], cx);
+        assert_eq!(root(&view, cx), Some(folder));
+        assert_eq!(root(&other, cx), None);
     }
 
     #[gpui::test]

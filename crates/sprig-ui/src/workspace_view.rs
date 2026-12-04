@@ -95,18 +95,18 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Folders dropped on the window (W-1). An empty window opens the first
-    /// one itself; the app opens the others in their own windows.
+    /// Folders dropped on the window (W-1). The app opens them, and uses
+    /// this window first if it is empty.
     fn drop_paths(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        let mut folders = paths.paths().iter().filter(|p| p.is_dir()).cloned();
-        if self.root.is_none()
-            && let Some(first) = folders.next()
-        {
-            self.set_root(first, window, cx);
-        }
-        let paths: Vec<PathBuf> = folders.collect();
+        let paths: Vec<PathBuf> = paths
+            .paths()
+            .iter()
+            .filter(|p| p.is_dir())
+            .cloned()
+            .collect();
         if !paths.is_empty() {
-            window.dispatch_action(Box::new(OpenFolderPaths { paths }), cx);
+            let target = Some(window.window_handle());
+            window.dispatch_action(Box::new(OpenFolderPaths { paths, target }), cx);
         }
     }
 
