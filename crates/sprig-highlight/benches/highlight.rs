@@ -39,7 +39,7 @@ use std::{
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use ropey::Rope;
-use sprig_highlight::{BlockParser, BlockTree, Highlighter, InputEdit, Point};
+use sprig_highlight::{BlockParser, BlockTree, Highlighter, InputEdit, Point, UI_PARSE_BUDGET};
 
 const KB: usize = 1024;
 const MB: usize = 1024 * KB;
@@ -49,8 +49,6 @@ const SIZES: [(&str, usize); 2] = [("100KB", 100 * KB), ("1MB", MB)];
 const SCREEN_BYTES: usize = 4 * KB;
 /// Keystrokes for the percentiles (after the first one).
 const KEYSTROKES: usize = 200;
-/// The parse budget on the UI thread for each edit (TDD §7.2, about 2 ms).
-const UI_BUDGET: Duration = Duration::from_millis(2);
 /// The typed text: letters with a space now and then, as in S-01.
 const TYPED: &[u8] = b"abcdef ";
 
@@ -202,7 +200,7 @@ fn percentiles(mut times: Vec<Duration>) -> (f64, f64, f64) {
 fn print_keystroke_table() {
     println!(
         "| Text (1 MB) | First keystroke | First after warm parse | p50 | p95 | max | UI thread p95 (budget {} ms) |",
-        UI_BUDGET.as_millis()
+        ms(UI_PARSE_BUDGET)
     );
     println!("| --- | --- | --- | --- | --- | --- | --- |");
     for (name, files) in corpora() {
@@ -224,7 +222,7 @@ fn print_keystroke_table() {
             place,
         );
         let ui = (0..KEYSTROKES)
-            .map(|_| typing.keystroke(Some(UI_BUDGET)))
+            .map(|_| typing.keystroke(Some(UI_PARSE_BUDGET)))
             .collect();
         let (_, ui_p95, _) = percentiles(ui);
         println!(

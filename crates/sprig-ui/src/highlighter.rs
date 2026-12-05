@@ -8,7 +8,7 @@
 //!
 //! The highlighter only reads the editor text (F-11).
 
-use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{AppContext as _, Context, HighlightStyle, SharedString, Task, Window};
 use gpui_base::input::{
@@ -17,7 +17,9 @@ use gpui_base::input::{
 };
 use gpui_component::highlighter::SyntaxHighlighter;
 use ropey::Rope;
-use sprig_highlight::{BlockParser, BlockTree, Embedded, Highlighter, InputEdit, Point};
+use sprig_highlight::{
+    BlockParser, BlockTree, Embedded, Highlighter, InputEdit, Point, UI_PARSE_BUDGET,
+};
 use sprig_settings::LargeFileSettings;
 
 use crate::theme::{SharedTheme, highlight_style};
@@ -53,11 +55,6 @@ struct FrontMatter {
     text: String,
     highlighter: SyntaxHighlighter,
 }
-
-/// Most time that the UI thread parses after an edit (TDD §7.2, M-9).
-/// Over it, the parse goes on in the background and the old styles stay.
-/// About 2 ms: typing in a 1 MB file stays far under one frame (P-2).
-pub const UI_PARSE_BUDGET: Duration = Duration::from_millis(2);
 
 /// The parse state of one editor. Shared with the task of a background
 /// parse, which gives its tree back here.

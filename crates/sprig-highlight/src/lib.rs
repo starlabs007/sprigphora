@@ -26,6 +26,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::time::Duration;
+
 mod highlight;
 mod parse;
 mod runs;
@@ -37,6 +39,15 @@ pub use sprig_theme::{MdToken, TokenStyle};
 /// Types of an edit for [`BlockTree::edit`]. The editor gives its edits in
 /// this form.
 pub use tree_sitter::{InputEdit, Point};
+
+/// Most time that the UI thread parses after an edit (TDD §7.2, M-9). Over
+/// it, the editor keeps the old styles and the parse goes on in the
+/// background.
+///
+/// The goal is under 2 ms on the UI thread (#49). The parse checks the
+/// time only between its steps, and a stop costs time too: with 2 ms here
+/// the measured p95 was 2.2 ms. So 1.5 ms.
+pub const UI_PARSE_BUDGET: Duration = Duration::from_micros(1500);
 
 /// Prefix of the capture names in our queries: `md.` + an [`MdToken`] key.
 pub const CAPTURE_PREFIX: &str = "md.";

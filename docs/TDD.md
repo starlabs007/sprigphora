@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.21 (large files, §11.4) |
+| Status | Draft v0.21 (large files §11.4, parse budget §7.2) |
 | Date | 2026-12-05 |
 | Based on | `docs/PRD.md` v0.9 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -482,8 +482,10 @@ in pieces) is not done in v1.0. Instead (owner decision on #49, option A):
   (P-3). Show the text first; apply styles when the background parse
   ends. Then parse once more with no edit, also in the background (a
   "warm" parse): it makes the first keystroke 2.6 ms instead of 40 ms.
-- **Time budget per edit on the UI thread** (about 2 ms, measured p95
-  2.2 ms). When it is over, keep the old styles and parse the newest text
+- **Time budget per edit on the UI thread** (`UI_PARSE_BUDGET` =
+  1.5 ms in `sprig-highlight`, so the UI-thread time stays under 2 ms: the
+  parse checks the time only between its steps, and with a 2 ms budget the
+  measured p95 was 2.2 ms; with 1.5 ms it is 1.6 ms). When it is over, keep the old styles and parse the newest text
   in the background (older edits are dropped). Typing never waits (M-9,
   P-2); in a dense file the colors come up to about 50 ms late at 1 MB.
 - Theme change: `ThemeStore` keeps a `SharedTheme` handle; the highlighter
@@ -503,7 +505,7 @@ resolver (theme `highlight.syntax`), laid over the front matter token.
 The styles go to the editor ordered and covering the painted range (gaps
 get the default style).
 
-Parse flow in `MdHighlighter` (`UI_PARSE_BUDGET` = 2 ms):
+Parse flow in `MdHighlighter` (`UI_PARSE_BUDGET` = 1.5 ms):
 
 - First text, or a change with no edit: parse all of it in the background,
   then the warm parse. Until then the text has no styles.
