@@ -8,16 +8,102 @@
 //!
 //! The store never writes `settings.json` (F-11).
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::OnceLock,
+    time::Instant,
+};
 
 use gpui::{App, AppContext as _, Global, SharedString, Task};
 use gpui_component::Theme;
-use sprig_settings::{SYSTEM_FONT, Settings, SettingsError, Warning};
+use sprig_settings::{
+    DEFAULT_EDITOR_FONT_FAMILY, DEFAULT_PREVIEW_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, SYSTEM_FONT,
+    Settings, SettingsError, Warning,
+};
 
 use crate::strings;
 
 /// Name of the macOS system font in the gpui text system.
 pub const GPUI_SYSTEM_FONT: &str = ".SystemUIFont";
+
+/// Editor font when the editor font of the settings is not installed.
+/// Menlo is part of every macOS install (and is the macOS default
+/// monospaced font for apps).
+pub const FALLBACK_MONO_FONT: &str = "Menlo";
+
+/// The font families that the views use: the families of the settings, or a
+/// fallback when a family is not installed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fonts {
+    /// The app UI.
+    pub ui: SharedString,
+    /// The source editor.
+    pub editor: SharedString,
+    /// The preview.
+    pub preview: SharedString,
+}
+
+impl Fonts {
+    /// Check each family of `settings`; use a fallback for a family that is
+    /// not installed. Also returns a warning for each missing family that the
+    /// user chose (a missing default family needs no warning).
+    fn resolve(settings: &Settings) -> (Self, Vec<String>) {
+        Self::resolve_with(settings, is_installed)
+    }
+
+    /// As [`Fonts::resolve`], with `installed` to check a gpui family.
+    fn resolve_with(
+        settings: &Settings,
+        installed: impl Fn(&SharedString) -> bool,
+    ) -> (Self, Vec<String>) {
+        let mut warnings = Vec::new();
+        let mut pick = |setting: &str, default: &str, fallback: &str| {
+            let family = font_family(setting);
+            if installed(&family) {
+                return family;
+            }
+            tracing::info!("font {setting:?} is not installed, using {fallback:?}");
+            if setting != default {
+                warnings.push(strings::font_not_installed(setting, fallback));
+            }
+            font_family(fallback)
+        };
+        let fonts = Fonts {
+            ui: pick(
+                &settings.ui.font_family,
+                DEFAULT_UI_FONT_FAMILY,
+                SYSTEM_FONT,
+            ),
+            editor: pick(
+                &settings.editor.font_family,
+                DEFAULT_EDITOR_FONT_FAMILY,
+                FALLBACK_MONO_FONT,
+            ),
+            preview: pick(
+                &settings.preview.font_family,
+                DEFAULT_PREVIEW_FONT_FAMILY,
+                SYSTEM_FONT,
+            ),
+        };
+        (fonts, warnings)
+    }
+}
+
+/// The installed font families. Listing them takes about 0.2 s on macOS,
+/// so it runs on the background executor after start-up (TDD §11.2), once
+/// per process (fonts installed while the app runs are rare).
+static FONT_NAMES: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Whether `family` is installed. The system font always is. Before the
+/// list is ready, and with an empty list (the gpui test platform), the
+/// answer is not known: then the family is used as it is, and gpui uses its
+/// own fallback font if the family is missing.
+fn is_installed(family: &SharedString) -> bool {
+    family == GPUI_SYSTEM_FONT
+        || FONT_NAMES
+            .get()
+            .is_none_or(|names| names.is_empty() || names.iter().any(|name| name == family))
+}
 
 /// The gpui font family for a font family setting ([`SYSTEM_FONT`] is the
 /// system font).
@@ -65,8 +151,14 @@ enum FileText {
 pub struct SettingsStore {
     path: Option<PathBuf>,
     settings: Settings,
+    fonts: Fonts,
     file: FileText,
-    problem: Option<SettingsProblem>,
+    /// Why the file cannot be used (K-2).
+    error: Option<String>,
+    /// Unknown keys in the file.
+    key_warnings: Vec<String>,
+    /// Fonts of the settings that are not installed.
+    font_warnings: Vec<String>,
 }
 
 impl Global for SettingsStore {}
@@ -77,16 +169,58 @@ impl SettingsStore {
     /// the defaults.
     pub fn init(path: Option<PathBuf>, cx: &mut App) {
         let read = path.as_deref().map(sprig_settings::read);
+        let settings = Settings::default();
+        let (fonts, font_warnings) = Fonts::resolve(&settings);
         cx.set_global(SettingsStore {
             path,
-            settings: Settings::default(),
+            settings,
+            fonts,
             file: FileText::Unknown,
-            problem: None,
+            error: None,
+            key_warnings: Vec::new(),
+            font_warnings,
         });
-        apply_to_theme(&Settings::default(), cx);
+        apply_to_theme(cx);
         if let Some(read) = read {
             Self::update(read, cx);
         }
+        Self::list_fonts(cx);
+    }
+
+    /// List the installed fonts on the background executor, then check the
+    /// fonts of the settings again.
+    fn list_fonts(cx: &mut App) {
+        if FONT_NAMES.get().is_some() {
+            return;
+        }
+        let text_system = cx.text_system().clone();
+        let names = cx.background_spawn(async move {
+            let start = Instant::now();
+            let names = text_system.all_font_names();
+            tracing::debug!(elapsed = ?start.elapsed(), count = names.len(), "listed fonts");
+            names
+        });
+        cx.spawn(async move |cx| {
+            let names = names.await;
+            // Another app in the same process (tests) may have set it.
+            let _ = FONT_NAMES.set(names);
+            cx.update(Self::resolve_fonts);
+        })
+        .detach();
+    }
+
+    /// Check the fonts of the current settings and apply them if they
+    /// changed.
+    fn resolve_fonts(cx: &mut App) {
+        let (fonts, font_warnings) = Fonts::resolve(&Self::global(cx).settings);
+        let store = cx.global_mut::<Self>();
+        let changed = store.fonts != fonts;
+        store.fonts = fonts;
+        store.font_warnings = font_warnings;
+        if changed {
+            apply_to_theme(cx);
+        }
+        cx.refresh_windows();
     }
 
     /// The store.
@@ -99,14 +233,29 @@ impl SettingsStore {
         &self.settings
     }
 
+    /// The font families to use (installed; see [`Fonts`]).
+    pub fn fonts(&self) -> &Fonts {
+        &self.fonts
+    }
+
     /// The path of `settings.json`, if there is a home folder.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
-    /// The problem with the settings file, if there is one.
-    pub fn problem(&self) -> Option<&SettingsProblem> {
-        self.problem.as_ref()
+    /// The problem with the settings file, if there is one. An error comes
+    /// before warnings.
+    pub fn problem(&self) -> Option<SettingsProblem> {
+        if let Some(error) = &self.error {
+            return Some(SettingsProblem::Error(error.clone()));
+        }
+        let warnings: Vec<String> = self
+            .key_warnings
+            .iter()
+            .chain(&self.font_warnings)
+            .cloned()
+            .collect();
+        (!warnings.is_empty()).then_some(SettingsProblem::Warnings(warnings))
     }
 
     /// Read the file again on the background executor. If its text
@@ -137,28 +286,29 @@ impl SettingsStore {
             Ok(None) => Ok(Default::default()),
             Err(err) => Err(err),
         };
-        let store = cx.global_mut::<Self>();
-        store.file = file;
         match parsed {
             Ok(loaded) => {
                 for warning in &loaded.warnings {
                     tracing::warn!("settings: {warning}");
                 }
-                store.problem = (!loaded.warnings.is_empty()).then(|| {
-                    SettingsProblem::Warnings(
-                        loaded.warnings.iter().map(Warning::to_string).collect(),
-                    )
-                });
-                let changed = store.settings != loaded.settings;
+                let (fonts, font_warnings) = Fonts::resolve(&loaded.settings);
+                let store = cx.global_mut::<Self>();
+                store.file = file;
+                store.error = None;
+                store.key_warnings = loaded.warnings.iter().map(Warning::to_string).collect();
+                store.font_warnings = font_warnings;
+                let changed = store.settings != loaded.settings || store.fonts != fonts;
                 store.settings = loaded.settings;
+                store.fonts = fonts;
                 if changed {
-                    let settings = store.settings.clone();
-                    apply_to_theme(&settings, cx);
+                    apply_to_theme(cx);
                 }
             }
             Err(err) => {
                 tracing::warn!("settings: {err}");
-                store.problem = Some(SettingsProblem::Error(err.to_string()));
+                let store = cx.global_mut::<Self>();
+                store.file = file;
+                store.error = Some(err.to_string());
             }
         }
         // The status bar shows the problem; fonts may have changed.
@@ -166,16 +316,67 @@ impl SettingsStore {
     }
 }
 
-/// Put the UI and editor fonts in the gpui-component theme. The theme sets
-/// the window font and the rem size from them. The editor uses the mono
-/// font of the theme. The preview reads its settings from the store.
+/// Put the UI and editor fonts of the store in the gpui-component theme.
+/// The theme sets the window font and the rem size from them. The editor
+/// uses the mono font of the theme. The preview reads its font from
+/// [`SettingsStore::fonts`] and its other values from the settings.
 ///
 /// A theme change (M0-10) must call this again: themes do not hold fonts.
-pub fn apply_to_theme(settings: &Settings, cx: &mut App) {
+pub fn apply_to_theme(cx: &mut App) {
+    let store = SettingsStore::global(cx);
+    let (fonts, ui_size, editor_size) = (
+        store.fonts.clone(),
+        store.settings.ui.font_size,
+        store.settings.editor.font_size,
+    );
     let theme = Theme::global_mut(cx);
-    theme.font_family = font_family(&settings.ui.font_family);
-    theme.font_size = gpui::px(settings.ui.font_size);
-    theme.mono_font_family = font_family(&settings.editor.font_family);
-    theme.mono_font_size = gpui::px(settings.editor.font_size);
+    theme.font_family = fonts.ui;
+    theme.font_size = gpui::px(ui_size);
+    theme.mono_font_family = fonts.editor;
+    theme.mono_font_size = gpui::px(editor_size);
     Theme::sync_base(cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The real check needs the macOS text system; the gpui test platform
+    /// has every font. So these tests give the check.
+    fn resolve(settings: &Settings, missing: &[&str]) -> (Fonts, Vec<String>) {
+        Fonts::resolve_with(settings, |family| !missing.contains(&family.as_ref()))
+    }
+
+    #[test]
+    fn installed_fonts_are_used() {
+        let (fonts, warnings) = resolve(&Settings::default(), &[]);
+        assert_eq!(fonts.ui, GPUI_SYSTEM_FONT);
+        assert_eq!(fonts.editor, DEFAULT_EDITOR_FONT_FAMILY);
+        assert_eq!(fonts.preview, GPUI_SYSTEM_FONT);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn missing_default_editor_font_falls_back_without_warning() {
+        let (fonts, warnings) = resolve(&Settings::default(), &[DEFAULT_EDITOR_FONT_FAMILY]);
+        assert_eq!(fonts.editor, FALLBACK_MONO_FONT);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn missing_chosen_fonts_fall_back_with_warning() {
+        let mut settings = Settings::default();
+        settings.ui.font_family = "Nope Sans".into();
+        settings.editor.font_family = "Nope Mono".into();
+        let (fonts, warnings) = resolve(&settings, &["Nope Sans", "Nope Mono"]);
+        assert_eq!(fonts.ui, GPUI_SYSTEM_FONT);
+        assert_eq!(fonts.editor, FALLBACK_MONO_FONT);
+        assert_eq!(
+            warnings,
+            [
+                strings::font_not_installed("Nope Sans", SYSTEM_FONT),
+                strings::font_not_installed("Nope Mono", FALLBACK_MONO_FONT),
+            ]
+        );
+    }
 }

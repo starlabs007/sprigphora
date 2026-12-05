@@ -186,7 +186,7 @@ fn bad_file_keeps_last_good_values_and_shows_error(cx: &mut TestAppContext) {
     let status = setup.status(cx).expect("the error shows");
     assert!(status.contains("line 3, column"), "{status}");
     assert!(matches!(
-        cx.read(|cx| SettingsStore::global(cx).problem().cloned()),
+        cx.read(|cx| SettingsStore::global(cx).problem()),
         Some(SettingsProblem::Error(_))
     ));
     assert!(setup.status_is_drawn(cx));
@@ -215,7 +215,7 @@ fn unknown_key_shows_warning(cx: &mut TestAppContext) {
     let setup = start(Some(r#"{ "ui": { "font_size": 15, "fontsize": 9 } }"#), cx);
     assert_eq!(ui_font_size(cx), 15.);
     assert!(matches!(
-        cx.read(|cx| SettingsStore::global(cx).problem().cloned()),
+        cx.read(|cx| SettingsStore::global(cx).problem()),
         Some(SettingsProblem::Warnings(_))
     ));
     let status = setup.status(cx).unwrap();

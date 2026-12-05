@@ -199,6 +199,7 @@ impl WorkspaceView {
     pub fn settings_status(&self, cx: &App) -> Option<String> {
         SettingsStore::global(cx)
             .problem()
+            .as_ref()
             .map(SettingsProblem::message)
     }
 

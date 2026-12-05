@@ -840,6 +840,14 @@ pub struct TokenStyle {
   settings and the current problem. It puts the UI font into the
   gpui-component theme (window font, rem size) and the editor font into
   the theme mono font. A theme change (M0-10) must apply them again.
+- Fonts that are not installed: after start-up, the store lists the
+  installed families on the background executor (about 0.2 s, so not
+  before the first frame), then checks each family. Until then gpui uses
+  its own fallback for a missing family. A missing family falls back: editor to Menlo (on every
+  Mac), UI and preview to the system font. A missing family that the
+  user chose gives a warning. Reason: `"SF Mono"` is in macOS only as a
+  hidden system font, so it loads by name only when the user installed
+  it (from Apple's developer site).
 - K-1 in M0 (no tabs yet): ⌘, opens the file in the default macOS app.
   The app reads the file again on the background executor when a window
   becomes active; if the text changed, it parses and applies it. From M1:

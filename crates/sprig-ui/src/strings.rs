@@ -123,5 +123,10 @@ pub fn settings_warnings(warnings: &[String]) -> String {
     }
 }
 
+/// Settings warning: a font of the settings is not installed.
+pub fn font_not_installed(family: &str, fallback: &str) -> String {
+    format!("font \"{family}\" is not installed, using \"{fallback}\"")
+}
+
 /// Alert title: the app cannot open a settings file.
 pub const SETTINGS_OPEN_FAILED: &str = "Cannot open the settings file.";
