@@ -8,8 +8,9 @@ use std::{
 };
 
 use gpui::{Focusable as _, TestAppContext};
+use gpui_kit::component::input::InputEvent;
 use gpui_kit::{AnyWindowHandle, Entity};
-use sprig_ui::{FileTreeView, WorkspaceView};
+use sprig_ui::{FileTreeView, WorkspaceView, actions::SelectNext};
 use sprig_workspace::NodeKind;
 use tempfile::TempDir;
 
@@ -292,4 +293,90 @@ fn filter_typed_key_by_key_finds_new_files(cx: &mut TestAppContext) {
             PathBuf::from("docs/sub/deep.md")
         ])
     );
+}
+
+/// Change the filter text and send ⏎, before the match can run.
+fn type_and_enter(flow: &Flow, query: &'static str, cx: &mut TestAppContext) {
+    let input = cx.read(|cx| flow.tree.read(cx).filter_input().clone());
+    cx.update(|cx| {
+        flow.handle.update(cx, |_, window, cx| {
+            input.update(cx, |input, cx| {
+                input.set_value(query, window, cx);
+                cx.emit(InputEvent::Change);
+                cx.emit(InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                });
+            });
+        })
+    })
+    .unwrap();
+}
+
+fn selected_result(flow: &Flow, cx: &TestAppContext) -> Option<PathBuf> {
+    cx.read(|cx| {
+        let tree = flow.tree.read(cx);
+        tree.selected_filter_result().map(Path::to_path_buf)
+    })
+}
+
+#[gpui::test]
+fn enter_does_not_select_results_of_an_old_query(cx: &mut TestAppContext) {
+    let dir = fixture();
+    let flow = open(&dir, cx);
+    flow.focus_filter(cx);
+    cx.simulate_input(flow.handle, "deep");
+    cx.run_until_parked();
+
+    type_and_enter(&flow, "notes", cx);
+    assert_eq!(selected_result(&flow, cx), None);
+    cx.run_until_parked();
+    assert_eq!(selected_result(&flow, cx), Some("notes.md".into()));
+}
+
+// Many iterations: each one runs the walk and the match in a different order.
+#[gpui::test(iterations = 20)]
+fn new_walk_keeps_the_selected_result(cx: &mut TestAppContext) {
+    let dir = fixture();
+    let flow = open(&dir, cx);
+    flow.focus_filter(cx);
+    cx.simulate_input(flow.handle, "md");
+    cx.run_until_parked();
+    flow.keys("cmd-a backspace", cx);
+
+    // A new file that sorts first, so the rows move after the new walk.
+    fs::write(dir.path().join("0.md"), "").unwrap();
+    type_and_enter(&flow, "md", cx);
+    while selected_result(&flow, cx).is_none() {
+        assert!(cx.executor().tick(), "no result was selected");
+    }
+    cx.update(|cx| {
+        flow.handle.update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(SelectNext), cx);
+        })
+    })
+    .unwrap();
+    let chosen = selected_result(&flow, cx);
+    cx.run_until_parked();
+    assert_eq!(selected_result(&flow, cx), chosen);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn failed_folder_read_can_be_tried_again(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = fixture();
+    let flow = open(&dir, cx);
+    let docs = dir.path().join("docs");
+    let set_mode = |mode| fs::set_permissions(&docs, fs::Permissions::from_mode(mode)).unwrap();
+
+    set_mode(0o000);
+    flow.focus_list(cx);
+    flow.keys("down right", cx);
+    set_mode(0o755);
+    assert_eq!(flow.rows(cx), ["docs", "notes.md", "README.md"]);
+
+    flow.keys("right", cx);
+    assert_eq!(flow.rows(cx).len(), 6);
 }
