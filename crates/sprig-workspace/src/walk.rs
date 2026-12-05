@@ -5,12 +5,16 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{sort::natural_cmp, tree::is_hidden_name};
+use crate::{
+    sort::natural_cmp,
+    tree::{NodeKind, is_hidden_name, kind_of},
+};
 
 /// All files below `root`, as paths relative to `root`, in no fixed
 /// order. The walk shows the same items as the tree: all files, also hidden
 /// and git-ignored ones, but nothing in `.git`. It does not follow links, so
-/// a link loop cannot make it run forever. Items that cannot be read are
+/// a link loop cannot make it run forever. A link to a folder is a folder,
+/// as in the tree, so it is not in the list. Items that cannot be read are
 /// skipped.
 ///
 /// The list is not sorted: with many files, a sort in Finder order costs
@@ -24,7 +28,11 @@ pub fn walk_files(root: &Path) -> Vec<PathBuf> {
         .build();
     walker
         .flatten()
-        .filter(|entry| entry.file_type().is_some_and(|t| !t.is_dir()))
+        .filter(|entry| {
+            entry.file_type().is_some_and(|t| {
+                !t.is_dir() && !(t.is_symlink() && kind_of(entry.path()) == NodeKind::Folder)
+            })
+        })
         .filter_map(|entry| Some(entry.path().strip_prefix(root).ok()?.to_path_buf()))
         .collect()
 }

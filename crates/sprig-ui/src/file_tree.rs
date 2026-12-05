@@ -52,6 +52,8 @@ struct Filter {
     /// Matching files, relative to the root. Empty until the walk is done.
     results: Vec<PathBuf>,
     selected: Option<usize>,
+    /// The results are from an earlier query: the user cannot select them.
+    stale: bool,
     /// A match for this query runs now.
     matching: bool,
 }
@@ -192,12 +194,17 @@ impl FileTreeView {
             let entries = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading.remove(&id);
-                let entries = entries.unwrap_or_else(|err| {
-                    // Show the folder as empty, for example with no read
-                    // permission.
-                    tracing::warn!(path = %path.display(), "cannot read the folder: {err}");
-                    Vec::new()
-                });
+                let entries = match entries {
+                    Ok(entries) => entries,
+                    Err(err) => {
+                        // For example no read permission. The folder stays
+                        // not loaded and closes, so the next expand reads
+                        // it again.
+                        tracing::warn!(path = %path.display(), "cannot read the folder: {err}");
+                        this.collapse(id, cx);
+                        return;
+                    }
+                };
                 this.workspace.update(cx, |ws, cx| {
                     ws.tree_mut().set_children(id, entries);
                     cx.notify();
@@ -244,6 +251,7 @@ impl FileTreeView {
 
     fn select_filter_result(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let Some(filter) = self.filter.as_mut()
+            && !filter.stale
             && ix < filter.results.len()
         {
             filter.selected = Some(ix);
@@ -393,6 +401,7 @@ impl FileTreeView {
             query,
             results,
             selected: None,
+            stale: true,
             matching: false,
         });
         if new_filter && self.walk_task.is_none() {
@@ -434,9 +443,22 @@ impl FileTreeView {
             let _ = this.update(cx, |this, cx| {
                 if let Some(filter) = this.filter.as_mut().filter(|f| f.query == query) {
                     filter.matching = false;
-                    filter.selected = (!results.is_empty()).then_some(0);
+                    filter.stale = false;
+                    let last = results.len().checked_sub(1);
+                    if let Some(old) = filter.selected {
+                        // The same query again, after a new walk: keep the
+                        // selected file and the scroll position. If the file
+                        // went away, select the row at its place.
+                        let kept = filter
+                            .results
+                            .get(old)
+                            .and_then(|path| results.iter().position(|r| r == path));
+                        filter.selected = kept.or_else(|| last.map(|last| old.min(last)));
+                    } else {
+                        filter.selected = last.map(|_| 0);
+                        this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    }
                     filter.results = results;
-                    this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                     cx.notify();
                 }
             });

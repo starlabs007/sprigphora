@@ -322,6 +322,21 @@ fn walk_lists_all_files_except_git() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn walk_skips_links_to_folders() {
+    use std::os::unix::fs::symlink;
+
+    let dir = fixture();
+    let root = dir.path();
+    symlink(root.join("docs"), root.join("folder-link")).unwrap();
+    symlink(root.join("notes.md"), root.join("file-link")).unwrap();
+    symlink(root.join("gone"), root.join("broken-link")).unwrap();
+    let mut links = filter_files(&walk_files(root), "link");
+    links.sort();
+    assert_eq!(links, ["broken-link", "file-link"].map(PathBuf::from));
+}
+
 #[test]
 fn filter_matches_file_names_without_case() {
     let dir = fixture();
