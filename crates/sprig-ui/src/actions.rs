@@ -5,8 +5,7 @@
 //! to them, puts them in the menu bar and handles the app-level ones.
 //!
 //! A menu item is enabled only when some handler for its action exists. So
-//! an action that has no handler yet (for example [`CycleViewMode`] before
-//! M0-08) shows as a disabled menu item.
+//! an action that has no handler yet shows as a disabled menu item.
 
 use std::path::PathBuf;
 
@@ -44,8 +43,11 @@ sprig_actions!(
     CloseWindow,
     /// Show or hide the left sidebar.
     ToggleSidebar,
-    /// Go to the next view mode (Read, Split). Handled from M0-08.
+    /// Go to the next view mode: Read, Split vertical, Split horizontal
+    /// (E-1 to E-2a). Enabled when a file is open.
     CycleViewMode,
+    /// Swap the editor and the preview in a split mode (E-2c).
+    SwapSplitSides,
     /// Enter or exit full screen.
     ToggleFullScreen,
     /// Minimize the active window.

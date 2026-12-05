@@ -99,7 +99,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, LoadError> {
     let text = match line_ending {
         LineEnding::Lf => text.to_owned(),
         LineEnding::CrLf => text.replace("\r\n", "\n"),
-        LineEnding::Mixed => text.replace("\r\n", "\n").replace('\r', "\n"),
+        LineEnding::Mixed => normalize_line_endings(text).into_owned(),
     };
     Ok(Decoded {
         text,
@@ -109,6 +109,24 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, LoadError> {
             final_newline,
         },
     })
+}
+
+/// Change every `"\r\n"` and bare `"\r"` in `text` to `"\n"`.
+///
+/// The Paste guard of the editor (C-7, TDD §7.1) uses it, so that no
+/// `"\r"` gets into the editor text. Text with no `"\r"` is not copied.
+///
+/// ```
+/// use sprig_document::normalize_line_endings;
+///
+/// assert_eq!(normalize_line_endings("a\r\nb\rc\n"), "a\nb\nc\n");
+/// ```
+pub fn normalize_line_endings(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n").into()
+    } else {
+        text.into()
+    }
 }
 
 /// Read and decode the file at `path` (TDD §5.3). Call it on the

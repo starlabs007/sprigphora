@@ -73,6 +73,8 @@ pub const MENU_SELECT_ALL: &str = "Select All";
 pub const MENU_TOGGLE_SIDEBAR: &str = "Toggle Sidebar";
 /// View menu: Cycle View Mode.
 pub const MENU_CYCLE_VIEW_MODE: &str = "Cycle View Mode";
+/// View menu: Swap the editor and the preview in a split (E-2c).
+pub const MENU_SWAP_SPLIT_SIDES: &str = "Swap Split Sides";
 /// View menu: Enter or exit full screen.
 pub const MENU_TOGGLE_FULL_SCREEN: &str = "Toggle Full Screen";
 
@@ -145,6 +147,19 @@ pub fn file_open_failed(error: &str) -> String {
 
 /// Status bar: view mode Read (E-1).
 pub const VIEW_MODE_READ: &str = "Read";
+/// Status bar: view mode vertical split (E-2).
+pub const VIEW_MODE_SPLIT_VERTICAL: &str = "Split vertical";
+/// Status bar: view mode horizontal split (E-2a).
+pub const VIEW_MODE_SPLIT_HORIZONTAL: &str = "Split horizontal";
+
+/// Title bar mode switch: Read mode (E-1).
+pub const MODE_SWITCH_READ: &str = "Read";
+/// Title bar mode switch: a split mode (E-2, E-2a).
+pub const MODE_SWITCH_SPLIT: &str = "Split";
+
+/// Status bar: the text was changed in the editor. M0 has no save (M1), so
+/// the changes stay in memory only.
+pub const NOT_SAVED: &str = "Edited (not saved)";
 
 /// Status bar: cursor position (1-based line and column).
 pub fn cursor_position(line: usize, column: usize) -> String {

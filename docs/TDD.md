@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.12 (Read mode preview in M0, §5.3, §9.1, §13.5) |
+| Status | Draft v0.13 (Split modes in M0, §7.1, §9.2, §9.3, §12.2) |
 | Date | 2026-12-04 |
 | Based on | `docs/PRD.md` v0.8 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -359,6 +359,13 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
   clipboard, one-line-per-cursor paste is not done (all text goes to each
   cursor).
 
+M0 (issue #27): the editor is `DocumentView`'s `EditorState` (no own
+`EditorView` yet), plain text (Markdown colors are M1), with line numbers,
+soft wrap and current line highlight from the settings. The Paste guard is
+in place (`sprig_document::normalize_line_endings`). Edits stay in memory:
+the status bar shows "Edited (not saved)"; save and F-6 come in M1. A
+read-only document (C-5, F-10) has a read-only editor.
+
 ### 7.2 Markdown source highlighting (M-7, M-9, A-3a)
 
 **[Decided] C-2** (spike S-01, issue #2, code and numbers in
@@ -620,6 +627,23 @@ Implementation (M0, issue #26), in `sprig-ui/src/preview/`:
 - Blocks that are not laid out yet: the gpui list estimates heights; sync
   is approximate there and becomes exact after layout.
 
+Implementation (M0, issue #27), in `DocumentView`:
+
+- A source position is a line number with a fraction. Editor side: the top
+  display row (scroll offset / line height) → buffer line by the display
+  map; with soft wrap, the row in the line gives the fraction. Preview
+  side: `PreviewDoc::item_fraction_at_line` and `line_at_item_fraction`.
+  Blank lines after a block map to the end of that block.
+- Editor scrolls: seen by observing the `EditorState` (a wheel scroll
+  notifies it). Preview scrolls (wheel or scrollbar): the preview compares
+  its scroll position with the last frame and sends
+  `PreviewEvent::Scrolled`. A new document does not send it.
+- The driver hold is a 150 ms timer task (`SCROLL_DRIVER_HOLD`), so tests
+  move it with the fake clock.
+- Setting `editor.scroll_sync` (default `true`) turns sync off (E-3).
+- Entering a split from Read mode scrolls the editor to the preview
+  position once the editor has a layout.
+
 ### 9.3 View modes and splits (E-1 to E-2c)
 
 `DocumentView` holds the mode (`Read`, `SplitV`, `SplitH`), the split
@@ -628,6 +652,28 @@ order. The divider is a drag handle with a minimum size per side;
 double-click resets. All of this state goes into the session file (F-9).
 The editor `Input` is created when a split mode is first used, and kept
 while the tab is open.
+
+Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
+
+- ⌘E cycles Read → Split vertical → Split horizontal → Read. ⌥⌘E swaps
+  the sides (nothing in Read mode). Both are View menu items, enabled when
+  a file is open. The title bar switch has Read and Split; Split goes to
+  the last split mode.
+- Each direction has its own `SplitLayout` (editor fraction, side order).
+  The fraction is of the two panes without the divider (flex grow), so the
+  minimum size (`MIN_PANE_WIDTH`, `MIN_PANE_HEIGHT`) is the same on both
+  sides. Double-click resets the fraction, not the order. In M0 this state
+  is in memory only (session restore F-9 is M1).
+- The divider is a gpui drag (`on_drag` + `on_drag_move` on the split); its
+  center follows the mouse.
+- M0 has no tabs: opening another file keeps the mode and the editor; the
+  editor gets the new text with `set_value` (no `Change` event, undo
+  history cleared). Edits of the old file are dropped.
+- Preview update (E-4, §6.3): each `Change` takes a rope clone, waits
+  `PARSE_DEBOUNCE` (100 ms), parses on the background executor and drops
+  a result with an old version. The list is updated with `splice`: items
+  at the start and end with the same source text and node keep their
+  measured height.
 
 ### 9.4 Git status in the UI (G-2, G-3, W-6)
 
@@ -909,6 +955,7 @@ pub struct TokenStyle {
   | `ui.font_family`, `ui.font_size` | `"system"` (the macOS system font), 13 |
   | `editor.font_family`, `editor.font_size` | `"SF Mono"`, 14 |
   | `editor.soft_wrap`, `editor.line_numbers` | `true`, `true` |
+  | `editor.scroll_sync` | `true` (E-3: split mode scroll sync) |
   | `preview.font_family`, `preview.font_size` | `"system"`, 16 |
   | `preview.content_width` | 10000, the largest value (points): the content fills the pane. A smaller value makes a centered column. |
 

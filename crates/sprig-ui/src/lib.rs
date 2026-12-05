@@ -6,6 +6,7 @@
 
 pub mod actions;
 pub mod assets;
+pub mod document_view;
 pub mod file_tree;
 pub mod layout;
 pub mod preview;
@@ -15,6 +16,7 @@ pub mod theme;
 mod workspace_view;
 
 pub use assets::SprigAssets;
+pub use document_view::{DocumentEvent, DocumentView, SplitLayout, ViewMode};
 pub use file_tree::{FileTreeEvent, FileTreeView};
 pub use preview::{PreviewEvent, PreviewView};
 pub use settings::{SettingsProblem, SettingsStore};

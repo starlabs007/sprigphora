@@ -99,7 +99,7 @@ impl Flow {
     }
 
     fn preview(&self, cx: &TestAppContext) -> Entity<PreviewView> {
-        cx.read(|cx| self.view.read(cx).preview().cloned())
+        cx.read(|cx| self.view.read(cx).preview(cx))
             .expect("a file is open")
     }
 

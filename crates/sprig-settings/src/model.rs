@@ -27,6 +27,9 @@ pub const DEFAULT_EDITOR_FONT_SIZE: f32 = 14.;
 pub const DEFAULT_SOFT_WRAP: bool = true;
 /// Default: the editor shows line numbers.
 pub const DEFAULT_LINE_NUMBERS: bool = true;
+/// Default: in a split mode, the editor and the preview scroll together
+/// (E-3).
+pub const DEFAULT_SCROLL_SYNC: bool = true;
 
 /// Default preview font: the system font.
 pub const DEFAULT_PREVIEW_FONT_FAMILY: &str = SYSTEM_FONT;
@@ -117,6 +120,9 @@ pub struct EditorSettings {
     pub soft_wrap: bool,
     /// Show line numbers in the gutter.
     pub line_numbers: bool,
+    /// In a split mode, scroll the preview with the editor and the editor
+    /// with the preview (E-3).
+    pub scroll_sync: bool,
 }
 
 impl Default for EditorSettings {
@@ -126,6 +132,7 @@ impl Default for EditorSettings {
             font_size: DEFAULT_EDITOR_FONT_SIZE,
             soft_wrap: DEFAULT_SOFT_WRAP,
             line_numbers: DEFAULT_LINE_NUMBERS,
+            scroll_sync: DEFAULT_SCROLL_SYNC,
         }
     }
 }
