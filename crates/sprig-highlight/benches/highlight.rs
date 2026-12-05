@@ -165,14 +165,17 @@ impl Typing {
         budget: Option<Duration>,
     ) -> Duration {
         let point = |byte: usize| Point::new(self.place.row, column + byte - start);
-        self.tree.edit(&InputEdit {
-            start_byte: start,
-            old_end_byte: old_end,
-            new_end_byte: new_end,
-            start_position: point(start),
-            old_end_position: point(old_end),
-            new_end_position: point(new_end),
-        });
+        self.tree.edit(
+            &InputEdit {
+                start_byte: start,
+                old_end_byte: old_end,
+                new_end_byte: new_end,
+                start_position: point(start),
+                old_end_position: point(old_end),
+                new_end_position: point(new_end),
+            },
+            &text,
+        );
         let start = Instant::now();
         let tree = self.parser.parse(&text, Some(&self.tree), budget);
         let elapsed = start.elapsed();

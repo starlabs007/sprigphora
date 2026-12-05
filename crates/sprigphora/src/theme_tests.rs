@@ -117,7 +117,7 @@ fn editor_colors_follow_the_theme_without_a_new_parse(cx: &mut TestAppContext) {
     let text = "# Title\n";
     let title = text.find("Title").unwrap();
     let mut highlighter = cx.read(|cx| MdHighlighter::new(ThemeStore::global(cx).shared()));
-    highlighter.parse(None, &Rope::from(text));
+    highlighter.parse_now(&Rope::from(text));
     let color = |highlighter: &MdHighlighter| {
         highlighter
             .styles(&(0..text.len()), &NoCodeStyles)

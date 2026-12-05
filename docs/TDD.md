@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.19 (editor highlighter, §7.2) |
+| Status | Draft v0.20 (background parse, §7.2) |
 | Date | 2026-12-05 |
 | Based on | `docs/PRD.md` v0.9 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -502,6 +502,20 @@ highlighter for YAML or TOML, with the code styles of the editor's own
 resolver (theme `highlight.syntax`), laid over the front matter token.
 The styles go to the editor ordered and covering the painted range (gaps
 get the default style).
+
+Parse flow in `MdHighlighter` (`UI_PARSE_BUDGET` = 2 ms):
+
+- First text, or a change with no edit: parse all of it in the background,
+  then the warm parse. Until then the text has no styles.
+- An edit: the painting tree gets the edit and the new text
+  (`BlockTree::edit`): nodes after the edit move with it, so only the
+  styles near the edit can be wrong until the parse ends. Then the UI
+  thread parses within the budget; over it, the background goes on from
+  that tree.
+- An edit while a background parse runs: kept in a queue. When the parse
+  ends, its tree gets the queued edits, then the parse runs as after an
+  edit. Only one background parse runs at a time per editor; the editor
+  repaints when it ends.
 
 Known gaps (source colors only; the preview has them): GFM extended
 autolinks (`www.example.com`, M-2) and the backslash hard line break have

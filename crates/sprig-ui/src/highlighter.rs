@@ -8,9 +8,9 @@
 //!
 //! The highlighter only reads the editor text (F-11).
 
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
 
-use gpui::{Context, HighlightStyle, SharedString, Window};
+use gpui::{AppContext as _, Context, HighlightStyle, SharedString, Task, Window};
 use gpui_base::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit as EditorEdit, InputHighlighter,
     InputHighlighterFactory,
@@ -52,10 +52,32 @@ struct FrontMatter {
     highlighter: SyntaxHighlighter,
 }
 
+/// Most time that the UI thread parses after an edit (TDD §7.2, M-9).
+/// Over it, the parse goes on in the background and the old styles stay.
+/// About 2 ms: typing in a 1 MB file stays far under one frame (P-2).
+pub const UI_PARSE_BUDGET: Duration = Duration::from_millis(2);
+
+/// The parse state of one editor. Shared with the task of a background
+/// parse, which gives its tree back here.
+#[derive(Default)]
+struct ParseState {
+    /// The tree that paints: the last parse, with every later edit given to
+    /// it (its text is the editor text). `None` until the first parse ends:
+    /// the text shows without styles.
+    tree: Option<BlockTree>,
+    /// The parser of the UI thread.
+    parser: BlockParser,
+    /// A background parse that runs. Dropping it stops it.
+    task: Option<Task<()>>,
+    /// Edits that came while the background parse ran, in order, and the
+    /// text after the last of them.
+    queued: Vec<InputEdit>,
+    text: Rope,
+}
+
 /// Markdown source colors for one editor.
 pub struct MdHighlighter {
-    parser: BlockParser,
-    tree: Option<BlockTree>,
+    state: Rc<RefCell<ParseState>>,
     tokens: RefCell<Highlighter>,
     theme: SharedTheme,
     /// Inline styles on (off for large files, TDD §11.4).
@@ -67,8 +89,7 @@ impl MdHighlighter {
     /// A highlighter that paints with the active theme of `theme`.
     pub fn new(theme: SharedTheme) -> Self {
         Self {
-            parser: BlockParser::new(),
-            tree: None,
+            state: Rc::default(),
             tokens: RefCell::new(Highlighter::new()),
             theme,
             inline: true,
@@ -76,21 +97,61 @@ impl MdHighlighter {
         }
     }
 
-    /// The block tree of the last parse, if there is one.
-    pub fn tree(&self) -> Option<&BlockTree> {
-        self.tree.as_ref()
+    /// True if a tree paints the text (the first parse has ended).
+    pub fn has_tree(&self) -> bool {
+        self.state.borrow().tree.is_some()
     }
 
-    /// Parse `text` after `edit` (none: all of the text).
-    pub fn parse(&mut self, edit: Option<&EditorEdit>, text: &Rope) {
-        let old = match (edit, self.tree.as_mut()) {
-            (Some(edit), Some(tree)) => {
-                tree.edit(&tree_sitter_edit(edit));
-                Some(&*tree)
-            }
-            _ => None,
+    /// True while a background parse runs.
+    pub fn is_parsing(&self) -> bool {
+        self.state.borrow().task.is_some()
+    }
+
+    /// Parse all of `text` now, on this thread. For tests and tools: the
+    /// editor uses [`InputHighlighter::update`].
+    pub fn parse_now(&mut self, text: &Rope) {
+        let mut state = self.state.borrow_mut();
+        state.task = None;
+        state.queued.clear();
+        state.text = text.clone();
+        state.tree = state.parser.parse(text, None, None);
+    }
+
+    /// The editor text changed by `edit` (none: an unknown change) to
+    /// `text`.
+    ///
+    /// - No tree yet, or an unknown change: parse all of the text in the
+    ///   background, then once more (the "warm" parse: it makes the next
+    ///   edit fast). Until then the text has no styles.
+    /// - A background parse runs: move the painting tree with the edit and
+    ///   keep the edit for when the parse ends.
+    /// - Else: parse on this thread within [`UI_PARSE_BUDGET`]; over it,
+    ///   go on in the background.
+    fn text_changed(
+        &mut self,
+        edit: Option<&EditorEdit>,
+        text: &Rope,
+        cx: &mut Context<EditorState>,
+    ) {
+        let edit = edit.map(tree_sitter_edit);
+        let mut state = self.state.borrow_mut();
+        state.text = text.clone();
+        let Some(edit) = edit.filter(|_| state.tree.is_some() || state.task.is_some()) else {
+            state.tree = None;
+            state.queued.clear();
+            drop(state);
+            spawn_parse(&self.state, None, text.clone(), true, cx);
+            return;
         };
-        self.tree = self.parser.parse(text, old, None);
+        if let Some(tree) = state.tree.as_mut() {
+            tree.edit(&edit, text);
+        }
+        if state.task.is_some() {
+            state.queued.push(edit);
+            return;
+        }
+        drop(state);
+        parse_on_ui_thread(&self.state, cx);
     }
 
     /// Styles of the code in `embedded`, clipped to `range`. Front matter
@@ -145,9 +206,9 @@ impl InputHighlighter for MdHighlighter {
         text: &Rope,
         _folding: bool,
         _window: &mut Window,
-        _cx: &mut Context<EditorState>,
+        cx: &mut Context<EditorState>,
     ) {
-        self.parse(edit.as_ref(), text);
+        self.text_changed(edit.as_ref(), text, cx);
     }
 
     fn styles(
@@ -155,7 +216,8 @@ impl InputHighlighter for MdHighlighter {
         range: &Range<usize>,
         resolver: &dyn HighlightStyleResolver,
     ) -> Vec<(Range<usize>, HighlightStyle)> {
-        let Some(tree) = &self.tree else {
+        let state = self.state.borrow();
+        let Some(tree) = &state.tree else {
             return vec![(range.clone(), HighlightStyle::default())];
         };
         let theme = self.theme.get();
@@ -178,6 +240,73 @@ impl InputHighlighter for MdHighlighter {
         // No folds in v1.0 (E-11 is P2).
         Vec::new()
     }
+}
+
+/// Parse the text of `state` on the UI thread, from its tree (which has
+/// every edit), within [`UI_PARSE_BUDGET`]. Over the budget, the tree stays
+/// for painting and the parse goes on in the background.
+fn parse_on_ui_thread(state: &Rc<RefCell<ParseState>>, cx: &mut Context<EditorState>) {
+    let mut guard = state.borrow_mut();
+    let ParseState {
+        tree, parser, text, ..
+    } = &mut *guard;
+    let Some(old) = tree.clone() else {
+        return;
+    };
+    if let Some(new) = parser.parse(text, Some(&old), Some(UI_PARSE_BUDGET)) {
+        *tree = Some(new);
+        return;
+    }
+    let text = text.clone();
+    drop(guard);
+    spawn_parse(state, Some(old), text, false, cx);
+}
+
+/// Parse `text` in the background, from `old` (with every edit) or from
+/// nothing. With `warm`, parse once more with no edit (TDD §7.2). The tree
+/// goes back to `state`; edits that came meanwhile are given to it, and
+/// their parse runs as after an edit.
+fn spawn_parse(
+    state: &Rc<RefCell<ParseState>>,
+    old: Option<BlockTree>,
+    text: Rope,
+    warm: bool,
+    cx: &mut Context<EditorState>,
+) {
+    let parse = cx.background_spawn(async move {
+        let mut parser = BlockParser::new();
+        let tree = parser
+            .parse(&text, old.as_ref(), None)
+            .expect("no budget: always a tree");
+        if warm {
+            parser
+                .parse(&text, Some(&tree), None)
+                .expect("no budget: always a tree")
+        } else {
+            tree
+        }
+    });
+    let shared = state.clone();
+    let task = cx.spawn(async move |editor, cx| {
+        let tree = parse.await;
+        let _ = editor.update(cx, |_, cx| {
+            let mut state = shared.borrow_mut();
+            state.task = None;
+            let queued = std::mem::take(&mut state.queued);
+            let mut tree = tree;
+            for edit in &queued {
+                tree.edit(edit, &state.text);
+            }
+            state.tree = Some(tree);
+            drop(state);
+            if !queued.is_empty() {
+                parse_on_ui_thread(&shared, cx);
+            }
+            // Paint with the new tree.
+            cx.notify();
+        });
+    });
+    state.borrow_mut().task = Some(task);
 }
 
 /// The edit in tree-sitter form.

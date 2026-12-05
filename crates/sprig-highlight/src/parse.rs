@@ -35,11 +35,18 @@ impl BlockTree {
         &self.text
     }
 
-    /// Tell the tree about an edit of its text, before the next
-    /// [`BlockParser::parse`] with this tree as the old tree. Until then the
-    /// tree does not match any text: do not ask it for tokens.
-    pub fn edit(&mut self, edit: &InputEdit) {
+    /// Tell the tree about an edit: `text` is the text after it. Do it
+    /// before the next [`BlockParser::parse`] with this tree as the old
+    /// tree.
+    ///
+    /// Until that parse, the tree can still give tokens for `text`: the
+    /// nodes after the edit move with it, but the structure is the one of
+    /// the old text. So the styles near the edit can be wrong for a short
+    /// time; the rest stay right. (The editor paints like this while a
+    /// parse runs in the background, TDD §7.2.)
+    pub fn edit(&mut self, edit: &InputEdit, text: &Rope) {
         self.tree.edit(edit);
+        self.text = text.clone();
     }
 }
 
@@ -134,14 +141,17 @@ mod tests {
         let mut tree = parser.parse(&before, None, None).unwrap();
         // Insert "## " at the start of line 3: the paragraph is a heading now.
         let after = Rope::from("# Title\n\n## Some text.\n");
-        tree.edit(&InputEdit {
-            start_byte: 9,
-            old_end_byte: 9,
-            new_end_byte: 12,
-            start_position: Point::new(2, 0),
-            old_end_position: Point::new(2, 0),
-            new_end_position: Point::new(2, 3),
-        });
+        tree.edit(
+            &InputEdit {
+                start_byte: 9,
+                old_end_byte: 9,
+                new_end_byte: 12,
+                start_position: Point::new(2, 0),
+                old_end_position: Point::new(2, 0),
+                new_end_position: Point::new(2, 3),
+            },
+            &after,
+        );
         let incremental = parser.parse(&after, Some(&tree), None).unwrap();
         let full = BlockParser::new().parse(&after, None, None).unwrap();
         assert_eq!(
@@ -175,5 +185,52 @@ mod tests {
         let tree = BlockParser::new().parse(&text, None, None).unwrap();
         assert_eq!(tree.tree().root_node().end_byte(), source.len());
         assert!(!tree.tree().root_node().has_error());
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+    use tree_sitter::Point;
+
+    #[test]
+    fn an_edited_tree_paints_the_new_text_with_moved_nodes() {
+        let before = Rope::from("Text.\n\n# Title\n");
+        let mut tree = BlockParser::new().parse(&before, None, None).unwrap();
+        // Insert "More " at the start: the heading moves by 5 bytes.
+        let after = Rope::from("More Text.\n\n# Title\n");
+        tree.edit(
+            &InputEdit {
+                start_byte: 0,
+                old_end_byte: 0,
+                new_end_byte: 5,
+                start_position: Point::new(0, 0),
+                old_end_position: Point::new(0, 0),
+                new_end_position: Point::new(0, 5),
+            },
+            &after,
+        );
+        assert_eq!(tree.text(), &after);
+        let mut heading = None;
+        let mut cursor = tree.tree().walk();
+        'walk: loop {
+            if cursor.node().kind() == "atx_heading" {
+                heading = Some(cursor.node().byte_range());
+                break;
+            }
+            if cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    break 'walk;
+                }
+            }
+        }
+        let heading = heading.expect("the heading is in the tree");
+        assert_eq!(
+            after.slice(heading.start..heading.start + 7).to_string(),
+            "# Title"
+        );
     }
 }

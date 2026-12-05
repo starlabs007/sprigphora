@@ -3,6 +3,8 @@
 //! Usage: `sprigphora [FOLDER...]`. Each folder opens in its own window.
 
 mod app;
+#[cfg(test)]
+mod highlight_tests;
 mod keymap;
 mod logging;
 mod menus;
