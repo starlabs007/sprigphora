@@ -1,18 +1,23 @@
 //! App init, app-level actions and workspace windows (W-1).
 
-use std::path::PathBuf;
+use std::{
+    fs, io,
+    io::Write as _,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, PathPromptOptions, PromptLevel,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
+    Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
     component::{Theme, TitleBar, input::CursorBlink},
     point, px, size,
 };
 use sprig_ui::{
-    WorkspaceView,
+    SettingsStore, WorkspaceView,
     actions::{
-        About, CloseWindow, Hide, HideOthers, Minimize, OpenFolder, OpenFolderPaths, Quit, ShowAll,
-        ShowHelp, ToggleFullScreen, Zoom,
+        About, CloseWindow, Hide, HideOthers, Minimize, OpenFolder, OpenFolderPaths, OpenSettings,
+        Quit, ShowAll, ShowDefaultSettings, ShowHelp, ToggleFullScreen, Zoom,
     },
     layout, strings,
 };
@@ -36,19 +41,66 @@ const CASCADE_OFFSET: f32 = 24.;
 /// blink is the only timer in `Input` that redraws while the app is idle.
 const CURSOR_BLINK_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Paths of the files that the app reads and opens. Tests use a temporary
+/// folder, so that they do not read the settings of the user.
+#[derive(Clone, Debug, Default)]
+pub struct AppPaths {
+    /// `settings.json` (K-1). `None`: use the defaults.
+    pub settings: Option<PathBuf>,
+    /// The read-only copy of the default settings.
+    pub default_settings: Option<PathBuf>,
+}
+
+impl Global for AppPaths {}
+
+impl AppPaths {
+    /// The paths in the home folder of the user (TDD §12.2).
+    pub fn from_home() -> Self {
+        Self {
+            settings: sprig_settings::settings_path(),
+            default_settings: sprig_settings::default_settings_path(),
+        }
+    }
+}
+
+/// A function that opens a file.
+pub type OpenFile = dyn Fn(&Path, &mut App);
+
+/// Opens a file in its default macOS app. A global, so that tests can
+/// record the files (the test platform cannot open files).
+#[derive(Clone)]
+pub struct FileOpener(pub Rc<OpenFile>);
+
+impl Global for FileOpener {}
+
+impl FileOpener {
+    fn system() -> Self {
+        Self(Rc::new(|path, cx| cx.open_with_system(path)))
+    }
+}
+
 /// The open workspace windows.
 #[derive(Default)]
 struct Workspaces(Vec<(AnyWindowHandle, WeakEntity<WorkspaceView>)>);
 
 impl Global for Workspaces {}
 
-/// Initialize the app: components, theme, app-level actions and keys. All
-/// of this is fast; call it before the first window opens (TDD §11.2).
+/// Initialize the app: components, theme, settings, app-level actions and
+/// keys. All of this is fast; call it before the first window opens (TDD
+/// §11.2).
 pub fn init(cx: &mut App) {
+    init_with(AppPaths::from_home(), cx);
+}
+
+/// As [`init`], with the given file paths.
+pub fn init_with(paths: AppPaths, cx: &mut App) {
     gpui_kit::init(cx);
     Theme::global_mut(cx).cursor_blink =
         CursorBlink::default().with_idle_timeout(CURSOR_BLINK_IDLE_TIMEOUT);
-    Theme::sync_base(cx);
+    // Applies the fonts of the settings to the theme (and syncs it).
+    SettingsStore::init(paths.settings.clone(), cx);
+    cx.set_global(paths);
+    cx.set_global(FileOpener::system());
     cx.set_global(Workspaces::default());
     register_actions(cx);
     keymap::bind_default_keys(cx);
@@ -68,6 +120,8 @@ fn register_actions(cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &ShowHelp, cx| cx.open_url(env!("CARGO_PKG_REPOSITORY")));
     cx.on_action(|_: &OpenFolder, cx| prompt_for_folders(cx));
+    cx.on_action(|_: &OpenSettings, cx| open_settings(cx));
+    cx.on_action(|_: &ShowDefaultSettings, cx| show_default_settings(cx));
     cx.on_action(|action: &OpenFolderPaths, cx| {
         let OpenFolderPaths { paths, target } = action.clone();
         // Deferred: see `with_active_window`.
@@ -92,6 +146,91 @@ fn register_actions(cx: &mut App) {
             ));
         });
     });
+}
+
+/// Open `settings.json` in the default macOS editor (K-1 in M0). If the file
+/// does not exist, make it first with a short header: the user asked for
+/// it, so this is not a passive edit (F-11). The app reads the file again
+/// when the user comes back to a window.
+fn open_settings(cx: &mut App) {
+    let Some(path) = cx.global::<AppPaths>().settings.clone() else {
+        tracing::warn!("no settings file: HOME is not set");
+        return;
+    };
+    let target = path.clone();
+    let task = cx.background_spawn(async move { create_settings_file(&target) });
+    open_when_ready(task, path, cx);
+}
+
+/// Write all settings with their defaults to a read-only file and open it.
+/// The file is made again each time, so it always matches this version.
+fn show_default_settings(cx: &mut App) {
+    let Some(path) = cx.global::<AppPaths>().default_settings.clone() else {
+        tracing::warn!("no default settings file: HOME is not set");
+        return;
+    };
+    let target = path.clone();
+    let task = cx.background_spawn(async move { write_default_settings(&target) });
+    open_when_ready(task, path, cx);
+}
+
+/// Make `settings.json` with [`sprig_settings::NEW_FILE_TEXT`] if it does not
+/// exist. An existing file does not change.
+fn create_settings_file(path: &Path) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(mut file) => file.write_all(sprig_settings::NEW_FILE_TEXT.as_bytes()),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn write_default_settings(path: &Path) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    // The last copy is read-only: remove it, then write the new one.
+    match fs::remove_file(path) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    fs::write(path, sprig_settings::default_settings_text())?;
+    let mut permissions = fs::metadata(path)?.permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(path, permissions)
+}
+
+/// When `task` is done, open `path`, or tell the user why it cannot open.
+fn open_when_ready(task: Task<io::Result<()>>, path: PathBuf, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| match result {
+            Ok(()) => {
+                let opener = cx.global::<FileOpener>().0.clone();
+                opener(&path, cx);
+            }
+            Err(err) => {
+                tracing::error!(path = %path.display(), "cannot make the settings file: {err}");
+                let detail = format!("{}\n{err}", path.display());
+                with_active_window(cx, move |window, cx| {
+                    drop(window.prompt(
+                        PromptLevel::Critical,
+                        strings::SETTINGS_OPEN_FAILED,
+                        Some(&detail),
+                        &[strings::OK],
+                        cx,
+                    ));
+                });
+            }
+        });
+    })
+    .detach();
 }
 
 /// Run `f` on the active window. A global action handler runs while that
@@ -249,7 +388,8 @@ mod tests {
     use super::*;
 
     fn start(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<WorkspaceView>) {
-        cx.update(init);
+        // No settings file: the tests do not read the settings of the user.
+        cx.update(|cx| init_with(AppPaths::default(), cx));
         let opened = cx.update(|cx| open_workspace_window(None, cx));
         cx.run_until_parked();
         opened.expect("the window opens")

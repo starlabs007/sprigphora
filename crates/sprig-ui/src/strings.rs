@@ -34,6 +34,8 @@ pub fn menu_about() -> String {
 }
 /// App menu: Settings.
 pub const MENU_SETTINGS: &str = "Settings…";
+/// App menu: Default Settings (read-only list of all keys).
+pub const MENU_DEFAULT_SETTINGS: &str = "Default Settings";
 /// App menu: Services submenu.
 pub const MENU_SERVICES: &str = "Services";
 /// App menu: Hide.
@@ -108,3 +110,26 @@ pub const VIEW_MODE_READ: &str = "Read";
 pub fn cursor_position(line: usize, column: usize) -> String {
     format!("Ln {line}, Col {column}")
 }
+
+/// Status bar: the settings file has an error (K-2). `error` has the line
+/// and column. The app uses the last good settings.
+pub fn settings_error(error: &str) -> String {
+    format!("Settings not applied: {error}")
+}
+
+/// Status bar: the settings file has keys that the app does not know.
+pub fn settings_warnings(warnings: &[String]) -> String {
+    match warnings {
+        [] => String::new(),
+        [one] => format!("Settings: {one}"),
+        [first, rest @ ..] => format!("Settings: {first} (and {} more)", rest.len()),
+    }
+}
+
+/// Settings warning: a font of the settings is not installed.
+pub fn font_not_installed(family: &str, fallback: &str) -> String {
+    format!("font \"{family}\" is not installed, using \"{fallback}\"")
+}
+
+/// Alert title: the app cannot open a settings file.
+pub const SETTINGS_OPEN_FAILED: &str = "Cannot open the settings file.";

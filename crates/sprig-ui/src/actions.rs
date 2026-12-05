@@ -5,8 +5,8 @@
 //! to them, puts them in the menu bar and handles the app-level ones.
 //!
 //! A menu item is enabled only when some handler for its action exists. So
-//! an action that has no handler yet (for example [`OpenSettings`] before
-//! M0-09) shows as a disabled menu item.
+//! an action that has no handler yet (for example [`CycleViewMode`] before
+//! M0-08) shows as a disabled menu item.
 
 use std::path::PathBuf;
 
@@ -25,8 +25,11 @@ macro_rules! sprig_actions {
 sprig_actions!(
     /// Show the About panel.
     About,
-    /// Open the settings file (K-1). Handled from M0-09.
+    /// Open the settings file (K-1). In M0 it opens in the default macOS
+    /// editor; the app makes the file first if it does not exist.
     OpenSettings,
+    /// Show all settings with their default values, read-only.
+    ShowDefaultSettings,
     /// Hide the app (⌘H).
     Hide,
     /// Hide the other apps (⌥⌘H).
