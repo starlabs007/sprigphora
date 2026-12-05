@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use gpui::{
     App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Selectable as _, TitleBar,
@@ -20,6 +20,7 @@ use crate::{
     actions::{OpenFolder, OpenFolderPaths, OpenSettings, ToggleSidebar},
     file_tree::{FileTreeEvent, FileTreeView},
     layout,
+    preview::{LoadedFile, PreviewEvent, PreviewView, load_file},
     settings::{SettingsProblem, SettingsStore},
     strings,
     theme::ThemeStore,
@@ -53,6 +54,12 @@ pub struct WorkspaceView {
     root: Option<PathBuf>,
     workspace: Option<Entity<Workspace>>,
     file_tree: Option<Entity<FileTreeView>>,
+    /// The preview of the open file (Read mode, E-1), once a file is open.
+    preview: Option<Entity<PreviewView>>,
+    /// The load of the file that opens now. A new open drops the old one.
+    load_task: Option<Task<()>>,
+    /// Version of the last document load (TDD §6.3).
+    doc_version: u64,
     sidebar_visible: bool,
     sidebar_panel: SidebarPanel,
     focus_handle: FocusHandle,
@@ -80,6 +87,9 @@ impl WorkspaceView {
             root: None,
             workspace: None,
             file_tree: None,
+            preview: None,
+            load_task: None,
+            doc_version: 0,
             sidebar_visible: true,
             sidebar_panel: SidebarPanel::default(),
             focus_handle,
@@ -120,8 +130,12 @@ impl WorkspaceView {
         self.file_tree.as_ref()
     }
 
-    /// A file was opened in the tree. M0 records it in the workspace state;
-    /// the Read mode view (#26) shows it.
+    /// The preview of the open file, once a file is open.
+    pub fn preview(&self) -> Option<&Entity<PreviewView>> {
+        self.preview.as_ref()
+    }
+
+    /// A file was opened in the tree.
     fn on_file_tree_event(
         &mut self,
         _: Entity<FileTreeView>,
@@ -129,12 +143,61 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let FileTreeEvent::OpenFile(path) = event;
+        self.open_file(path.clone(), None, cx);
+    }
+
+    /// A link in the preview opens another file (M-6).
+    fn on_preview_event(
+        &mut self,
+        _: Entity<PreviewView>,
+        event: &PreviewEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let PreviewEvent::OpenFile { path, anchor } = event;
+        self.open_file(path.clone(), anchor.clone(), cx);
+    }
+
+    /// Open the file at `path` in the content area, in Read mode (E-1), and
+    /// scroll to the heading `anchor` if one is given. M0 has no tabs: the
+    /// file takes the place of the open one. The file loads on the
+    /// background executor; it is only read (F-11).
+    pub fn open_file(&mut self, path: PathBuf, anchor: Option<String>, cx: &mut Context<Self>) {
         if let Some(workspace) = &self.workspace {
             workspace.update(cx, |ws, cx| {
                 ws.state_mut().open_file(path.clone());
                 cx.notify();
             });
         }
+        self.doc_version += 1;
+        let version = self.doc_version;
+        let root = self.root.clone();
+        let load = cx.background_spawn(async move { load_file(path, root.as_deref(), version) });
+        self.load_task = Some(cx.spawn(async move |this, cx| {
+            let loaded = load.await;
+            let _ = this.update(cx, |this, cx| {
+                this.load_task = None;
+                this.show_file(loaded, anchor, cx);
+            });
+        }));
+    }
+
+    fn show_file(&mut self, loaded: LoadedFile, anchor: Option<String>, cx: &mut Context<Self>) {
+        let preview = match &self.preview {
+            Some(preview) => preview.clone(),
+            None => {
+                let preview = cx.new(PreviewView::new);
+                cx.subscribe(&preview, Self::on_preview_event).detach();
+                self.preview = Some(preview.clone());
+                preview
+            }
+        };
+        preview.update(cx, |preview, cx| {
+            preview.set_document(loaded.path, loaded.doc, loaded.notice, cx);
+            if let Some(anchor) = anchor {
+                preview.scroll_to_anchor(&anchor, cx);
+            }
+        });
+        cx.notify();
     }
 
     /// Whether the left sidebar is visible.
@@ -219,10 +282,10 @@ impl WorkspaceView {
     }
 
     fn render_content(&self, cx: &Context<Self>) -> impl IntoElement {
-        let content = div().id("content").flex_1().h_full();
+        let content = div().id("content").flex_1().min_w_0().h_full();
         if self.root.is_some() {
-            // Tabs and panes come with M0-07 and M0-08.
-            return content;
+            // Tabs come with M1, the split modes with M0-08.
+            return content.children(self.preview.clone());
         }
         let muted = cx.theme().muted_foreground;
         content.child(

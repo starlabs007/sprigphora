@@ -1,0 +1,123 @@
+---
+source: crates/sprig-ui/tests/preview_snapshot.rs
+expression: outline(&doc)
+---
+#0 L0..4
+  FrontMatter Yaml "title: Read mode fixture\ntags: [preview, golden]\n"
+#1 L5..6
+  Heading 1 "Read mode"
+#2 L7..11
+  Paragraph
+    Text "A paragraph with emphasis, strong, strikethrough, inline code, a link to a heading, a relative file, an autolink www.example.com and a footnote[1].\nThis line comes after a hard line break."
+      style "emphasis" [Emphasis]
+      style "strong" [Strong]
+      style "strikethrough" [Strikethrough]
+      style "inline code" [CodeInline]
+      style "link to a heading" [LinkText]
+      style "relative file" [LinkText]
+      style "www.example.com" [LinkText]
+      style "[1]" [Footnote]
+      link "link to a heading" -> Heading("tables")
+      link "relative file" -> File { path: "/fixture/other.md", anchor: None }
+      link "www.example.com" -> Url("http://www.example.com")
+      link "[1]" -> Footnote("1")
+#3 L12..13
+  Heading 2 "Lists"
+#4 L14..21
+  List
+    Item (bullet depth 0)
+      Paragraph
+        Text "First bullet"
+    Item (bullet depth 0)
+      Paragraph
+        Text "Second bullet"
+      List
+        Item (bullet depth 1)
+          Paragraph
+            Text "Nested bullet"
+          List
+            Item (bullet depth 2)
+              Paragraph
+                Text "Deeper bullet"
+    Item (task done=false)
+      Paragraph
+        Text "Open task"
+    Item (task done=true)
+      Paragraph
+        Text "Done task"
+#5 L21..24
+  List
+    Item (number 3)
+      Paragraph
+        Text "Third"
+    Item (number 4)
+      Paragraph
+        Text "Fourth"
+#6 L24..25
+  Heading 2 "Quotes and alerts"
+#7 L26..27
+  Quote alert=None
+    Paragraph
+      Text "A plain quote with style."
+        style "style" [Emphasis]
+#8 L28..30
+  Quote alert=Some(Note)
+    Paragraph
+      Text "Useful information."
+#9 L31..33
+  Quote alert=Some(Tip)
+    Paragraph
+      Text "A helpful hint."
+#10 L34..36
+  Quote alert=Some(Important)
+    Paragraph
+      Text "Key information."
+#11 L37..39
+  Quote alert=Some(Warning)
+    Paragraph
+      Text "Urgent information."
+#12 L40..42
+  Quote alert=Some(Caution)
+    Paragraph
+      Text "Risks of an action."
+#13 L43..44
+  Heading 2 "Code"
+#14 L45..50
+  Code Some("rust") "fn main() {\n    println!(\"Hello, Sprigphora!\");\n}"
+#15 L51..52
+  Heading 2 "Tables"
+#16 L53..57
+  Table [Left, Center, Right]
+    Head "Left"
+    Head "Center"
+    Head "Right"
+    Row
+      Cell "a"
+      Cell "b"
+        style "b" [CodeInline]
+      Cell "1"
+    Row
+      Cell "c"
+        style "c" [Emphasis]
+      Cell "d"
+      Cell "22"
+#17 L58..59
+  Heading 2 "Images"
+#18 L60..61
+  Paragraph
+    Image Local("/fixture/images/sprig.png") alt="A sprig" link=None
+#19 L62..63
+  Paragraph
+    Image Remote("https://example.com/badge.svg") alt="Remote badge" link=None
+#20 L64..65
+  Heading 2 "Other blocks"
+#21 L66..67
+  Html "<div class=\"note\">raw <b>HTML</b> block</div>"
+#22 L68..69
+  Rule
+#23 L70..71
+  FootnoteDef "1"
+    Paragraph
+      Text "The footnote text."
+anchors: [("code", 13), ("images", 17), ("lists", 3), ("other-blocks", 20), ("quotes-and-alerts", 6), ("read-mode", 1), ("tables", 15)]
+footnotes: [("1", 23)]

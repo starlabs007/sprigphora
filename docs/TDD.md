@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.11 (themes in M0, §12.1) |
+| Status | Draft v0.12 (Read mode preview in M0, §5.3, §9.1, §13.5) |
 | Date | 2026-12-04 |
 | Based on | `docs/PRD.md` v0.8 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -192,6 +192,12 @@ Compare only when the length is equal, so the check stays cheap.)
    disk form would make mixed files. Normalizing also keeps `"\r"` out of
    the highlighter, block model, search and column numbers.
 6. Files over 10 MB: open with large-file mode (§11.4).
+
+M0 (issue #26) has steps 1, 2, 4 and 5 in `sprig-document` (`load`,
+`decode`), read-only: there is no save and no `Document` yet. A file that is
+not UTF-8 shows a notice and no preview (step 3, `chardetng`, comes in M1).
+A mixed file shows its preview (`"\r"` and `"\r\n"` become `"\n"`) with a
+read-only notice. Load and parse run on the background executor.
 
 ### 5.4 Save (F-4, F-11)
 
@@ -559,8 +565,48 @@ Structure:
 - Raw HTML (v1.0): show it as dim source text. No HTML rendering, no
   scripts (M-4 is v1.1).
 
-On a new `MdDoc`, the list keeps its scroll anchor (block id + offset
-inside the block), so the view does not jump.
+On a new `MdDoc`, the list keeps its scroll anchor (the block at the top +
+offset inside the block), so the view does not jump. Block ids are new in
+each parse, so the view finds the same block again by a hash of its source
+text, nearest to its old line; if no block has the same text (it was
+edited), it uses the block at the old line and offset 0.
+
+Implementation (M0, issue #26), in `sprig-ui/src/preview/`:
+
+- `model.rs`: `PreviewDoc`, made once per `MdDoc` on the background
+  executor: one item per top-level block (front matter first), inline
+  styles as `MdToken` spans, link targets resolved. No colors or fonts, so
+  a theme or settings change needs no new model; a snapshot test checks it
+  (`crates/sprig-ui/tests/preview_snapshot.rs`).
+- `render.rs`: elements from the model on each frame. Sizes are em of
+  `preview.font_size` with GitHub values (line height 1.5, headings 2 to
+  0.85em, code 85 %); the content is at most `preview.content_width` wide
+  and centered. The list remeasures when the settings or the theme change.
+- The list measures all blocks (`ListState::measure_all`), not only the
+  visible ones, so the scrollbar has the full height from the first frame.
+  It measures a block once; later frames measure only new blocks. Cost:
+  about 1 ms on the first frame of a 65 KB file (release build). M0-08
+  must update the list with `splice` on edits, so an edit measures only the
+  changed blocks.
+- Links: ⌘-click only (a plain click does nothing, so text selection can
+  come later). Schemes `http`, `https`, `mailto`, `ftp`, `xmpp` open with
+  the system; other schemes do nothing. A relative path with a Markdown
+  extension (`md`, `markdown`, `mdown`, `mkd`) opens in the content area,
+  at `#anchor` if given (M0 has no tabs: it replaces the open file); other
+  files do nothing. Anchors match the GitHub slug, then its lower case.
+  A link or image path that starts with `/` is from the workspace folder;
+  `.` and `..` are removed from the path text. A link with only a query is
+  in the same document. An ordered task item shows its number and glyph.
+- Images: local paths (from the document folder, `%XX` decoded) load with
+  gpui `img()`, which reads and decodes on the background executor; a
+  failed load shows a placeholder with the alt text. Remote images show a
+  placeholder in M0 (loading and `preview.block_remote_images` come in M1).
+  An image in a paragraph is on its own line.
+- Code blocks are plain monospace text in M0 (colors in M1). Footnote
+  definitions stay where they are in the source (the list is in source
+  order, which scroll sync needs). The front matter box starts open.
+- Extra Lucide icons (alerts, done task, image placeholder) are embedded by
+  `sprig_ui::SprigAssets`; gpui-kit embeds only its component icons.
 
 ### 9.2 Scroll sync (E-3)
 
@@ -864,7 +910,7 @@ pub struct TokenStyle {
   | `editor.font_family`, `editor.font_size` | `"SF Mono"`, 14 |
   | `editor.soft_wrap`, `editor.line_numbers` | `true`, `true` |
   | `preview.font_family`, `preview.font_size` | `"system"`, 16 |
-  | `preview.content_width` | 760 (points; the content is centered) |
+  | `preview.content_width` | 10000, the largest value (points): the content fills the pane. A smaller value makes a centered column. |
 
 - Apply: `SettingsStore` (a gpui global in `sprig-ui`) holds the last good
   settings and the current problem. It puts the UI font into the
@@ -1000,7 +1046,14 @@ These tests are required and block a merge when they fail.
 - The test window has a fixed scale factor of 2.0, so the images do not
   depend on the display.
 - The macOS platform must be made on the main thread, so the screenshot
-  tests are one `[[test]]` target with `harness = false` and a `fn main()`.
+  tests are one `[[test]]` target with `harness = false` and a `fn main()`:
+  `crates/sprig-ui/tests/screenshots.rs`. The compare is
+  `sprig_test_support::golden`; a failed test writes the new image and the
+  diff image to `target/tmp/screenshots/`.
+- M0 goldens: Read mode with `fixtures/preview/read-mode.md` × Default
+  Light and Default Dark (`read-mode-{light,dark}.png`), in a window tall
+  enough to show every block. The test sets the appearance after the
+  window opens (a new window reports its own appearance).
 - Before each capture: `run_until_parked`, `advance_clock` (for debounced
   work such as the inline highlight), then `render_frame`.
 - CoreGraphics (`CGWindowListCreateImage`), `screencapture` and

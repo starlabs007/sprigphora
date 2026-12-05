@@ -15,8 +15,25 @@ gpui-kit.workspace = true
 sprig-workspace.workspace = true
 sprig-settings.workspace = true
 sprig-theme.workspace = true
+sprig-markdown.workspace = true
+sprig-document.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+sprig-markdown.workspace = true
+# Screenshot tests (TDD §13.5, C-11).
+gpui-kit = { workspace = true, features = ["test-support"] }
+sprig-test-support.workspace = true
+image.workspace = true
+anyhow.workspace = true
+tempfile.workspace = true
+
+# The macOS platform must be made on the main thread (C-11).
+[[test]]
+name = "screenshots"
+harness = false
 
 [lints]
 workspace = true
