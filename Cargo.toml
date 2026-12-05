@@ -19,6 +19,7 @@ repository = "https://github.com/starlabs007/sprigphora"
 sprig-ui = { path = "crates/sprig-ui" }
 sprig-workspace = { path = "crates/sprig-workspace" }
 sprig-settings = { path = "crates/sprig-settings" }
+sprig-theme = { path = "crates/sprig-theme" }
 
 # UI. Pin exact versions and update them together (TDD §4, R-2).
 # Only sprig-ui and sprigphora may use these (TDD §3).

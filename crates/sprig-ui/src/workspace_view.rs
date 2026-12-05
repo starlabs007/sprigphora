@@ -22,6 +22,7 @@ use crate::{
     layout,
     settings::{SettingsProblem, SettingsStore},
     strings,
+    theme::ThemeStore,
 };
 
 /// The panels of the left sidebar. Git (M3) and Search (M2) come later;
@@ -71,6 +72,10 @@ impl WorkspaceView {
                 SettingsStore::reload(cx).detach();
             }
         });
+        // A-2: with "follow macOS", the theme follows the appearance.
+        let appearance = cx.observe_window_appearance(window, |_, window, cx| {
+            ThemeStore::system_appearance_changed(window.appearance(), cx);
+        });
         let mut this = Self {
             root: None,
             workspace: None,
@@ -78,7 +83,7 @@ impl WorkspaceView {
             sidebar_visible: true,
             sidebar_panel: SidebarPanel::default(),
             focus_handle,
-            _subscriptions: vec![activation],
+            _subscriptions: vec![activation, appearance],
         };
         if let Some(root) = root {
             this.set_root(root, window, cx);
