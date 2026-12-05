@@ -336,8 +336,14 @@ impl DocumentView {
         let subscriptions = vec![
             cx.subscribe(&preview, Self::on_preview_event),
             // Editor settings (soft wrap, line numbers) apply on the next
-            // frame.
-            cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
+            // frame. A stale preview of a file that is no longer over the
+            // preview-on-save limit is parsed.
+            cx.observe_global::<SettingsStore>(|this, cx| {
+                if this.preview_stale && !this.preview_on_save(cx) {
+                    this.parse_now(cx);
+                }
+                cx.notify();
+            }),
         ];
         Self {
             root,
@@ -497,9 +503,9 @@ impl DocumentView {
     }
 
     /// Parse the text and show it in the preview (⌘R, TDD §11.4). Only for
-    /// a large file: other files update after each edit.
+    /// a large file or a stale preview: other files update after each edit.
     pub fn refresh_preview(&mut self, cx: &mut Context<Self>) {
-        if self.preview_on_save(cx) {
+        if self.preview_on_save(cx) || self.preview_stale {
             self.parse_now(cx);
         }
     }
