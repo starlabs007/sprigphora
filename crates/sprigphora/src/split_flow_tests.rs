@@ -591,3 +591,45 @@ fn source_and_read_keep_the_top_line(cx: &mut TestAppContext) {
     assert_eq!(top.item_ix, part_40);
     assert!(top.offset_in_item.abs() < px(1.), "{top:?}");
 }
+
+#[gpui::test]
+fn read_to_split_keeps_the_top_line_with_scroll_sync_off(cx: &mut TestAppContext) {
+    let flow = open_with_settings(
+        &long_text().replace("\n\n", &format!("\n\n{}\n\n", "wrap ".repeat(40))),
+        r#"{"editor": {"scroll_sync": false}}"#,
+        cx,
+    );
+    let document = flow.document(cx);
+    let preview = flow.preview(cx);
+    let set_mode = |mode: ViewMode, cx: &mut TestAppContext| {
+        document.update_in(&mut flow.visual(cx), |document, window, cx| {
+            document.set_mode(mode, window, cx)
+        });
+        flow.draw(cx);
+        flow.draw(cx);
+    };
+
+    // The first split makes the editor; the next ones use the kept editor,
+    // also after it had the full width of Source mode.
+    for (name, mode) in [
+        ("part-20", ViewMode::SplitVertical),
+        ("part-40", ViewMode::SplitVertical),
+        ("part-10", ViewMode::Source),
+        ("part-30", ViewMode::SplitVertical),
+    ] {
+        let item = cx.read(|cx| preview.read(cx).document().anchors[name]);
+        preview.update(cx, |preview, cx| preview.scroll_to_item(item, cx));
+        flow.draw(cx);
+        set_mode(mode, cx);
+        let line = cx.read(|cx| preview.read(cx).document().items[item].lines.start);
+        let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+        let top_line = cx.read(|cx| {
+            let editor = editor.read(cx);
+            let line_height = f64::from(f32::from(editor.line_height().unwrap()));
+            let row = (-editor.scroll_y_f64() / line_height).round() as usize;
+            editor.display_map().display_row_to_buffer_line(row) as u32
+        });
+        assert_eq!(top_line, line, "{name}");
+        set_mode(ViewMode::Read, cx);
+    }
+}

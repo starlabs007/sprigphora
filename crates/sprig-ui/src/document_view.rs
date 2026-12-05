@@ -18,7 +18,8 @@ use gpui::{
     App, AppContext as _, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, ListOffset, MouseButton,
     MouseDownEvent, ParentElement as _, Pixels, PromptButton, PromptLevel, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px, relative,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div, px,
+    relative,
 };
 use gpui_component::{
     ActiveTheme as _, h_flex,
@@ -1068,19 +1069,12 @@ impl DocumentView {
         let Some(editor) = &self.editor else {
             return;
         };
-        let editor = editor.read(cx);
-        let (y, laid_out) = (editor.scroll_y_f64(), editor.line_height().is_some());
-        if self.sync_new_editor && laid_out {
-            self.sync_new_editor = false;
-            self.editor_scroll_y = y;
-            // Source mode has no scroll sync, but the editor starts at the
-            // line that the preview showed.
-            if self.scroll_sync_on(cx) || self.mode == ViewMode::Source {
-                self.drive(Side::Preview, cx);
-                self.sync_editor_to_preview(cx);
-            }
+        if self.sync_new_editor {
+            // Draw again: `sync_shown_editor` runs after the layout.
+            cx.notify();
             return;
         }
+        let y = editor.read(cx).scroll_y_f64();
         if y == self.editor_scroll_y {
             return;
         }
@@ -1090,6 +1084,45 @@ impl DocumentView {
         }
         self.drive(Side::Editor, cx);
         self.sync_preview_to_editor(cx);
+    }
+
+    /// Does the pending sync of an editor that now shows: scroll it to the
+    /// line at the top of the preview, also with scroll sync off and in
+    /// Source mode. It runs after the layout of the editor, because a kept
+    /// editor can have a new width, which wraps the lines differently.
+    fn sync_shown_editor(&mut self, cx: &mut Context<Self>) {
+        if !self.sync_new_editor || !self.mode.shows_editor() {
+            return;
+        }
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let editor = editor.read(cx);
+        if editor.line_height().is_none() {
+            return;
+        }
+        self.sync_new_editor = false;
+        self.editor_scroll_y = editor.scroll_y_f64();
+        self.drive(Side::Preview, cx);
+        self.sync_editor_to_preview(cx);
+    }
+
+    /// An empty element after the editor: its prepaint comes after the
+    /// layout of the editor.
+    fn after_editor_layout(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let view = cx.weak_entity();
+        self.sync_new_editor.then(|| {
+            canvas(
+                move |_, window, cx| {
+                    window.defer(cx, move |_, cx| {
+                        // An error means that the document closed.
+                        let _ = view.update(cx, |this, cx| this.sync_shown_editor(cx));
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+        })
     }
 
     fn on_preview_event(
@@ -1271,7 +1304,9 @@ impl Render for DocumentView {
             .clone()
             .filter(|_| self.mode == ViewMode::Source)
         {
-            return root.child(self.render_editor(&editor, cx));
+            return root
+                .child(self.render_editor(&editor, cx))
+                .children(self.after_editor_layout(cx));
         }
         let (Some(editor), Some(layout)) = (self.editor.clone(), self.layout_mut().copied()) else {
             return root.child(self.preview.clone());
@@ -1319,6 +1354,6 @@ impl Render for DocumentView {
             .on_drag_move(cx.listener(Self::drag_divider))
             .child(self.render_divider(vertical, cx))
             .child(second);
-        root.child(split)
+        root.child(split).children(self.after_editor_layout(cx))
     }
 }

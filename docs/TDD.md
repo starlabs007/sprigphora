@@ -693,7 +693,7 @@ Implementation (M0, issue #27), in `DocumentView`:
   move it with the fake clock.
 - Setting `editor.scroll_sync` (default `true`) turns sync off (E-3).
 - Entering a split from Read mode scrolls the editor to the preview
-  position once the editor has a layout.
+  position after the layout of the editor, also with scroll sync off.
 
 ### 9.3 View modes and splits (E-1 to E-2c, E-1a)
 
