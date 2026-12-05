@@ -12,6 +12,7 @@ gpui.workspace = true
 gpui-base.workspace = true
 gpui-component.workspace = true
 gpui-kit.workspace = true
+sprig-workspace.workspace = true
 sprig-settings.workspace = true
 tracing.workspace = true
 

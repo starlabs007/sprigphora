@@ -26,6 +26,15 @@ pub const BAR_PADDING_X: f32 = 8.;
 /// Space between items in a bar.
 pub const BAR_GAP: f32 = 6.;
 
+/// Height of one row of the file tree.
+pub const TREE_ROW_HEIGHT: f32 = 24.;
+
+/// Indent of the file tree for each folder level.
+pub const TREE_INDENT: f32 = 12.;
+
+/// Width of the space for the expand arrow in a file tree row.
+pub const TREE_ICON_SIZE: f32 = 12.;
+
 /// Number of split panes side by side in the widest view mode (E-2).
 pub const MAX_PANES_SIDE_BY_SIDE: f32 = 2.;
 

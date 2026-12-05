@@ -5,10 +5,12 @@
 //! without gpui.
 
 pub mod actions;
+pub mod file_tree;
 pub mod layout;
 pub mod settings;
 pub mod strings;
 mod workspace_view;
 
+pub use file_tree::{FileTreeEvent, FileTreeView};
 pub use settings::{SettingsProblem, SettingsStore};
 pub use workspace_view::{SidebarPanel, WorkspaceView, workspace_name};

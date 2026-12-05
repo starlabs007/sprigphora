@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, Context, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Selectable as _, TitleBar,
@@ -14,8 +14,11 @@ use gpui_component::{
     v_flex,
 };
 
+use sprig_workspace::Workspace;
+
 use crate::{
     actions::{OpenFolder, OpenFolderPaths, OpenSettings, ToggleSidebar},
+    file_tree::{FileTreeEvent, FileTreeView},
     layout,
     settings::{SettingsProblem, SettingsStore},
     strings,
@@ -47,6 +50,8 @@ impl SidebarPanel {
 /// button.
 pub struct WorkspaceView {
     root: Option<PathBuf>,
+    workspace: Option<Entity<Workspace>>,
+    file_tree: Option<Entity<FileTreeView>>,
     sidebar_visible: bool,
     sidebar_panel: SidebarPanel,
     focus_handle: FocusHandle,
@@ -68,6 +73,8 @@ impl WorkspaceView {
         });
         let mut this = Self {
             root: None,
+            workspace: None,
+            file_tree: None,
             sidebar_visible: true,
             sidebar_panel: SidebarPanel::default(),
             focus_handle,
@@ -84,12 +91,45 @@ impl WorkspaceView {
         self.root.as_deref()
     }
 
-    /// Open `root` as the workspace folder of this window. The window title
-    /// becomes the folder name.
+    /// Open `root` as the workspace folder of this window. `root` must be a
+    /// canonical folder path. The window title becomes the folder name, and
+    /// the file tree starts to load.
     pub fn set_root(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         window.set_window_title(&workspace_name(&root));
+        let workspace = cx.new(|_| Workspace::with_canonical_root(root.clone()));
+        let file_tree = cx.new(|cx| FileTreeView::new(workspace.clone(), window, cx));
+        cx.subscribe(&file_tree, Self::on_file_tree_event).detach();
         self.root = Some(root);
+        self.workspace = Some(workspace);
+        self.file_tree = Some(file_tree);
         cx.notify();
+    }
+
+    /// The workspace model of this window, if a folder is open.
+    pub fn workspace(&self) -> Option<&Entity<Workspace>> {
+        self.workspace.as_ref()
+    }
+
+    /// The file tree of this window, if a folder is open.
+    pub fn file_tree(&self) -> Option<&Entity<FileTreeView>> {
+        self.file_tree.as_ref()
+    }
+
+    /// A file was opened in the tree. M0 records it in the workspace state;
+    /// the Read mode view (#26) shows it.
+    fn on_file_tree_event(
+        &mut self,
+        _: Entity<FileTreeView>,
+        event: &FileTreeEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let FileTreeEvent::OpenFile(path) = event;
+        if let Some(workspace) = &self.workspace {
+            workspace.update(cx, |ws, cx| {
+                ws.state_mut().open_file(path.clone());
+                cx.notify();
+            });
+        }
     }
 
     /// Whether the left sidebar is visible.
@@ -163,8 +203,13 @@ impl WorkspaceView {
             .text_color(theme.sidebar_foreground)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            // Panel content (file tree, M0-05).
-            .child(div().id("sidebar-panel").flex_1())
+            .child(
+                div()
+                    .id("sidebar-panel")
+                    .flex_1()
+                    .min_h_0()
+                    .children(self.file_tree.clone()),
+            )
             .child(switch)
     }
 

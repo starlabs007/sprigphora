@@ -1,0 +1,598 @@
+//! The file tree in the sidebar (W-4, issue #24).
+//!
+//! A virtual list (`uniform_list`, TDD §11.3) of the visible rows of the
+//! workspace [`FileTree`]. Folders load when the user expands them, on the
+//! background executor. The filter walks all files of the workspace in the
+//! background and shows the files whose name matches, as a flat list.
+//!
+//! We do not use the gpui-component `Tree`: it needs all items up front (no
+//! lazy load), shows a folder with no children as a file, clears the
+//! selection when the items change, and clones the rows on each expand.
+//!
+//! The tree never writes to disk (F-11).
+
+use std::{
+    collections::HashSet,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
+    Window, div, prelude::FluentBuilder as _, px, uniform_list,
+};
+use gpui_component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, h_flex,
+    input::{Input, InputEvent, InputState},
+    v_flex,
+};
+use sprig_workspace::{NodeId, Row, Workspace, filter_files, read_folder, walk_files};
+
+use crate::{
+    actions::{CollapseSelected, ExpandSelected, OpenSelected, SelectNext, SelectPrevious},
+    layout, strings,
+};
+
+/// Key context of the file tree, for its key bindings (K-4).
+pub const KEY_CONTEXT: &str = "FileTree";
+
+/// Events of the file tree.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum FileTreeEvent {
+    /// The user opened a file (⏎ or click). The full path.
+    OpenFile(PathBuf),
+}
+
+/// The state of the filter while it has text.
+struct Filter {
+    query: String,
+    /// Matching files, relative to the root. Empty until the walk is done.
+    results: Vec<PathBuf>,
+    selected: Option<usize>,
+    /// A match for this query runs now.
+    matching: bool,
+}
+
+/// The file tree view of one workspace.
+pub struct FileTreeView {
+    workspace: Entity<Workspace>,
+    expanded: HashSet<NodeId>,
+    /// Folders that load now.
+    loading: HashSet<NodeId>,
+    rows: Vec<Row>,
+    selected: Option<NodeId>,
+    /// Row index of the selection, to select a near row when the selected
+    /// node goes away.
+    selected_ix: usize,
+    scroll: UniformListScrollHandle,
+    focus_handle: FocusHandle,
+    filter_input: Entity<InputState>,
+    filter: Option<Filter>,
+    /// All files of the workspace, from the last walk. Each new filter
+    /// matches this list at once and walks again in the background, so
+    /// that it sees new files (no watcher in M0).
+    files: Option<Arc<Vec<PathBuf>>>,
+    walk_task: Option<Task<()>>,
+    match_task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<FileTreeEvent> for FileTreeView {}
+
+impl Focusable for FileTreeView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl FileTreeView {
+    /// Make the tree of `workspace` and start to load its root folder.
+    pub fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(strings::FILTER_PLACEHOLDER));
+        let subscriptions = vec![
+            cx.observe(&workspace, |this, _, cx| this.rebuild_rows(cx)),
+            cx.subscribe_in(&filter_input, window, Self::on_filter_event),
+        ];
+        let mut this = Self {
+            workspace,
+            expanded: HashSet::new(),
+            loading: HashSet::new(),
+            rows: Vec::new(),
+            selected: None,
+            selected_ix: 0,
+            scroll: UniformListScrollHandle::new(),
+            focus_handle: cx.focus_handle(),
+            filter_input,
+            filter: None,
+            files: None,
+            walk_task: None,
+            match_task: None,
+            _subscriptions: subscriptions,
+        };
+        let root = this.workspace.read(cx).tree().root();
+        this.expand(root, cx);
+        this
+    }
+
+    /// The workspace of this tree.
+    pub fn workspace(&self) -> &Entity<Workspace> {
+        &self.workspace
+    }
+
+    /// The visible rows, in order.
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    /// The selected node.
+    pub fn selected(&self) -> Option<NodeId> {
+        self.selected
+    }
+
+    /// Whether a folder is expanded.
+    pub fn is_expanded(&self, id: NodeId) -> bool {
+        self.expanded.contains(&id)
+    }
+
+    /// The filter results (paths relative to the root), or `None` when the
+    /// filter is empty and the tree shows.
+    pub fn filter_results(&self) -> Option<&[PathBuf]> {
+        self.filter.as_ref().map(|f| f.results.as_slice())
+    }
+
+    /// The selected filter result.
+    pub fn selected_filter_result(&self) -> Option<&Path> {
+        let filter = self.filter.as_ref()?;
+        Some(filter.results.get(filter.selected?)?.as_path())
+    }
+
+    /// The text field of the filter.
+    pub fn filter_input(&self) -> &Entity<InputState> {
+        &self.filter_input
+    }
+
+    /// Move the keyboard focus to the list.
+    pub fn focus_list(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus_handle, cx);
+    }
+
+    /// Expand a folder. It loads in the background if it is not loaded yet.
+    pub fn expand(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        let tree = self.workspace.read(cx).tree();
+        let Some(node) = tree.node(id).filter(|n| n.is_folder()) else {
+            return;
+        };
+        let needs_load = node.children().is_none() && !self.loading.contains(&id);
+        let path = tree.path(id);
+        self.expanded.insert(id);
+        if needs_load && let Some(path) = path {
+            self.load(id, path, cx);
+        }
+        self.rebuild_rows(cx);
+    }
+
+    /// Collapse a folder.
+    pub fn collapse(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        if self.expanded.remove(&id) {
+            self.rebuild_rows(cx);
+        }
+    }
+
+    fn load(&mut self, id: NodeId, path: PathBuf, cx: &mut Context<Self>) {
+        self.loading.insert(id);
+        let read = cx.background_spawn({
+            let path = path.clone();
+            async move { read_folder(&path) }
+        });
+        cx.spawn(async move |this, cx| {
+            let entries = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.loading.remove(&id);
+                let entries = entries.unwrap_or_else(|err| {
+                    // Show the folder as empty, for example with no read
+                    // permission.
+                    tracing::warn!(path = %path.display(), "cannot read the folder: {err}");
+                    Vec::new()
+                });
+                this.workspace.update(cx, |ws, cx| {
+                    ws.tree_mut().set_children(id, entries);
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Compute the visible rows again (after a load, an update or an
+    /// expand). Expansion and selection stay, by node id.
+    fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
+        let tree = self.workspace.read(cx).tree();
+        self.expanded.retain(|&id| tree.node(id).is_some());
+        let root = tree.root();
+        self.rows = tree.visible_rows(|id| id == root || self.expanded.contains(&id));
+        if self.selected.is_some() {
+            match self.row_of(self.selected) {
+                Some(ix) => self.selected_ix = ix,
+                None => {
+                    // The selected node went away or is hidden now.
+                    let ix = self.selected_ix.min(self.rows.len().saturating_sub(1));
+                    self.selected = self.rows.get(ix).map(|row| row.id);
+                    self.selected_ix = ix;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn row_of(&self, id: Option<NodeId>) -> Option<usize> {
+        let id = id?;
+        self.rows.iter().position(|row| row.id == id)
+    }
+
+    fn select_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(row) = self.rows.get(ix) {
+            self.selected = Some(row.id);
+            self.selected_ix = ix;
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    fn select_filter_result(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(filter) = self.filter.as_mut()
+            && ix < filter.results.len()
+        {
+            filter.selected = Some(ix);
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(filter) = &self.filter {
+            let ix = filter.selected.map_or(0, |ix| ix + 1);
+            self.select_filter_result(ix, cx);
+            return;
+        }
+        let ix = self.row_of(self.selected).map_or(0, |ix| ix + 1);
+        self.select_row(ix, cx);
+    }
+
+    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(filter) = &self.filter {
+            let ix = filter.selected.map_or(0, |ix| ix.saturating_sub(1));
+            self.select_filter_result(ix, cx);
+            return;
+        }
+        let ix = self
+            .row_of(self.selected)
+            .map_or(0, |ix| ix.saturating_sub(1));
+        self.select_row(ix, cx);
+    }
+
+    /// → : expand the selected folder; on an expanded folder, go to its
+    /// first child.
+    fn expand_selected(&mut self, _: &ExpandSelected, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.filter(|_| self.filter.is_none()) else {
+            return;
+        };
+        if !self.expanded.contains(&id) {
+            self.expand(id, cx);
+            return;
+        }
+        let first_child = self
+            .workspace
+            .read(cx)
+            .tree()
+            .node(id)
+            .and_then(|n| n.children()?.first().copied());
+        if let Some(ix) = self.row_of(first_child) {
+            self.select_row(ix, cx);
+        }
+    }
+
+    /// ← : collapse the selected folder; else go to the parent folder.
+    fn collapse_selected(&mut self, _: &CollapseSelected, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.filter(|_| self.filter.is_none()) else {
+            return;
+        };
+        if self.expanded.contains(&id) {
+            self.collapse(id, cx);
+            return;
+        }
+        let parent = self
+            .workspace
+            .read(cx)
+            .tree()
+            .node(id)
+            .and_then(|n| n.parent());
+        if let Some(ix) = self.row_of(parent) {
+            self.select_row(ix, cx);
+        }
+    }
+
+    /// ⏎ : open the selected file, or expand or collapse the selected folder.
+    fn open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.selected_filter_result() {
+            let path = self.workspace.read(cx).root().join(path);
+            cx.emit(FileTreeEvent::OpenFile(path));
+            return;
+        }
+        if let Some(id) = self.selected.filter(|_| self.filter.is_none()) {
+            self.activate(id, cx);
+        }
+    }
+
+    /// Open a file, or expand or collapse a folder.
+    fn activate(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        let tree = self.workspace.read(cx).tree();
+        let Some(node) = tree.node(id) else { return };
+        if node.is_folder() {
+            if self.expanded.contains(&id) {
+                self.collapse(id, cx);
+            } else {
+                self.expand(id, cx);
+            }
+        } else if let Some(path) = tree.path(id) {
+            cx.emit(FileTreeEvent::OpenFile(path));
+        }
+    }
+
+    fn click_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_list(window, cx);
+        if self.filter.is_some() {
+            self.select_filter_result(ix, cx);
+            self.open_selected(&OpenSelected, window, cx);
+        } else if let Some(row) = self.rows.get(ix).copied() {
+            self.select_row(ix, cx);
+            self.activate(row.id, cx);
+        }
+    }
+
+    fn on_filter_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                let query = input.read(cx).value().trim().to_string();
+                self.set_query(query, cx);
+            }
+            // ⏎ in the filter: go to the results, so that ↑ ↓ ⏎ work there.
+            InputEvent::PressEnter { .. } => {
+                self.focus_list(window, cx);
+                if self.filter.as_ref().is_some_and(|f| f.selected.is_none()) {
+                    self.select_filter_result(0, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if query.is_empty() {
+            // A running walk goes on: its list is kept for the next filter.
+            self.filter = None;
+            self.match_task = None;
+            cx.notify();
+            return;
+        }
+        if self.filter.as_ref().is_some_and(|f| f.query == query) {
+            return;
+        }
+        let new_filter = self.filter.is_none();
+        let results = self.filter.take().map(|f| f.results).unwrap_or_default();
+        self.filter = Some(Filter {
+            query,
+            results,
+            selected: None,
+            matching: false,
+        });
+        if new_filter && self.walk_task.is_none() {
+            self.start_walk(cx);
+        }
+        // Without a list, the walk starts the match when it is done.
+        self.start_match(cx);
+        cx.notify();
+    }
+
+    fn start_walk(&mut self, cx: &mut Context<Self>) {
+        let root = self.workspace.read(cx).root().to_path_buf();
+        let walk = cx.background_spawn(async move { walk_files(&root) });
+        self.walk_task = Some(cx.spawn(async move |this, cx| {
+            let files = walk.await;
+            let _ = this.update(cx, |this, cx| {
+                this.walk_task = None;
+                this.files = Some(Arc::new(files));
+                this.start_match(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Match the current query on the background executor. A new query
+    /// drops the old task.
+    fn start_match(&mut self, cx: &mut Context<Self>) {
+        let (Some(files), Some(filter)) = (self.files.clone(), self.filter.as_mut()) else {
+            return;
+        };
+        filter.matching = true;
+        let query = filter.query.clone();
+        let matched = cx.background_spawn({
+            let query = query.clone();
+            async move { filter_files(&files, &query) }
+        });
+        self.match_task = Some(cx.spawn(async move |this, cx| {
+            let results = matched.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(filter) = this.filter.as_mut().filter(|f| f.query == query) {
+                    filter.matching = false;
+                    filter.selected = (!results.is_empty()).then_some(0);
+                    filter.results = results;
+                    this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// The text that shows in place of the filter results when there are
+    /// none: "Searching…" while the walk or the match runs, else "No
+    /// matching files".
+    pub fn filter_status(&self) -> Option<&'static str> {
+        let filter = self.filter.as_ref().filter(|f| f.results.is_empty())?;
+        let searching = filter.matching || self.walk_task.is_some() && self.files.is_none();
+        Some(if searching {
+            strings::FILTER_SEARCHING
+        } else {
+            strings::FILTER_NO_MATCHES
+        })
+    }
+
+    fn render_tree_rows(
+        &mut self,
+        range: Range<usize>,
+        cx: &Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let theme = cx.theme();
+        let tree = self.workspace.read(cx).tree();
+        range
+            .filter_map(|ix| {
+                let row = self.rows.get(ix)?;
+                let node = tree.node(row.id)?;
+                let expanded = self.expanded.contains(&row.id);
+                let (chevron, icon) = match (node.is_folder(), expanded) {
+                    (true, true) => (Some(IconName::ChevronDown), IconName::FolderOpen),
+                    (true, false) => (Some(IconName::ChevronRight), IconName::FolderClosed),
+                    (false, _) => (None, IconName::File),
+                };
+                let chevron = div()
+                    .w(px(layout::TREE_ICON_SIZE))
+                    .children(chevron.map(|c| Icon::new(c).xsmall()));
+                let indent = row.depth as f32 * layout::TREE_INDENT;
+                let selected = self.selected == Some(row.id);
+                Some(
+                    self.render_row(ix, selected, cx)
+                        .pl(px(layout::BAR_PADDING_X + indent))
+                        .child(chevron)
+                        .child(Icon::new(icon).small().text_color(theme.muted_foreground))
+                        .child(
+                            div()
+                                .truncate()
+                                .child(SharedString::from(node.name_lossy().into_owned())),
+                        )
+                        .into_any_element(),
+                )
+            })
+            .collect()
+    }
+
+    fn render_filter_rows(
+        &mut self,
+        range: Range<usize>,
+        cx: &Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let Some(filter) = &self.filter else {
+            return Vec::new();
+        };
+        let muted = cx.theme().muted_foreground;
+        range
+            .filter_map(|ix| {
+                let path = filter.results.get(ix)?;
+                let name = path.file_name()?.to_string_lossy().into_owned();
+                let folder = path
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                Some(
+                    self.render_row(ix, filter.selected == Some(ix), cx)
+                        .pl(px(layout::BAR_PADDING_X))
+                        .child(Icon::new(IconName::File).small().text_color(muted))
+                        .child(div().flex_none().child(name))
+                        .child(div().truncate().text_color(muted).child(folder))
+                        .into_any_element(),
+                )
+            })
+            .collect()
+    }
+
+    fn render_row(
+        &self,
+        ix: usize,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = cx.theme();
+        h_flex()
+            .id(ix)
+            .h(px(layout::TREE_ROW_HEIGHT))
+            .pr(px(layout::BAR_PADDING_X))
+            .gap(px(layout::BAR_GAP))
+            .map(|row| {
+                // The selected row has the active color; other rows show the
+                // hover color under the mouse.
+                let (active, hover) = (theme.list_active, theme.list_hover);
+                if selected {
+                    row.bg(active)
+                } else {
+                    row.hover(move |style| style.bg(hover))
+                }
+            })
+            .on_click(cx.listener(move |this, _, window, cx| this.click_row(ix, window, cx)))
+    }
+}
+
+impl Render for FileTreeView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let list = match &self.filter {
+            Some(filter) => uniform_list(
+                "file-filter-results",
+                filter.results.len(),
+                cx.processor(|this, range, _, cx| this.render_filter_rows(range, cx)),
+            ),
+            None => uniform_list(
+                "file-tree-rows",
+                self.rows.len(),
+                cx.processor(|this, range, _, cx| this.render_tree_rows(range, cx)),
+            ),
+        };
+        v_flex()
+            .id("file-tree")
+            .key_context(KEY_CONTEXT)
+            .size_full()
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::expand_selected))
+            .on_action(cx.listener(Self::collapse_selected))
+            .on_action(cx.listener(Self::open_selected))
+            .child(
+                div()
+                    .p(px(layout::BAR_PADDING_X))
+                    .child(Input::new(&self.filter_input).small().cleanable(true)),
+            )
+            .child(
+                div()
+                    .id("file-tree-list")
+                    .track_focus(&self.focus_handle)
+                    .flex_1()
+                    .min_h_0()
+                    .map(|area| match self.filter_status() {
+                        Some(status) => area.child(
+                            div()
+                                .id("file-filter-status")
+                                .px(px(layout::BAR_PADDING_X))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(status),
+                        ),
+                        None => area.child(list.track_scroll(&self.scroll).size_full()),
+                    }),
+            )
+    }
+}

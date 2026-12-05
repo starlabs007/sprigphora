@@ -6873,12 +6873,17 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "sprig-settings",
+ "sprig-workspace",
  "tracing",
 ]
 
 [[package]]
 name = "sprig-workspace"
 version = "0.1.0"
+dependencies = [
+ "ignore",
+ "tempfile",
+]
 
 [[package]]
 name = "sprigphora"
@@ -6889,6 +6894,7 @@ dependencies = [
  "gpui-pre",
  "sprig-settings",
  "sprig-ui",
+ "sprig-workspace",
  "tempfile",
  "tracing",
  "tracing-subscriber",
