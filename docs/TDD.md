@@ -731,6 +731,10 @@ Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
   the line of the other. The lines are read before the switch and set after
   the next layout (`Place`), because a new width wraps the lines
   differently.
+- With scroll sync off, a hidden pane remembers its place (`Remembered`)
+  and returns to it, unless the user scrolled the other pane after it was
+  hidden: the pane scrolled last decides. Memory is per tab, and a new
+  load of the file clears it.
 - Each tab has its own `DocumentView` (M1-02, §8.1). A new tab starts in
   Read mode (the default mode setting is K-2, M1-13). Reload of a changed
   file gives the editor the new text with `set_value` (no `Change` event,

@@ -695,3 +695,79 @@ fn mode_cycles_do_not_move_the_place(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn with_scroll_sync_off_the_pane_scrolled_last_decides(cx: &mut TestAppContext) {
+    let flow = open_with_settings(&long_text(), r#"{"editor": {"scroll_sync": false}}"#, cx);
+    let document = flow.document(cx);
+    let preview = flow.preview(cx);
+    let item =
+        |name: &str, cx: &TestAppContext| cx.read(|cx| preview.read(cx).document().anchors[name]);
+    let line = |name: &str, cx: &TestAppContext| {
+        let item = item(name, cx);
+        cx.read(|cx| preview.read(cx).document().items[item].lines.start)
+    };
+    let set_mode = |mode: ViewMode, cx: &mut TestAppContext| {
+        document.update_in(&mut flow.visual(cx), |document, window, cx| {
+            document.set_mode(mode, window, cx)
+        });
+        flow.draw(cx);
+        flow.draw(cx);
+    };
+    let scroll_preview = |name: &str, cx: &mut TestAppContext| {
+        let item = item(name, cx);
+        preview.update(cx, |preview, cx| preview.scroll_to_item(item, cx));
+        flow.draw(cx);
+        flow.draw(cx);
+    };
+    let scroll_editor = |name: &str, cx: &mut TestAppContext| {
+        let line = line(name, cx) as usize;
+        let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+        editor.update(cx, |editor, cx| {
+            let line_height = f64::from(f32::from(editor.line_height().unwrap()));
+            let row = editor.display_map().buffer_line_to_display_row(line);
+            editor.set_scroll_y_f64(-(row as f64 * line_height), cx);
+        });
+        flow.draw(cx);
+        flow.draw(cx);
+    };
+    let editor_line = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            let editor = document.read(cx).editor().unwrap().read(cx);
+            let line_height = f64::from(f32::from(editor.line_height().unwrap()));
+            let row = (-editor.scroll_y_f64() / line_height).round() as usize;
+            editor.display_map().display_row_to_buffer_line(row) as u32
+        })
+    };
+    let preview_item = |cx: &TestAppContext| cx.read(|cx| preview.read(cx).scroll_top().item_ix);
+
+    // The first time, the editor takes the place of the preview.
+    scroll_preview("part-10", cx);
+    set_mode(ViewMode::SplitVertical, cx);
+    assert_eq!(editor_line(cx), line("part-10", cx));
+
+    // A scroll in Read after the editor was hidden: the editor follows.
+    set_mode(ViewMode::Read, cx);
+    scroll_preview("part-30", cx);
+    set_mode(ViewMode::SplitVertical, cx);
+    assert_eq!(editor_line(cx), line("part-30", cx));
+
+    // Only the preview scrolls in the split. Source shows the editor's own
+    // line, and Read brings the preview back to where it was.
+    scroll_preview("part-40", cx);
+    set_mode(ViewMode::Source, cx);
+    assert_eq!(editor_line(cx), line("part-30", cx));
+    set_mode(ViewMode::Read, cx);
+    assert_eq!(preview_item(cx), item("part-40", cx));
+
+    // No scroll in Read: the editor returns to its own line.
+    set_mode(ViewMode::SplitVertical, cx);
+    assert_eq!(editor_line(cx), line("part-30", cx));
+    assert_eq!(preview_item(cx), item("part-40", cx));
+
+    // A scroll in Source: the preview follows the editor.
+    set_mode(ViewMode::Source, cx);
+    scroll_editor("part-20", cx);
+    set_mode(ViewMode::Read, cx);
+    assert_eq!(preview_item(cx), item("part-20", cx));
+}
