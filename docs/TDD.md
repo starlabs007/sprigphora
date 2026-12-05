@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.9 (macOS CI runs less often, §13.1, §13.8) |
+| Status | Draft v0.10 (settings in M0, §12.2) |
 | Date | 2026-12-04 |
 | Based on | `docs/PRD.md` v0.8 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -113,7 +113,7 @@ its action exists.
 | Search | `ignore`, `grep-searcher`, `grep-regex`, `grep-matcher` | §10. |
 | Fuzzy match | `nucleo-matcher` | Quick Open (T-6). |
 | Encoding | `encoding_rs`, `chardetng` | Detect non-UTF-8 files for read-only view (F-10). |
-| Settings | `serde`, `serde_json` (comments allowed) | §12. |
+| Settings | `serde`, `serde_json`, `serde_ignored` | JSON with comments and trailing commas: an own pass turns them into spaces, so `serde_json` errors keep the line and column. `serde_ignored` lists unknown keys. §12.2. |
 | Errors | `thiserror` in libraries, `anyhow` in the app | |
 | Logs | `tracing`, `tracing-subscriber` | Log file in `~/Library/Logs/Sprigphora/`. No telemetry. |
 | Tests | `insta`, `proptest`, `tempfile`, `criterion` | §13. |
@@ -813,15 +813,57 @@ pub struct TokenStyle {
 ### 12.2 Settings (sprig-settings)
 
 - File: `~/Library/Application Support/Sprigphora/settings.json`. JSON with
-  `//` comments allowed.
-- Typed struct with `serde` defaults for every field. Unknown keys: warn,
-  do not fail.
-- K-1: ⌘, opens the file in a tab. On save (ours or external, via the
-  watcher), parse and apply. K-2: on error, keep the last good settings and
-  show the error with the line number.
-- The app never writes to `settings.json` by itself (F-11 also covers
-  this file). Defaults live in code. A "show default settings" command
-  opens a read-only tab.
+  `//` and `/* */` comments and trailing commas. A pass replaces comments
+  and trailing commas with spaces (lines and columns stay), then
+  `serde_json` parses the text, so errors have the line and column of the
+  user's file.
+- Groups are nested objects with `snake_case` keys
+  (`"editor": { "font_size": 14 }`).
+- Typed struct with `serde` defaults for every field. A missing or empty
+  file (or one with only comments) gives the defaults. Unknown keys: warn,
+  do not fail (`serde_ignored`). Bad values (wrong type, out of range) are
+  errors with line and column.
+- Keys and defaults. All defaults are named constants in `sprig-settings`,
+  and only there. Themes (§12.1) do not hold fonts; views read them from
+  the settings.
+
+  | Key | Default |
+  | --- | --- |
+  | `appearance` | `"system"` (`"light"`, `"dark"`, `"system"`) |
+  | `ui.font_family`, `ui.font_size` | `"system"` (the macOS system font), 13 |
+  | `editor.font_family`, `editor.font_size` | `"SF Mono"`, 14 |
+  | `editor.soft_wrap`, `editor.line_numbers` | `true`, `true` |
+  | `preview.font_family`, `preview.font_size` | `"system"`, 16 |
+  | `preview.content_width` | 760 (points; the content is centered) |
+
+- Apply: `SettingsStore` (a gpui global in `sprig-ui`) holds the last good
+  settings and the current problem. It puts the UI font into the
+  gpui-component theme (window font, rem size) and the editor font into
+  the theme mono font. A theme change (M0-10) must apply them again.
+- Fonts that are not installed: after start-up, the store lists the
+  installed families on the background executor (about 0.2 s, so not
+  before the first frame), then checks each family. Until then gpui uses
+  its own fallback for a missing family. A missing family falls back: editor to Menlo (on every
+  Mac), UI and preview to the system font. A missing family that the
+  user chose gives a warning. Reason: `"SF Mono"` is in macOS only as a
+  hidden system font, so it loads by name only when the user installed
+  it (from Apple's developer site).
+- K-1 in M0 (no tabs yet): ⌘, opens the file in the default macOS app.
+  The app reads the file again on the background executor when a window
+  becomes active; if the text changed, it parses and applies it. From M1:
+  ⌘, opens the file in a tab, and a save (ours or external, via the
+  watcher) applies it.
+- If the file does not exist when the user presses ⌘,, the app makes it
+  with a short comment header and `{}`. The user asked for it, so this is
+  not a passive edit. Apart from this, the app never writes to
+  `settings.json` (F-11 also covers this file).
+- K-2: on error, keep the last good settings (at start-up: the defaults)
+  and show the error with the line and column in the status bar. A click
+  on it opens the file. Unknown keys show as a warning there.
+- "Default Settings" (app menu) writes all keys with their defaults and a
+  comment for each to `~/Library/Caches/Sprigphora/default-settings.json`,
+  makes it read-only and opens it. From M1 it opens in a read-only tab. A
+  test checks that this text gives exactly the defaults and has all keys.
 
 ### 12.3 Session state (F-9)
 

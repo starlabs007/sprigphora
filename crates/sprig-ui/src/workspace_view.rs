@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    Context, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    App, Context, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Selectable as _, TitleBar,
@@ -14,8 +15,10 @@ use gpui_component::{
 };
 
 use crate::{
-    actions::{OpenFolder, OpenFolderPaths, ToggleSidebar},
-    layout, strings,
+    actions::{OpenFolder, OpenFolderPaths, OpenSettings, ToggleSidebar},
+    layout,
+    settings::{SettingsProblem, SettingsStore},
+    strings,
 };
 
 /// The panels of the left sidebar. Git (M3) and Search (M2) come later;
@@ -47,6 +50,7 @@ pub struct WorkspaceView {
     sidebar_visible: bool,
     sidebar_panel: SidebarPanel,
     focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl WorkspaceView {
@@ -55,11 +59,19 @@ impl WorkspaceView {
     pub fn new(root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        // K-1 in M0: the user edits settings.json in another app. Read it
+        // again when the user comes back to a Sprigphora window.
+        let activation = cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                SettingsStore::reload(cx).detach();
+            }
+        });
         let mut this = Self {
             root: None,
             sidebar_visible: true,
             sidebar_panel: SidebarPanel::default(),
             focus_handle,
+            _subscriptions: vec![activation],
         };
         if let Some(root) = root {
             this.set_root(root, window, cx);
@@ -183,6 +195,32 @@ impl WorkspaceView {
         )
     }
 
+    /// The problem with the settings file, as the status bar shows it (K-2).
+    pub fn settings_status(&self, cx: &App) -> Option<String> {
+        SettingsStore::global(cx)
+            .problem()
+            .as_ref()
+            .map(SettingsProblem::message)
+    }
+
+    fn render_settings_status(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let problem = SettingsStore::global(cx).problem()?;
+        let theme = cx.theme();
+        let color = match problem {
+            SettingsProblem::Error(_) => theme.danger,
+            SettingsProblem::Warnings(_) => theme.warning,
+        };
+        Some(
+            div()
+                .id("settings-status")
+                .debug_selector(|| "settings-status".into())
+                .text_color(color)
+                .cursor_pointer()
+                .child(problem.message())
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
+        )
+    }
+
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         // Cursor position (line, column) comes with the editor (M0-08).
@@ -194,6 +232,9 @@ impl WorkspaceView {
             .border_color(theme.status_bar_border)
             .text_color(theme.muted_foreground)
             .left(div().id("view-mode").child(strings::VIEW_MODE_READ))
+            .when_some(self.render_settings_status(cx), |bar, status| {
+                bar.right(status)
+            })
     }
 }
 
