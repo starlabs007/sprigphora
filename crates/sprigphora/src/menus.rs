@@ -9,9 +9,9 @@ use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType};
 use sprig_ui::{
     actions::{
-        About, CloseWindow, CycleViewMode, Hide, HideOthers, Minimize, NewFile, OpenFolder,
-        OpenSettings, Quit, Save, SaveAs, ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides,
-        ToggleFullScreen, ToggleSidebar, Zoom,
+        About, CloseTab, CloseWindow, CycleViewMode, Hide, HideOthers, Minimize, NewFile, NextTab,
+        OpenFolder, OpenSettings, PreviousTab, Quit, ReopenClosedTab, Save, SaveAs, ShowAll,
+        ShowDefaultSettings, ShowHelp, SwapSplitSides, ToggleFullScreen, ToggleSidebar, Zoom,
     },
     strings,
 };
@@ -40,6 +40,8 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action(strings::MENU_SAVE, Save),
             MenuItem::action(strings::MENU_SAVE_AS, SaveAs),
             MenuItem::separator(),
+            MenuItem::action(strings::MENU_CLOSE_TAB, CloseTab),
+            MenuItem::action(strings::MENU_REOPEN_CLOSED_TAB, ReopenClosedTab),
             MenuItem::action(strings::MENU_CLOSE_WINDOW, CloseWindow),
         ]),
         // The text input of gpui-component handles these actions; they are
@@ -63,6 +65,9 @@ pub fn set_menus(cx: &mut App) {
         Menu::new(strings::MENU_WINDOW).items([
             MenuItem::action(strings::MENU_MINIMIZE, Minimize),
             MenuItem::action(strings::MENU_ZOOM, Zoom),
+            MenuItem::separator(),
+            MenuItem::action(strings::MENU_PREVIOUS_TAB, PreviousTab),
+            MenuItem::action(strings::MENU_NEXT_TAB, NextTab),
         ]),
         Menu::new(strings::MENU_HELP).items([MenuItem::action(strings::menu_help(), ShowHelp)]),
     ]);

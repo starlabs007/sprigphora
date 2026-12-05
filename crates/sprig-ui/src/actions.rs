@@ -54,6 +54,14 @@ sprig_actions!(
     CycleViewMode,
     /// Swap the editor and the preview in a split mode (E-2c).
     SwapSplitSides,
+    /// Close the active tab (⌘W, T-1).
+    CloseTab,
+    /// Open the last closed tab again (⌘⇧T, T-1).
+    ReopenClosedTab,
+    /// Activate the next tab (⌃Tab, ⌘⇧], T-2).
+    NextTab,
+    /// Activate the previous tab (⌃⇧Tab, ⌘⇧[, T-2).
+    PreviousTab,
     /// Enter or exit full screen.
     ToggleFullScreen,
     /// Minimize the active window.
@@ -85,4 +93,13 @@ pub struct OpenFolderPaths {
     pub paths: Vec<PathBuf>,
     /// The window to use first if it has no folder (the window of a drop).
     pub target: Option<gpui::AnyWindowHandle>,
+}
+
+/// Activate tab `number`, counted from 1 (⌘1–⌘9, T-2). The highest number
+/// goes to the last tab.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = sprigphora, no_json)]
+pub struct ActivateTab {
+    /// The tab number, from 1.
+    pub number: usize,
 }

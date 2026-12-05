@@ -25,6 +25,26 @@ pub const DIVIDER_LINE_SIZE: f32 = 1.;
 /// for the two panes of a horizontal split (E-2b).
 pub const MIN_CONTENT_HEIGHT: f32 = 320.;
 
+/// Height of the tab bar above the document (T-1).
+pub const TAB_BAR_HEIGHT: f32 = 32.;
+
+/// Width of a tab while the bar has room. With more tabs, tabs get
+/// narrower down to [`TAB_MIN_WIDTH`], then the bar scrolls (#47 Q3).
+pub const TAB_MAX_WIDTH: f32 = 200.;
+
+/// Smallest width of a tab: enough for some letters of the name and the
+/// close button.
+pub const TAB_MIN_WIDTH: f32 = 96.;
+
+/// Horizontal padding in a tab.
+pub const TAB_PADDING_X: f32 = 10.;
+
+/// Size of the close button of a tab, and of the place for the dirty dot.
+pub const TAB_CLOSE_SIZE: f32 = 16.;
+
+/// Size of the dirty dot of a tab.
+pub const TAB_DIRTY_DOT_SIZE: f32 = 8.;
+
 /// Height of the status bar.
 pub const STATUS_BAR_HEIGHT: f32 = 24.;
 
@@ -81,8 +101,10 @@ pub const TITLE_BAR_HEIGHT: f32 = 34.;
 /// Smallest width of a window: the sidebar and two split panes side by side.
 pub const MIN_WINDOW_WIDTH: f32 = SIDEBAR_WIDTH + MAX_PANES_SIDE_BY_SIDE * MIN_PANE_WIDTH;
 
-// Two panes of a horizontal split and the divider fit in the content area.
-const _: () = assert!(2. * MIN_PANE_HEIGHT + DIVIDER_HIT_SIZE <= MIN_CONTENT_HEIGHT);
+// The tab bar, two panes of a horizontal split and the divider fit in the
+// content area.
+const _: () =
+    assert!(TAB_BAR_HEIGHT + 2. * MIN_PANE_HEIGHT + DIVIDER_HIT_SIZE <= MIN_CONTENT_HEIGHT);
 
 /// Smallest height of a window: the title bar, the content area and the
 /// status bar.

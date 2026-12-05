@@ -9,14 +9,15 @@
 
 use std::{
     path::{Path, PathBuf},
+    rc::Rc,
     time::Duration,
 };
 
 use gpui::{
     App, AppContext as _, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, PromptButton, PromptLevel, Render, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, px, relative,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ListOffset, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, PromptButton, PromptLevel, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px, relative,
 };
 use gpui_component::{
     ActiveTheme as _, h_flex,
@@ -24,7 +25,7 @@ use gpui_component::{
     v_flex,
 };
 
-use sprig_document::{Document, SaveJob, SaveOutcome, Saved};
+use sprig_document::{Document, LineEnding, ReadOnlyReason, SaveJob, SaveOutcome, Saved};
 
 use crate::{
     layout,
@@ -109,6 +110,37 @@ impl SplitLayout {
     };
 }
 
+/// What a closed tab needs to come back as it was (⌘⇧T, T-1, #47 Q4):
+/// mode, split layouts, cursor and scroll.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ViewState {
+    /// The view mode.
+    pub mode: ViewMode,
+    /// The split mode that the title bar switch "Split" goes to.
+    pub last_split: ViewMode,
+    /// The layout of the vertical split.
+    pub vertical: SplitLayout,
+    /// The layout of the horizontal split.
+    pub horizontal: SplitLayout,
+    /// The scroll position of the preview.
+    pub preview_top: ListOffset,
+    /// The editor cursor and scroll position, if the editor exists.
+    pub editor: Option<EditorView>,
+}
+
+/// Cursor and scroll position of the editor.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct EditorView {
+    /// The selected text, as byte offsets (empty: the cursor).
+    pub selection: (usize, usize),
+    /// The vertical scroll offset, in points (0 or less).
+    pub scroll_y: f64,
+}
+
+/// Asks the window if another tab shows the file at a path (Save As): `Some`
+/// with its dirty state if one does. The id is of the document that asks.
+pub type OtherTabCheck = Rc<dyn Fn(&Path, EntityId, &App) -> Option<bool>>;
+
 /// What the document asks the window to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentEvent {
@@ -163,7 +195,8 @@ impl EditorOptions {
     }
 }
 
-/// One open document in the content area (M0 has no tabs).
+/// The document of one tab in the content area (T-1). Each tab has its own,
+/// so mode, split layout, editor and scroll are per tab (PRD §7.4).
 pub struct DocumentView {
     root: Option<PathBuf>,
     /// The text, its file and its saved state. `None` until a file loads,
@@ -203,6 +236,13 @@ pub struct DocumentView {
     editor_scroll_y: f64,
     /// Scroll the new editor to the preview position once it has a layout.
     sync_new_editor: bool,
+    /// Preview scroll of a reopened tab, for when its file is loaded.
+    pending_preview_top: Option<ListOffset>,
+    /// Editor cursor and scroll of a reopened tab, for when the editor
+    /// gets the text.
+    pending_editor_view: Option<EditorView>,
+    /// Asks the window about other tabs (Save As).
+    other_tab: Option<OtherTabCheck>,
     focus_handle: FocusHandle,
     editor_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -248,6 +288,9 @@ impl DocumentView {
             scroll_driver_task: None,
             editor_scroll_y: 0.,
             sync_new_editor: false,
+            pending_preview_top: None,
+            pending_editor_view: None,
+            other_tab: None,
             focus_handle: cx.focus_handle(),
             editor_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
@@ -323,10 +366,88 @@ impl DocumentView {
         Some(editor.read(cx).cursor_position())
     }
 
+    /// The number of words in the rendered text, from the last parse.
+    pub fn word_count(&self, cx: &App) -> Option<usize> {
+        self.document.as_ref()?;
+        Some(self.preview.read(cx).document().word_count)
+    }
+
+    /// The line endings of the file, as the status bar shows them.
+    pub fn line_ending_label(&self) -> Option<&'static str> {
+        Some(match self.document.as_ref()?.format().line_ending {
+            LineEnding::Lf => strings::LINE_ENDING_LF,
+            LineEnding::CrLf => strings::LINE_ENDING_CRLF,
+            LineEnding::Mixed => strings::LINE_ENDING_MIXED,
+        })
+    }
+
+    /// The encoding of the file, as the status bar shows it.
+    pub fn encoding_label(&self) -> Option<String> {
+        let document = self.document.as_ref()?;
+        Some(match document.read_only() {
+            Some(ReadOnlyReason::Encoding(name)) => name.to_string(),
+            _ if document.format().bom => strings::ENCODING_UTF8_BOM.to_string(),
+            _ => strings::ENCODING_UTF8.to_string(),
+        })
+    }
+
+    /// Let the document ask the window about other tabs (Save As).
+    pub fn set_other_tab_check(&mut self, check: OtherTabCheck) {
+        self.other_tab = Some(check);
+    }
+
+    /// The mode, layouts, cursor and scroll, to bring a closed tab back.
+    pub fn view_state(&self, cx: &App) -> ViewState {
+        ViewState {
+            mode: self.mode,
+            last_split: self.last_split,
+            vertical: self.vertical,
+            horizontal: self.horizontal,
+            // A pending value of a reopened tab is not in its pane yet.
+            preview_top: self
+                .pending_preview_top
+                .unwrap_or_else(|| self.preview.read(cx).scroll_top()),
+            editor: self.pending_editor_view.or_else(|| {
+                self.editor.as_ref().map(|editor| {
+                    let editor = editor.read(cx);
+                    let range = editor.selected_range();
+                    EditorView {
+                        selection: (range.start, range.end),
+                        scroll_y: editor.scroll_y_f64(),
+                    }
+                })
+            }),
+        }
+    }
+
+    /// Use `state` for the next file that opens (⌘⇧T). Call it before
+    /// [`Self::open_file`].
+    pub fn restore_view(&mut self, state: ViewState, cx: &mut Context<Self>) {
+        self.mode = state.mode;
+        self.last_split = state.last_split;
+        self.vertical = state.vertical;
+        self.horizontal = state.horizontal;
+        self.pending_preview_top = Some(state.preview_top);
+        self.pending_editor_view = state.editor;
+        cx.notify();
+    }
+
+    /// Focus the editor in a split mode, else the preview (a tab became
+    /// active).
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        match &self.editor {
+            Some(editor) if self.mode.is_split() => {
+                editor.update(cx, |editor, cx| editor.focus(window, cx))
+            }
+            _ => window.focus(&self.preview.focus_handle(cx), cx),
+        }
+    }
+
     /// Open the file at `path`, and scroll to the heading `anchor` if one is
     /// given. The file loads on the background executor; it is only read
     /// (F-11). The mode and the split layout stay. Edits of the old file
-    /// are dropped (the unsaved-changes guard F-6 comes with tabs, M1-03).
+    /// are dropped: only Reload (a file that another app changed) opens a
+    /// file in a document that has one.
     pub fn open_file(&mut self, path: PathBuf, anchor: Option<String>, cx: &mut Context<Self>) {
         self.version += 1;
         let version = self.version;
@@ -344,10 +465,13 @@ impl DocumentView {
     }
 
     fn show_file(&mut self, loaded: LoadedFile, anchor: Option<String>, cx: &mut Context<Self>) {
+        let top = self.pending_preview_top.take();
         self.preview.update(cx, |preview, cx| {
             preview.set_document(loaded.path.clone(), loaded.doc, loaded.notice, cx);
             if let Some(anchor) = anchor {
                 preview.scroll_to_anchor(&anchor, cx);
+            } else if let Some(top) = top {
+                preview.set_scroll_top(top, cx);
             }
         });
         // Drop a parse of an edit made to the old file during the load.
@@ -360,7 +484,8 @@ impl DocumentView {
                 .unwrap_or_default(),
         );
         self.document = loaded.document;
-        self.sync_new_editor = true;
+        // A reopened tab brings its own editor scroll.
+        self.sync_new_editor = self.pending_editor_view.is_none();
         cx.notify();
     }
 
@@ -438,12 +563,66 @@ impl DocumentView {
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.save_task = None;
-                let job = path.and_then(|path| this.document.as_ref()?.save_job(Some(path)));
-                if let Some(job) = job {
-                    this.run_save(job, window, cx);
+                if let Some(path) = path {
+                    this.save_to(path, window, cx);
                 }
             });
         }));
+    }
+
+    /// Save As to `path`. If another tab shows that file, ask first: a yes
+    /// closes that tab after the save (#46 Q3). A tab with unsaved changes
+    /// is not replaced (no data loss; the guard F-6 comes in M1-03).
+    fn save_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let other = self
+            .other_tab
+            .clone()
+            .filter(|_| self.path() != Some(path.as_path()))
+            .and_then(|check| check(&path, cx.entity_id(), cx));
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match other {
+            None => {
+                if let Some(job) = self.document.as_ref().and_then(|d| d.save_job(Some(path))) {
+                    self.run_save(job, window, cx);
+                }
+            }
+            Some(true) => {
+                // The answer is not needed: there is only OK.
+                drop(window.prompt(
+                    PromptLevel::Warning,
+                    &strings::replace_dirty_tab(&name),
+                    Some(strings::REPLACE_DIRTY_TAB_DETAIL),
+                    &[strings::OK],
+                    cx,
+                ));
+            }
+            Some(false) => {
+                let answers = [
+                    PromptButton::new(strings::REPLACE),
+                    PromptButton::cancel(strings::CANCEL),
+                ];
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    &strings::replace_open_tab(&name),
+                    Some(strings::REPLACE_OPEN_TAB_DETAIL),
+                    &answers,
+                    cx,
+                );
+                self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
+                    let replace = answer.await.ok() == Some(0);
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.save_task = None;
+                        let job = this.document.as_ref().and_then(|d| d.save_job(Some(path)));
+                        if let Some(job) = job.filter(|_| replace) {
+                            this.run_save(job, window, cx);
+                        }
+                    });
+                }));
+            }
+        }
     }
 
     /// A new document takes the place of the old one: close its save panel
@@ -668,6 +847,7 @@ impl DocumentView {
             return;
         }
         let set_options = self.editor_options != Some(options);
+        let text_set = text.is_some();
         editor.update(cx, |editor, cx| {
             if let Some(text) = text {
                 // No `Change` event, and the undo history is cleared.
@@ -681,6 +861,25 @@ impl DocumentView {
         });
         self.editor_options = Some(options);
         self.editor_scroll_y = 0.;
+        if text_set {
+            self.apply_editor_view(cx);
+        }
+    }
+
+    /// Put a reopened tab's cursor and scroll in the editor. The editor
+    /// takes the scroll at its next layout, so this works before it has one.
+    fn apply_editor_view(&mut self, cx: &mut Context<Self>) {
+        let (Some(view), Some(editor)) = (self.pending_editor_view.take(), &self.editor) else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            let (start, end) = view.selection;
+            let len = editor.text().len();
+            editor.set_selected_range(start.min(len)..end.min(len), cx);
+            editor.set_scroll_y_f64(view.scroll_y, cx);
+        });
+        // Not a user scroll: no scroll sync for it.
+        self.editor_scroll_y = view.scroll_y;
     }
 
     fn make_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -711,6 +910,9 @@ impl DocumentView {
         self.editor = Some(editor);
         self.editor_options = Some(options);
         self.editor_scroll_y = 0.;
+        if self.document.is_some() {
+            self.apply_editor_view(cx);
+        }
     }
 
     /// The editor text changed: give the new snapshot to the document

@@ -11,14 +11,18 @@
 #![forbid(unsafe_code)]
 
 mod sort;
+mod tabs;
 mod tree;
 mod walk;
 mod workspace;
 
 pub use sort::{compare_entries, natural_cmp};
+pub use tabs::{
+    ClosedTabs, MAX_CLOSED_TABS, MAX_TAB_NUMBER, Tab, TabId, WorkspaceState, same_file, tab_details,
+};
 pub use tree::{
     Entry, FileTree, GIT_DIR_NAME, Node, NodeId, NodeKind, Row, is_hidden_name, kind_of,
     read_folder,
 };
 pub use walk::{filter_files, walk_files};
-pub use workspace::{Workspace, WorkspaceState};
+pub use workspace::Workspace;

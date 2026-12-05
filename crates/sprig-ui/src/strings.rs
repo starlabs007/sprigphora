@@ -237,3 +237,88 @@ pub fn font_not_installed(family: &str, fallback: &str) -> String {
 
 /// Alert title: the app cannot open a settings file.
 pub const SETTINGS_OPEN_FAILED: &str = "Cannot open the settings file.";
+
+/// File menu: Close Tab (⌘W, T-1).
+pub const MENU_CLOSE_TAB: &str = "Close Tab";
+/// File menu: Reopen Closed Tab (⌘⇧T, T-1).
+pub const MENU_REOPEN_CLOSED_TAB: &str = "Reopen Closed Tab";
+/// Window menu: Show Next Tab (T-2).
+pub const MENU_NEXT_TAB: &str = "Show Next Tab";
+/// Window menu: Show Previous Tab (T-2).
+pub const MENU_PREVIOUS_TAB: &str = "Show Previous Tab";
+
+/// Tab bar: tooltip of the close button of a tab.
+pub const CLOSE_TAB: &str = "Close Tab";
+/// Status bar: ⌘W did not close the tab, because it has unsaved changes.
+/// The unsaved-changes guard (F-6) comes in M1-03.
+pub const CLOSE_TAB_BLOCKED: &str = "Save the changes before you close this tab.";
+
+/// Status bar: the number of words in the rendered text (PRD §6).
+pub fn word_count(words: usize) -> String {
+    let number = group_digits(words);
+    if words == 1 {
+        format!("{number} word")
+    } else {
+        format!("{number} words")
+    }
+}
+
+/// Digits in one group of a big number (English number format).
+const DIGIT_GROUP_SIZE: usize = 3;
+
+/// `1234567` as `1,234,567`.
+fn group_digits(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / DIGIT_GROUP_SIZE);
+    for (ix, digit) in digits.chars().enumerate() {
+        if ix > 0 && (digits.len() - ix).is_multiple_of(DIGIT_GROUP_SIZE) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// Status bar: `"\n"` line endings.
+pub const LINE_ENDING_LF: &str = "LF";
+/// Status bar: `"\r\n"` line endings.
+pub const LINE_ENDING_CRLF: &str = "CRLF";
+/// Status bar: old Mac or mixed line endings (C-5).
+pub const LINE_ENDING_MIXED: &str = "Mixed";
+/// Status bar: UTF-8 with no byte order mark.
+pub const ENCODING_UTF8: &str = "UTF-8";
+/// Status bar: UTF-8 with a byte order mark.
+pub const ENCODING_UTF8_BOM: &str = "UTF-8 with BOM";
+
+/// Alert (Save As): the file is open in another tab. `name` is the file
+/// name.
+pub fn replace_open_tab(name: &str) -> String {
+    format!("\u{201C}{name}\u{201D} is open in another tab. Replace it?")
+}
+/// Alert detail of [`replace_open_tab`].
+pub const REPLACE_OPEN_TAB_DETAIL: &str =
+    "The other tab closes, and this document is saved as that file.";
+/// Alert button: replace the file of the other tab.
+pub const REPLACE: &str = "Replace";
+/// Alert (Save As): the file is open in another tab that has unsaved
+/// changes. `name` is the file name.
+pub fn replace_dirty_tab(name: &str) -> String {
+    format!("\u{201C}{name}\u{201D} is open in another tab with unsaved changes.")
+}
+/// Alert detail of [`replace_dirty_tab`].
+pub const REPLACE_DIRTY_TAB_DETAIL: &str =
+    "Save or close that tab first. This document is not saved.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_count_groups_digits() {
+        assert_eq!(word_count(0), "0 words");
+        assert_eq!(word_count(1), "1 word");
+        assert_eq!(word_count(999), "999 words");
+        assert_eq!(word_count(1_204), "1,204 words");
+        assert_eq!(word_count(1_234_567), "1,234,567 words");
+    }
+}

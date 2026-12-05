@@ -181,6 +181,15 @@ impl PreviewView {
         self.list.logical_scroll_top()
     }
 
+    /// Scroll to `top` (from [`Self::scroll_top`]), for example when a
+    /// closed tab comes back (⌘⇧T). Works before the list is laid out. Not
+    /// a user scroll: no scroll sync.
+    pub fn set_scroll_top(&mut self, top: ListOffset, cx: &mut Context<Self>) {
+        self.list.scroll_to(top);
+        self.last_scroll_top = self.list.logical_scroll_top();
+        cx.notify();
+    }
+
     /// How far the list can scroll: the content height minus the view
     /// height, from the blocks that are measured. The scrollbar uses it.
     pub fn max_scroll_offset(&self) -> gpui::Pixels {
