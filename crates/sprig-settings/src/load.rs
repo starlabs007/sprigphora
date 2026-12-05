@@ -54,23 +54,29 @@ pub enum SettingsError {
 /// Error message when the top level is not a JSON object.
 const NOT_AN_OBJECT: &str = "the settings must be a JSON object: { ... }";
 
+/// Error message for a block comment with no end.
+const UNCLOSED_COMMENT: &str = "the comment has no end: add */";
+
+/// Byte order mark that some editors put at the start of a UTF-8 file.
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// The first column of a line.
+const FIRST_COLUMN: usize = 1;
+
 /// Parse the text of a settings file. Text that has only white space and
 /// comments gives the defaults.
 pub fn parse(text: &str) -> Result<Loaded, SettingsError> {
-    let json = jsonc::to_json(text);
+    // Editors do not show the mark, so positions do not count it.
+    let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
+    let json = jsonc::to_json(text)
+        .map_err(|comment| invalid_at_byte(text, comment.start, UNCLOSED_COMMENT))?;
     let Some(start) = json.find(|c: char| !c.is_ascii_whitespace()) else {
         return Ok(Loaded::default());
     };
     // A struct also accepts a JSON array (its fields in order). The settings
     // must be an object.
     if !json[start..].starts_with('{') {
-        let line = json[..start].matches('\n').count() + 1;
-        let line_start = json[..start].rfind('\n').map_or(0, |i| i + 1);
-        return Err(SettingsError::Invalid {
-            line,
-            column: char_column(text, line, start - line_start + 1),
-            message: NOT_AN_OBJECT.into(),
-        });
+        return Err(invalid_at_byte(text, start, NOT_AN_OBJECT));
     }
     let mut warnings = Vec::new();
     let mut de = serde_json::Deserializer::from_str(&json);
@@ -105,6 +111,18 @@ pub fn load(path: &Path) -> Result<Loaded, SettingsError> {
     }
 }
 
+/// [`SettingsError::Invalid`] at the byte index `at` of `text`.
+fn invalid_at_byte(text: &str, at: usize, message: &str) -> SettingsError {
+    let before = &text[..at];
+    let line = before.matches('\n').count() + 1;
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    SettingsError::Invalid {
+        line,
+        column: char_column(text, line, at - line_start + 1),
+        message: message.into(),
+    }
+}
+
 /// Turn a `serde_json` error into [`SettingsError::Invalid`]. `serde_json`
 /// counts columns in bytes; the user counts characters.
 fn invalid(text: &str, err: &serde_json::Error) -> SettingsError {
@@ -121,7 +139,8 @@ fn invalid(text: &str, err: &serde_json::Error) -> SettingsError {
 }
 
 /// The character column of byte column `byte_column` on line `line` (both
-/// from 1, as `serde_json` gives them).
+/// from 1). `serde_json` gives byte column 0 for an error at the end of the
+/// text after a line break; the result is then the first column.
 fn char_column(text: &str, line: usize, byte_column: usize) -> usize {
     let Some(source_line) = text.split('\n').nth(line.saturating_sub(1)) else {
         return byte_column;
@@ -131,7 +150,7 @@ fn char_column(text: &str, line: usize, byte_column: usize) -> usize {
     while !source_line.is_char_boundary(end) {
         end += 1;
     }
-    source_line[..end].chars().count()
+    source_line[..end].chars().count().max(FIRST_COLUMN)
 }
 
 #[cfg(test)]
@@ -269,6 +288,29 @@ mod tests {
         assert_eq!(column, 33);
         let (_, column, _) = invalid_at("  é[]");
         assert_eq!(column, 3);
+    }
+
+    #[test]
+    fn open_block_comment_has_its_position() {
+        for text in ["/*\n{}", "{}\n/* open"] {
+            let (_, column, message) = invalid_at(text);
+            assert_eq!((column, message.as_str()), (1, UNCLOSED_COMMENT));
+        }
+        let (line, column, _) = invalid_at("{\n  \"é\": 1, /* open\n}");
+        assert_eq!((line, column), (2, 11));
+    }
+
+    #[test]
+    fn byte_order_mark_is_ignored() {
+        assert_eq!(parse("\u{feff}{}").unwrap(), Loaded::default());
+        let (line, column, _) = invalid_at("\u{feff}[]");
+        assert_eq!((line, column), (1, 1));
+    }
+
+    #[test]
+    fn error_at_end_of_text_has_a_column() {
+        let (line, column, _) = invalid_at("{\n");
+        assert_eq!((line, column), (2, 1));
     }
 
     #[test]

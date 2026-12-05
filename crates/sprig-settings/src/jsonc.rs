@@ -7,18 +7,26 @@
 
 const SPACE: u8 = b' ';
 
+/// A block comment with no `*/`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnclosedComment {
+    /// Byte index of its `/*`.
+    pub start: usize,
+}
+
 /// Replace `//` and `/* */` comments and trailing commas with spaces. Text
-/// in strings does not change. An open block comment runs to the end; the
-/// JSON parser then reports the missing value.
-pub fn to_json(text: &str) -> String {
-    let mut bytes = strip_comments(text.as_bytes());
+/// in strings does not change. A block comment with no end is an error: it
+/// would hide the rest of the file, and the JSON parser cannot always see
+/// that.
+pub fn to_json(text: &str) -> Result<String, UnclosedComment> {
+    let mut bytes = strip_comments(text.as_bytes())?;
     strip_trailing_commas(&mut bytes);
     // Only whole comments (all their bytes) and commas were replaced, so the
     // result is still valid UTF-8.
-    String::from_utf8(bytes).expect("comment removal keeps UTF-8")
+    Ok(String::from_utf8(bytes).expect("comment removal keeps UTF-8"))
 }
 
-fn strip_comments(src: &[u8]) -> Vec<u8> {
+fn strip_comments(src: &[u8]) -> Result<Vec<u8>, UnclosedComment> {
     let mut out = src.to_vec();
     let mut i = 0;
     while i < src.len() {
@@ -31,6 +39,7 @@ fn strip_comments(src: &[u8]) -> Vec<u8> {
                 }
             }
             b'/' if src.get(i + 1) == Some(&b'*') => {
+                let start = i;
                 blank(&mut out, i);
                 blank(&mut out, i + 1);
                 i += 2;
@@ -38,16 +47,17 @@ fn strip_comments(src: &[u8]) -> Vec<u8> {
                     blank(&mut out, i);
                     i += 1;
                 }
-                if i < src.len() {
-                    blank(&mut out, i);
-                    blank(&mut out, i + 1);
-                    i += 2;
+                if i == src.len() {
+                    return Err(UnclosedComment { start });
                 }
+                blank(&mut out, i);
+                blank(&mut out, i + 1);
+                i += 2;
             }
             _ => i += 1,
         }
     }
-    out
+    Ok(out)
 }
 
 /// Make the byte at `i` a space, but keep line breaks (lines must not move).
@@ -109,7 +119,12 @@ fn strip_trailing_commas(bytes: &mut [u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::to_json;
+    use super::UnclosedComment;
+
+    /// The result for a text with no open comment.
+    fn to_json(text: &str) -> String {
+        super::to_json(text).unwrap()
+    }
 
     #[test]
     fn line_comments_become_spaces() {
@@ -122,7 +137,13 @@ mod tests {
     #[test]
     fn block_comments_keep_lines() {
         assert_eq!(to_json("/* a\nb */{}"), "    \n    {}");
-        assert_eq!(to_json("{} /* open"), "{}        ");
+    }
+
+    #[test]
+    fn open_block_comment_is_an_error() {
+        for (text, start) in [("{} /* open", 3), ("/*\n{}", 0), ("/*/", 0)] {
+            assert_eq!(super::to_json(text), Err(UnclosedComment { start }));
+        }
     }
 
     #[test]

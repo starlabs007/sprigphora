@@ -97,7 +97,7 @@ mod tests {
     #[test]
     fn default_text_has_all_keys() {
         let text: serde_json::Value =
-            serde_json::from_str(&jsonc::to_json(&default_settings_text())).unwrap();
+            serde_json::from_str(&jsonc::to_json(&default_settings_text()).unwrap()).unwrap();
         let defaults = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(numbers_as_f64(text), numbers_as_f64(defaults));
     }
