@@ -726,10 +726,11 @@ Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
 - In Source mode the background parse still runs (the status bar word
   count needs it), but its result waits in `pending_doc` and does not go
   to the preview. When the preview shows again, it gets that result.
-- Switching modes keeps the place, also with scroll sync off: when the
-  editor first shows, it scrolls to the top source line of the preview;
-  when the preview shows again after Source mode, it scrolls to the top
-  source line of the editor.
+- Switching modes keeps the place, also with scroll sync off. Each pane
+  that stays keeps its top source line, and a pane that did not show takes
+  the line of the other. The lines are read before the switch and set after
+  the next layout (`Place`), because a new width wraps the lines
+  differently.
 - Each tab has its own `DocumentView` (M1-02, §8.1). A new tab starts in
   Read mode (the default mode setting is K-2, M1-13). Reload of a changed
   file gives the editor the new text with `set_value` (no `Change` event,

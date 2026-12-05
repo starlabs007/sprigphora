@@ -633,3 +633,65 @@ fn read_to_split_keeps_the_top_line_with_scroll_sync_off(cx: &mut TestAppContext
         set_mode(ViewMode::Read, cx);
     }
 }
+
+#[gpui::test]
+fn mode_cycles_do_not_move_the_place(cx: &mut TestAppContext) {
+    // Long lines, so that each width wraps them differently.
+    let text = long_text().replace("\n\n", &format!("\n\n{}\n\n", "wrap ".repeat(40)));
+    for sync in [false, true] {
+        let flow = open_with_settings(
+            &text,
+            &format!(r#"{{"editor": {{"scroll_sync": {sync}}}}}"#),
+            cx,
+        );
+        let document = flow.document(cx);
+        let preview = flow.preview(cx);
+        // Start in the middle of a long paragraph.
+        let item = cx.read(|cx| preview.read(cx).document().anchors["part-20"]) + 1;
+        preview.update(cx, |preview, cx| preview.scroll_to_fraction(item, 0.5, cx));
+        flow.draw(cx);
+        let preview_line = |cx: &TestAppContext| {
+            cx.read(|cx| {
+                let preview = preview.read(cx);
+                let (item, fraction) = preview.scroll_fraction().unwrap();
+                preview
+                    .document()
+                    .line_at_item_fraction(item, fraction)
+                    .unwrap()
+            })
+        };
+        let editor_line = |cx: &TestAppContext| {
+            cx.read(|cx| {
+                let editor = document.read(cx).editor().unwrap().read(cx);
+                let line_height = f64::from(f32::from(editor.line_height().unwrap()));
+                let top = -editor.scroll_y_f64() / line_height;
+                let display = editor.display_map();
+                let line = display.display_row_to_buffer_line(top as usize);
+                let rows = display.buffer_line_to_display_row_range(line).unwrap();
+                line as f64 + (top - rows.start as f64) / rows.len() as f64
+            })
+        };
+        let start = preview_line(cx);
+        for step in 0..16 {
+            flow.keys("cmd-e", cx);
+            flow.draw(cx);
+            flow.draw(cx);
+            cx.executor().advance_clock(SCROLL_DRIVER_HOLD);
+            flow.draw(cx);
+            let mode = flow.mode(cx);
+            let mut lines = Vec::new();
+            if mode.shows_preview() {
+                lines.push(preview_line(cx));
+            }
+            if mode.shows_editor() {
+                lines.push(editor_line(cx));
+            }
+            for line in lines {
+                assert!(
+                    (line - start).abs() < 0.5,
+                    "sync={sync} step {step} {mode:?}: {line}, start {start}"
+                );
+            }
+        }
+    }
+}
