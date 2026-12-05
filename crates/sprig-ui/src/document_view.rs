@@ -21,6 +21,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div, px,
     relative,
 };
+use gpui_base::input::InputHighlighterFactory;
 use gpui_component::{
     ActiveTheme as _, h_flex,
     input::{Editor, EditorState, InputEvent, Paste, Position},
@@ -30,10 +31,11 @@ use gpui_component::{
 use sprig_document::{Document, LineEnding, ReadOnlyReason, SaveJob, SaveOutcome, Saved};
 
 use crate::{
-    layout,
+    highlighter, layout,
     preview::{Item, LoadedFile, PreviewDoc, PreviewEvent, PreviewView, load_file, parse_preview},
     settings::SettingsStore,
     strings,
+    theme::ThemeStore,
 };
 
 /// Time from the last edit to the parse of the new text (E-4, TDD §6.3).
@@ -200,6 +202,7 @@ impl Render for DraggedDivider {
 struct EditorOptions {
     soft_wrap: bool,
     line_numbers: bool,
+    markdown_highlighting: bool,
 }
 
 impl EditorOptions {
@@ -208,6 +211,16 @@ impl EditorOptions {
         Self {
             soft_wrap: editor.soft_wrap,
             line_numbers: editor.line_numbers,
+            markdown_highlighting: editor.markdown_highlighting,
+        }
+    }
+
+    /// The highlighter factory for these options (M-7).
+    fn highlighter_factory(self, cx: &App) -> InputHighlighterFactory {
+        if self.markdown_highlighting {
+            highlighter::factory(ThemeStore::global(cx).shared())
+        } else {
+            highlighter::no_factory()
         }
     }
 }
@@ -978,8 +991,15 @@ impl DocumentView {
             return;
         }
         let set_options = self.editor_options != Some(options);
+        let set_highlighting = self
+            .editor_options
+            .is_some_and(|old| old.markdown_highlighting != options.markdown_highlighting);
+        let factory = set_highlighting.then(|| options.highlighter_factory(cx));
         let text_set = text.is_some();
         editor.update(cx, |editor, cx| {
+            if let Some(factory) = factory {
+                editor.set_highlighter_factory(factory, cx);
+            }
             if let Some(text) = text {
                 // No `Change` event, and the undo history is cleared.
                 editor.set_value(text, window, cx);
@@ -1017,12 +1037,14 @@ impl DocumentView {
         let options = EditorOptions::from_settings(cx);
         let text = self.pending_text.take().unwrap_or_default();
         let read_only = self.is_read_only();
-        // Plain text in M0: Markdown source colors (M-7, C-2) come in M1.
+        let factory = options.highlighter_factory(cx);
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
+                .language(highlighter::EDITOR_LANGUAGE)
                 .line_number(options.line_numbers)
                 .soft_wrap(options.soft_wrap)
                 .default_value(text);
+            editor.set_highlighter_factory(factory, cx);
             editor.set_readonly(read_only, cx);
             editor
         });

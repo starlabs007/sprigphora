@@ -18,7 +18,7 @@ entry when the app takes in such a file, or adapts one from another project.
 
 ## Rust crates
 
-- MIT License (406)
+- MIT License (409)
 - Apache License 2.0 (29)
 - Unicode License v3 (24)
 - BSD 3-Clause "New" or "Revised" License (7)
@@ -4554,6 +4554,36 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
+- [tree-sitter-yaml 0.7.2](https://github.com/tree-sitter-grammars/tree-sitter-yaml)
+
+```text
+Copyright (c) 2024 tree-sitter-grammars contributors
+Copyright (c) 2019-2021 Ika
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+```
+
+### MIT License
+
+Used by:
+
 - [annotate-snippets 0.12.18](https://github.com/rust-lang/annotate-snippets-rs)
 - [anstyle 1.0.15](https://github.com/rust-cli/anstyle.git)
 - [clap 4.6.10](https://github.com/clap-rs/clap)
@@ -5610,7 +5640,9 @@ Used by:
 - [seahash 4.1.0](https://gitlab.redox-os.org/redox-os/seahash)
 - [svg_fmt 0.4.5](https://github.com/nical/rust_debug)
 - [taffy 0.15.1](https://github.com/DioxusLabs/taffy)
+- [tree-sitter-json 0.24.8](https://github.com/tree-sitter/tree-sitter-json)
 - [tree-sitter-md 0.5.4](https://github.com/tree-sitter-grammars/tree-sitter-markdown)
+- [tree-sitter-toml-ng 0.7.0](https://github.com/tree-sitter-grammars/tree-sitter-toml)
 - [zune-inflate 0.2.54](https://crates.io/crates/zune-inflate)
 
 ```text

@@ -22,6 +22,9 @@ gpui = { workspace = true, features = ["test-support"] }
 sprig-workspace.workspace = true
 sprig-theme.workspace = true
 tempfile.workspace = true
+# Editor highlighter tests (issue #49).
+gpui-base.workspace = true
+ropey.workspace = true
 
 [lints]
 workspace = true

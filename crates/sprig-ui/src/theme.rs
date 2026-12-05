@@ -10,7 +10,7 @@
 //! The app loads it before the first window (TDD §11.2). Each workspace
 //! window tells it when the macOS appearance changes.
 
-use std::{rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui::{App, FontStyle, FontWeight, Global, HighlightStyle, Hsla, Rgba, WindowAppearance};
 use gpui_component::{Theme as ComponentTheme, ThemeConfig, ThemeMode};
@@ -28,6 +28,19 @@ const COMPONENT_FONT_WEIGHT_STEP: u16 = 100;
 /// thinnest line that is sharp on every display.
 const TOKEN_LINE_THICKNESS: gpui::Pixels = gpui::px(1.);
 
+/// A handle to the active theme, for code that has no `App` when it needs
+/// the theme: the editor highlighter paints from it (TDD §7.2 step 4). The
+/// store puts each new theme into it before the windows redraw.
+#[derive(Clone)]
+pub struct SharedTheme(Rc<RefCell<Arc<Theme>>>);
+
+impl SharedTheme {
+    /// The active theme.
+    pub fn get(&self) -> Arc<Theme> {
+        self.0.borrow().clone()
+    }
+}
+
 /// The active theme: a gpui global.
 pub struct ThemeStore {
     light: Arc<Theme>,
@@ -39,6 +52,8 @@ pub struct ThemeStore {
     /// The appearance of the theme in the gpui-component global, once one
     /// is applied.
     applied: Option<Appearance>,
+    /// The active theme, for the editor highlighters.
+    shared: SharedTheme,
 }
 
 impl Global for ThemeStore {}
@@ -60,6 +75,7 @@ impl ThemeStore {
             }
         });
         cx.set_global(ThemeStore {
+            shared: SharedTheme(Rc::new(RefCell::new(light.clone()))),
             light,
             dark,
             setting: None,
@@ -80,6 +96,11 @@ impl ThemeStore {
             Appearance::Light => &self.light,
             Appearance::Dark => &self.dark,
         }
+    }
+
+    /// A handle that always gives the active theme.
+    pub fn shared(&self) -> SharedTheme {
+        self.shared.clone()
     }
 
     /// The appearance that the settings and macOS ask for.
@@ -142,6 +163,7 @@ impl ThemeStore {
             return;
         }
         tracing::info!(theme = %store.theme().name, "apply theme");
+        *store.shared.0.borrow_mut() = store.theme().clone();
         cx.global_mut::<Self>().applied = Some(appearance);
         // Loads the theme config of the mode, then refreshes all windows.
         ComponentTheme::change(component_mode(appearance), None, cx);

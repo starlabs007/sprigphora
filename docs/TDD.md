@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.18 (sprig-highlight and keystroke cost, §7.2) |
+| Status | Draft v0.19 (editor highlighter, §7.2) |
 | Date | 2026-12-05 |
 | Based on | `docs/PRD.md` v0.9 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -486,8 +486,26 @@ in pieces) is not done in v1.0. Instead (owner decision on #49, option A):
   2.2 ms). When it is over, keep the old styles and parse the newest text
   in the background (older edits are dropped). Typing never waits (M-9,
   P-2); in a dense file the colors come up to about 50 ms late at 1 MB.
-- Theme change: rebuild or re-read the style table, then repaint.
+- Theme change: `ThemeStore` keeps a `SharedTheme` handle; the highlighter
+  reads the token styles from it at each paint, and the theme change
+  redraws all windows. No new parse.
 - Fold ranges: none in v1.0 (E-11 is P2).
+
+The editor (`crates/sprig-ui/src/highlighter.rs`): `MdHighlighter` is the
+`InputHighlighter` of each editor, installed with
+`EditorState::set_highlighter_factory`. The editor language name stays
+empty, so gpui-component keeps its default editing rules (no auto pairs):
+colors do not change typing. `editor.markdown_highlighting` off installs a
+factory that gives no highlighter (plain text in one color); a change of
+the setting installs the other factory. Front matter: the gpui-component
+highlighter for YAML or TOML, with the code styles of the editor's own
+resolver (theme `highlight.syntax`), laid over the front matter token.
+The styles go to the editor ordered and covering the painted range (gaps
+get the default style).
+
+Known gaps (source colors only; the preview has them): GFM extended
+autolinks (`www.example.com`, M-2) and the backslash hard line break have
+no color, because tree-sitter-md has no node for them.
 
 ### 7.3 Code fences (M-8)
 
@@ -1030,8 +1048,8 @@ pub struct TokenStyle {
   `comment.doc` for `comment_doc`. Our files use the names it reads; a test
   reads our files back through gpui-component to check every key. Without
   its `tree-sitter` feature (M0), gpui-component has a stub highlight style
-  that does not read the `editor.*` and status keys; the editor (M1) turns
-  the feature on.
+  that does not read the `editor.*` and status keys. M1-04 (#49) turns
+  the feature on (with the YAML and TOML grammars, for front matter).
 - Apply: `ThemeStore` (a gpui global in `sprig-ui`) holds Default Light and
   Default Dark. It puts both into the gpui-component theme global as its
   light and dark configs, calls `Theme::change` for the active mode (which

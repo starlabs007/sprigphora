@@ -8,6 +8,7 @@ pub mod actions;
 pub mod assets;
 pub mod document_view;
 pub mod file_tree;
+pub mod highlighter;
 pub mod layout;
 pub mod preview;
 pub mod settings;

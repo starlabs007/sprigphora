@@ -22,6 +22,7 @@ sprig-settings = { path = "crates/sprig-settings" }
 sprig-theme = { path = "crates/sprig-theme" }
 sprig-document = { path = "crates/sprig-document" }
 sprig-markdown = { path = "crates/sprig-markdown" }
+sprig-highlight = { path = "crates/sprig-highlight" }
 sprig-test-support = { path = "crates/sprig-test-support" }
 
 # UI. Pin exact versions and update them together (TDD §4, R-2).

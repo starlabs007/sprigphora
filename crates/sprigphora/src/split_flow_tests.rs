@@ -771,3 +771,44 @@ fn with_scroll_sync_off_the_pane_scrolled_last_decides(cx: &mut TestAppContext) 
     set_mode(ViewMode::Read, cx);
     assert_eq!(preview_item(cx), item("part-20", cx));
 }
+
+/// The Markdown source fixture with every token (issue #49).
+fn all_tokens_text() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/highlight/all-tokens.md");
+    fs::read_to_string(path).unwrap()
+}
+
+#[gpui::test]
+fn highlighting_never_changes_the_text(cx: &mut TestAppContext) {
+    // F-11 (issue #49): coloring the source, and turning the colors off and
+    // on, changes no byte of the editor text and of the disk.
+    let text = all_tokens_text();
+    let flow = open(&text, cx);
+    let before = disk_state(&flow.root);
+    flow.keys("cmd-e", cx);
+    assert!(flow.mode(cx).is_split());
+    flow.draw(cx);
+    let settings = flow._dirs[1].path().join("settings.json");
+    for value in [false, true] {
+        fs::write(
+            &settings,
+            format!(r#"{{"editor": {{"markdown_highlighting": {value}}}}}"#),
+        )
+        .unwrap();
+        let mut vcx = flow.visual(cx);
+        vcx.deactivate_window();
+        vcx.update(|window, _| window.activate_window());
+        flow.draw(cx);
+        let on = cx.read(|cx| {
+            sprig_ui::SettingsStore::global(cx)
+                .settings()
+                .editor
+                .markdown_highlighting
+        });
+        assert_eq!(on, value);
+    }
+    assert_eq!(flow.editor_text(cx).as_bytes(), text.as_bytes());
+    let document = flow.document(cx);
+    assert!(!cx.read(|cx| document.read(cx).is_dirty()));
+    assert_eq!(disk_state(&flow.root), before);
+}

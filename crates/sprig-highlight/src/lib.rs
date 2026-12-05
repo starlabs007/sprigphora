@@ -30,7 +30,7 @@ mod highlight;
 mod parse;
 mod runs;
 
-pub use highlight::{Embedded, Highlighter, embedded};
+pub use highlight::{Embedded, Highlighter, MAX_CACHE_ENTRIES, TOML, YAML, embedded};
 pub use parse::{BlockParser, BlockTree};
 pub use runs::{TokenRun, merge_style, resolve};
 pub use sprig_theme::{MdToken, TokenStyle};
