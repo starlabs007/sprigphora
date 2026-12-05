@@ -7,8 +7,8 @@ use gpui_kit::{App, KeyBinding};
 use sprig_ui::{
     actions::{
         CloseWindow, CollapseSelected, CycleViewMode, ExpandSelected, Hide, HideOthers, Minimize,
-        OpenFolder, OpenSelected, OpenSettings, Quit, SelectNext, SelectPrevious, ToggleFullScreen,
-        ToggleSidebar,
+        OpenFolder, OpenSelected, OpenSettings, Quit, SelectNext, SelectPrevious, SwapSplitSides,
+        ToggleFullScreen, ToggleSidebar,
     },
     file_tree,
 };
@@ -26,6 +26,7 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("cmd-e", CycleViewMode, None),
+        KeyBinding::new("alt-cmd-e", SwapSplitSides, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-m", Minimize, None),
         // File tree (W-4).

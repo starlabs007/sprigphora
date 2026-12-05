@@ -2,14 +2,16 @@
 //!
 //! macOS asks the app if each menu item can run before it shows a menu. An
 //! item is enabled only if a handler for its action exists, so items for
-//! later work (for example Cycle View Mode before M0-08) show as disabled.
+//! later work, or that need an open file (Cycle View Mode), show as
+//! disabled.
 
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType};
 use sprig_ui::{
     actions::{
         About, CloseWindow, CycleViewMode, Hide, HideOthers, Minimize, OpenFolder, OpenSettings,
-        Quit, ShowAll, ShowDefaultSettings, ShowHelp, ToggleFullScreen, ToggleSidebar, Zoom,
+        Quit, ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides, ToggleFullScreen,
+        ToggleSidebar, Zoom,
     },
     strings,
 };
@@ -50,6 +52,7 @@ pub fn set_menus(cx: &mut App) {
         Menu::new(strings::MENU_VIEW).items([
             MenuItem::action(strings::MENU_TOGGLE_SIDEBAR, ToggleSidebar),
             MenuItem::action(strings::MENU_CYCLE_VIEW_MODE, CycleViewMode),
+            MenuItem::action(strings::MENU_SWAP_SPLIT_SIDES, SwapSplitSides),
             MenuItem::separator(),
             MenuItem::action(strings::MENU_TOGGLE_FULL_SCREEN, ToggleFullScreen),
         ]),

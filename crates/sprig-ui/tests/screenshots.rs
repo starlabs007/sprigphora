@@ -20,7 +20,7 @@ use gpui_kit::{
     WindowOptions, px, size,
 };
 use sprig_test_support::golden;
-use sprig_ui::{SettingsStore, ThemeStore, WorkspaceView};
+use sprig_ui::{SettingsStore, ThemeStore, ViewMode, WorkspaceView};
 
 /// Window width in points. The test window has a scale factor of 2, so the
 /// image is twice as large in pixels. With the sidebar, the content is
@@ -29,6 +29,10 @@ const WINDOW_WIDTH: f32 = 1000.;
 /// Window height in points: tall enough to show every block of the fixture
 /// (about 1,750 pt), so the 2 goldens cover all block kinds.
 const WINDOW_HEIGHT: f32 = 1800.;
+
+/// Window height of the Split mode goldens: the panes show the start of the
+/// fixture; the Read mode goldens cover every block.
+const SPLIT_WINDOW_HEIGHT: f32 = 700.;
 
 /// Rounds of "run tasks, move the fake clock, draw" before the capture: the
 /// file load, the image decode and the font list each need a round.
@@ -89,17 +93,20 @@ fn fixture_workspace(temp: &Path) -> anyhow::Result<PathBuf> {
     Ok(std::fs::canonicalize(root)?)
 }
 
-/// Read mode (E-1) with the fixture document, in one appearance.
-fn read_mode(
+/// The fixture document in `mode` (Read E-1, Split E-2), in one
+/// appearance, in a window `height` points high.
+fn capture(
     cx: &mut HeadlessAppContext,
     root: &Path,
     appearance: WindowAppearance,
+    mode: ViewMode,
+    height: f32,
 ) -> anyhow::Result<image::RgbaImage> {
     let root = root.to_path_buf();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin: Default::default(),
-            size: size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
+            size: size(px(WINDOW_WIDTH), px(height)),
         })),
         focus: false,
         show: false,
@@ -123,6 +130,15 @@ fn read_mode(
         })
     });
     settle(cx, handle)?;
+    if mode != ViewMode::Read {
+        cx.update_window(handle, |_, window, cx| {
+            let document = view.read(cx).document().cloned();
+            if let Some(document) = document {
+                document.update(cx, |document, cx| document.set_mode(mode, window, cx));
+            }
+        })?;
+        settle(cx, handle)?;
+    }
     let image = cx.capture_screenshot(handle)?;
     cx.update_window(handle, |_, window, _| window.remove_window())?;
     Ok(image)
@@ -147,11 +163,33 @@ fn main() -> ExitCode {
     };
     let mut cx = context();
     let mut failed = false;
-    for (name, appearance) in [
-        ("read-mode-light", WindowAppearance::Light),
-        ("read-mode-dark", WindowAppearance::Dark),
+    for (name, appearance, mode, height) in [
+        (
+            "read-mode-light",
+            WindowAppearance::Light,
+            ViewMode::Read,
+            WINDOW_HEIGHT,
+        ),
+        (
+            "read-mode-dark",
+            WindowAppearance::Dark,
+            ViewMode::Read,
+            WINDOW_HEIGHT,
+        ),
+        (
+            "split-mode-light",
+            WindowAppearance::Light,
+            ViewMode::SplitVertical,
+            SPLIT_WINDOW_HEIGHT,
+        ),
+        (
+            "split-mode-dark",
+            WindowAppearance::Dark,
+            ViewMode::SplitVertical,
+            SPLIT_WINDOW_HEIGHT,
+        ),
     ] {
-        let result = read_mode(&mut cx, &root, appearance)
+        let result = capture(&mut cx, &root, appearance, mode, height)
             .map_err(|err| format!("{name}: {err:#}"))
             .and_then(|image| golden::check(&golden_dir, &out_dir, name, &image));
         match result {

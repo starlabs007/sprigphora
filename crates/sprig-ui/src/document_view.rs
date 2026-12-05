@@ -1,0 +1,790 @@
+//! The open document: Read mode and the split modes (E-1 to E-4, TDD §9.3).
+//!
+//! [`DocumentView`] holds the preview, and the source editor once a split
+//! mode is first used. It loads the file, parses each edit on the
+//! background executor (E-4, TDD §6.3) and keeps the two panes in step when
+//! one scrolls (E-3, TDD §9.2). It never writes to disk (F-11): M0 has no
+//! save, so edits stay in memory.
+
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use gpui::{
+    App, AppContext as _, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, Window, div, px, relative,
+};
+use gpui_component::{
+    ActiveTheme as _, h_flex,
+    input::{Editor, EditorState, InputEvent, Paste, Position},
+    v_flex,
+};
+
+use crate::{
+    layout,
+    preview::{LoadedFile, PreviewEvent, PreviewView, load_file, parse_preview},
+    settings::SettingsStore,
+    strings,
+};
+
+/// Time from the last edit to the parse of the new text (E-4, TDD §6.3).
+pub const PARSE_DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// Scroll sync (TDD §9.2): for this time after the user scrolls one pane,
+/// scroll events of the other pane are not synced back, so the two panes
+/// do not drive each other in a loop.
+pub const SCROLL_DRIVER_HOLD: Duration = Duration::from_millis(150);
+
+/// Vertical split default (E-2): the editor has half of the width.
+pub const DEFAULT_VERTICAL_EDITOR_FRACTION: f32 = 0.5;
+
+/// Horizontal split default (E-2a): the preview has 30 % of the height, so
+/// the editor has the other 70 %.
+pub const DEFAULT_HORIZONTAL_PREVIEW_FRACTION: f32 = 0.3;
+
+/// How a document shows (E-1 to E-2a). Live mode (E-5) comes in v1.1.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ViewMode {
+    /// The preview only (E-1).
+    #[default]
+    Read,
+    /// Editor and preview side by side (E-2).
+    SplitVertical,
+    /// Editor and preview one above the other (E-2a).
+    SplitHorizontal,
+}
+
+impl ViewMode {
+    /// The mode after this one, for ⌘E (K-5).
+    pub fn next(self) -> Self {
+        match self {
+            ViewMode::Read => ViewMode::SplitVertical,
+            ViewMode::SplitVertical => ViewMode::SplitHorizontal,
+            ViewMode::SplitHorizontal => ViewMode::Read,
+        }
+    }
+
+    /// Whether the editor shows.
+    pub fn is_split(self) -> bool {
+        self != ViewMode::Read
+    }
+
+    /// The name of the mode in the status bar.
+    pub fn label(self) -> &'static str {
+        match self {
+            ViewMode::Read => strings::VIEW_MODE_READ,
+            ViewMode::SplitVertical => strings::VIEW_MODE_SPLIT_VERTICAL,
+            ViewMode::SplitHorizontal => strings::VIEW_MODE_SPLIT_HORIZONTAL,
+        }
+    }
+}
+
+/// Size and side order of one split direction (E-2b, E-2c). Kept in memory
+/// only in M0 (session restore F-9 is M1).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct SplitLayout {
+    /// Part of the width or height that the editor has, from 0 to 1.
+    pub editor_fraction: f32,
+    /// Whether the editor is left (vertical split) or on top (horizontal).
+    pub editor_first: bool,
+}
+
+impl SplitLayout {
+    /// Default of the vertical split: editor left, 50 % (E-2).
+    pub const VERTICAL: SplitLayout = SplitLayout {
+        editor_fraction: DEFAULT_VERTICAL_EDITOR_FRACTION,
+        editor_first: true,
+    };
+
+    /// Default of the horizontal split: preview on top at 30 % (E-2a).
+    pub const HORIZONTAL: SplitLayout = SplitLayout {
+        editor_fraction: 1. - DEFAULT_HORIZONTAL_PREVIEW_FRACTION,
+        editor_first: false,
+    };
+}
+
+/// What the document asks the window to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DocumentEvent {
+    /// Open another Markdown file (a link in the preview, M-6).
+    OpenFile {
+        /// The file.
+        path: PathBuf,
+        /// The heading anchor, without `#`.
+        anchor: Option<String>,
+    },
+}
+
+/// The pane that the user scrolls (scroll sync, TDD §9.2).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Side {
+    Editor,
+    Preview,
+}
+
+/// The drag value of the split divider. Draws nothing: the divider itself
+/// shows where it is.
+#[derive(Clone)]
+struct DraggedDivider(EntityId);
+
+impl Render for DraggedDivider {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// The editor settings that the editor state holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EditorOptions {
+    soft_wrap: bool,
+    line_numbers: bool,
+}
+
+impl EditorOptions {
+    fn from_settings(cx: &App) -> Self {
+        let editor = &SettingsStore::global(cx).settings().editor;
+        Self {
+            soft_wrap: editor.soft_wrap,
+            line_numbers: editor.line_numbers,
+        }
+    }
+}
+
+/// One open document in the content area (M0 has no tabs).
+pub struct DocumentView {
+    root: Option<PathBuf>,
+    path: Option<PathBuf>,
+    preview: Entity<PreviewView>,
+    /// The source editor (C-1: the one live text buffer). Made when a split
+    /// mode is first used, kept while the document is open.
+    editor: Option<Entity<EditorState>>,
+    /// Text of a newly loaded file that the editor does not have yet. The
+    /// next frame puts it in the editor (that needs the window).
+    pending_text: Option<String>,
+    /// The settings that the editor state has now.
+    editor_options: Option<EditorOptions>,
+    /// The file must not be edited (C-5, F-10).
+    read_only: bool,
+    /// The text was changed in the editor since the load (not saved in M0).
+    edited: bool,
+    /// Version of the text: +1 for each load and each edit (TDD §6.3).
+    version: u64,
+    mode: ViewMode,
+    /// The split mode that the title bar switch "Split" goes to.
+    last_split: ViewMode,
+    vertical: SplitLayout,
+    horizontal: SplitLayout,
+    load_task: Option<Task<()>>,
+    /// The waiting or running parse of the last edit. A new edit drops it.
+    parse_task: Option<Task<()>>,
+    scroll_driver: Option<Side>,
+    scroll_driver_task: Option<Task<()>>,
+    /// The editor scroll position at the last check, to see when it scrolls.
+    editor_scroll_y: f64,
+    /// Scroll the new editor to the preview position once it has a layout.
+    sync_new_editor: bool,
+    focus_handle: FocusHandle,
+    editor_subscriptions: Vec<Subscription>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<DocumentEvent> for DocumentView {}
+
+impl Focusable for DocumentView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl DocumentView {
+    /// An empty document view. `root` is the workspace folder, for links
+    /// that start with `/`.
+    pub fn new(root: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let preview = cx.new(PreviewView::new);
+        let subscriptions = vec![
+            cx.subscribe(&preview, Self::on_preview_event),
+            // Editor settings (soft wrap, line numbers) apply on the next
+            // frame.
+            cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
+        ];
+        Self {
+            root,
+            path: None,
+            preview,
+            editor: None,
+            pending_text: None,
+            editor_options: None,
+            read_only: true,
+            edited: false,
+            version: 0,
+            mode: ViewMode::default(),
+            last_split: ViewMode::SplitVertical,
+            vertical: SplitLayout::VERTICAL,
+            horizontal: SplitLayout::HORIZONTAL,
+            load_task: None,
+            parse_task: None,
+            scroll_driver: None,
+            scroll_driver_task: None,
+            editor_scroll_y: 0.,
+            sync_new_editor: false,
+            focus_handle: cx.focus_handle(),
+            editor_subscriptions: Vec::new(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The file of the document, once one is loaded.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// The preview.
+    pub fn preview(&self) -> &Entity<PreviewView> {
+        &self.preview
+    }
+
+    /// The source editor, once a split mode was used.
+    pub fn editor(&self) -> Option<&Entity<EditorState>> {
+        self.editor.as_ref()
+    }
+
+    /// The view mode.
+    pub fn mode(&self) -> ViewMode {
+        self.mode
+    }
+
+    /// The layout of the vertical split.
+    pub fn vertical_layout(&self) -> SplitLayout {
+        self.vertical
+    }
+
+    /// The layout of the horizontal split.
+    pub fn horizontal_layout(&self) -> SplitLayout {
+        self.horizontal
+    }
+
+    /// Whether the text was changed since the load. M0 has no save.
+    pub fn is_edited(&self) -> bool {
+        self.edited
+    }
+
+    /// Whether the document must not be edited.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// The text version (TDD §6.3).
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The cursor position (0-based line and UTF-16 column), while the
+    /// editor shows.
+    pub fn cursor_position(&self, cx: &App) -> Option<Position> {
+        let editor = self.editor.as_ref().filter(|_| self.mode.is_split())?;
+        Some(editor.read(cx).cursor_position())
+    }
+
+    /// Open the file at `path`, and scroll to the heading `anchor` if one is
+    /// given. The file loads on the background executor; it is only read
+    /// (F-11). The mode and the split layout stay. Edits of the old file
+    /// are dropped (M0 has no save and no unsaved-changes guard).
+    pub fn open_file(&mut self, path: PathBuf, anchor: Option<String>, cx: &mut Context<Self>) {
+        self.version += 1;
+        let version = self.version;
+        self.parse_task = None;
+        let root = self.root.clone();
+        let load = cx.background_spawn(async move { load_file(path, root.as_deref(), version) });
+        self.load_task = Some(cx.spawn(async move |this, cx| {
+            let loaded = load.await;
+            let _ = this.update(cx, |this, cx| {
+                this.load_task = None;
+                this.show_file(loaded, anchor, cx);
+            });
+        }));
+    }
+
+    fn show_file(&mut self, loaded: LoadedFile, anchor: Option<String>, cx: &mut Context<Self>) {
+        self.preview.update(cx, |preview, cx| {
+            preview.set_document(loaded.path.clone(), loaded.doc, loaded.notice, cx);
+            if let Some(anchor) = anchor {
+                preview.scroll_to_anchor(&anchor, cx);
+            }
+        });
+        self.path = Some(loaded.path);
+        self.read_only = loaded.read_only;
+        self.edited = false;
+        self.pending_text = Some(loaded.text.unwrap_or_default());
+        self.sync_new_editor = true;
+        cx.notify();
+    }
+
+    /// Go to `mode`. A split mode makes the editor if it does not exist,
+    /// and focuses it; Read mode focuses the preview. This never writes to
+    /// disk (F-11).
+    pub fn set_mode(&mut self, mode: ViewMode, window: &mut Window, cx: &mut Context<Self>) {
+        if mode.is_split() {
+            self.last_split = mode;
+            if self.mode == ViewMode::Read {
+                // The preview is where the user was reading.
+                self.sync_new_editor = true;
+            }
+        }
+        self.mode = mode;
+        self.prepare_editor(window, cx);
+        match &self.editor {
+            Some(editor) if mode.is_split() => {
+                editor.update(cx, |editor, cx| editor.focus(window, cx))
+            }
+            _ => window.focus(&self.preview.focus_handle(cx), cx),
+        }
+        cx.notify();
+    }
+
+    /// Go to the next mode (⌘E).
+    pub fn cycle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_mode(self.mode.next(), window, cx);
+    }
+
+    /// The title bar switch "Split": go to the last split mode.
+    pub fn show_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.mode.is_split() {
+            self.set_mode(self.last_split, window, cx);
+        }
+    }
+
+    /// Swap the editor and the preview (⌥⌘E, E-2c). Nothing in Read mode.
+    /// Each pane keeps its size.
+    pub fn swap_sides(&mut self, cx: &mut Context<Self>) {
+        if let Some(layout) = self.layout_mut() {
+            layout.editor_first = !layout.editor_first;
+            cx.notify();
+        }
+    }
+
+    /// Give the editor `editor_fraction` of the two panes (E-2b), within
+    /// the minimum pane size. `panes` is the size of the two panes together
+    /// (the split area without the divider), in points.
+    pub fn resize_split(&mut self, editor_fraction: f32, panes: Pixels, cx: &mut Context<Self>) {
+        let min_pane = match self.mode {
+            ViewMode::SplitHorizontal => layout::MIN_PANE_HEIGHT,
+            _ => layout::MIN_PANE_WIDTH,
+        };
+        let min = min_pane / f32::from(panes);
+        let max = 1. - min;
+        let fraction = if min <= max {
+            editor_fraction.clamp(min, max)
+        } else {
+            // Too small for two panes of the minimum size: half each.
+            DEFAULT_VERTICAL_EDITOR_FRACTION
+        };
+        if let Some(layout) = self.layout_mut() {
+            layout.editor_fraction = fraction;
+            cx.notify();
+        }
+    }
+
+    /// Give the split its default size (a double-click on the divider).
+    /// The side order stays.
+    pub fn reset_split(&mut self, cx: &mut Context<Self>) {
+        let mode = self.mode;
+        if let Some(layout) = self.layout_mut() {
+            layout.editor_fraction = match mode {
+                ViewMode::SplitHorizontal => SplitLayout::HORIZONTAL.editor_fraction,
+                _ => SplitLayout::VERTICAL.editor_fraction,
+            };
+            cx.notify();
+        }
+    }
+
+    fn layout_mut(&mut self) -> Option<&mut SplitLayout> {
+        match self.mode {
+            ViewMode::Read => None,
+            ViewMode::SplitVertical => Some(&mut self.vertical),
+            ViewMode::SplitHorizontal => Some(&mut self.horizontal),
+        }
+    }
+
+    /// Make the editor if a split mode shows and it does not exist, give it
+    /// the text of a new file, and apply the editor settings.
+    fn prepare_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_none() && self.mode.is_split() {
+            self.make_editor(window, cx);
+        }
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let options = EditorOptions::from_settings(cx);
+        let text = self.pending_text.take();
+        let read_only = self.read_only;
+        if text.is_none() && self.editor_options == Some(options) {
+            return;
+        }
+        let set_options = self.editor_options != Some(options);
+        editor.update(cx, |editor, cx| {
+            if let Some(text) = text {
+                // No `Change` event, and the undo history is cleared.
+                editor.set_value(text, window, cx);
+                editor.set_readonly(read_only, cx);
+            }
+            if set_options {
+                editor.set_soft_wrap(options.soft_wrap, window, cx);
+                editor.set_line_number(options.line_numbers, window, cx);
+            }
+        });
+        self.editor_options = Some(options);
+        self.editor_scroll_y = 0.;
+    }
+
+    fn make_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options = EditorOptions::from_settings(cx);
+        let text = self.pending_text.take().unwrap_or_default();
+        let read_only = self.read_only;
+        // Plain text in M0: Markdown source colors (M-7, C-2) come in M1.
+        let editor = cx.new(|cx| {
+            let mut editor = EditorState::new(window, cx)
+                .line_number(options.line_numbers)
+                .soft_wrap(options.soft_wrap)
+                .default_value(text);
+            editor.set_readonly(read_only, cx);
+            editor
+        });
+        self.editor_subscriptions = vec![
+            cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.text_changed(cx);
+                }
+            }),
+            // Cursor moves (status bar) and scrolls (scroll sync).
+            cx.observe(&editor, |this, _, cx| {
+                this.editor_changed(cx);
+                cx.notify();
+            }),
+        ];
+        self.editor = Some(editor);
+        self.editor_options = Some(options);
+        self.editor_scroll_y = 0.;
+    }
+
+    /// The editor text changed: parse the new snapshot after the debounce
+    /// (E-4, TDD §6.3). Typing never waits for the parse.
+    fn text_changed(&mut self, cx: &mut Context<Self>) {
+        let (Some(editor), Some(path)) = (&self.editor, self.path.clone()) else {
+            return;
+        };
+        self.version += 1;
+        self.edited = true;
+        let version = self.version;
+        // A rope clone is cheap (C-1).
+        let text = editor.read(cx).text().clone();
+        let root = self.root.clone();
+        // Dropping the old task cancels a parse that waits.
+        self.parse_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PARSE_DEBOUNCE).await;
+            let doc = cx
+                .background_spawn(async move {
+                    let text = text.to_string();
+                    debug_assert!(!text.contains('\r'), "the editor text has a \\r (C-7)");
+                    parse_preview(&text, version, &path, root.as_deref())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // A result for an old version is dropped.
+                if this.version != version {
+                    return;
+                }
+                this.parse_task = None;
+                this.preview
+                    .update(cx, |preview, cx| preview.update_document(doc, cx));
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Paste guard (C-7, TDD §7.1): text with `"\r"` goes in with `"\n"`
+    /// line endings, as one undo step. Other text pastes as usual.
+    fn paste_guard(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        if !text.contains('\r') {
+            return;
+        }
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let clean = sprig_document::normalize_line_endings(&text).into_owned();
+        editor.update(cx, |editor, cx| editor.replace(clean, window, cx));
+        cx.stop_propagation();
+    }
+
+    fn scroll_sync_on(&self, cx: &App) -> bool {
+        self.mode.is_split() && SettingsStore::global(cx).settings().editor.scroll_sync
+    }
+
+    /// The user scrolls `side`: for a short time, scroll events of the other
+    /// side are not synced back (TDD §9.2).
+    fn drive(&mut self, side: Side, cx: &mut Context<Self>) {
+        self.scroll_driver = Some(side);
+        self.scroll_driver_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SCROLL_DRIVER_HOLD).await;
+            let _ = this.update(cx, |this, _| this.scroll_driver = None);
+        }));
+    }
+
+    /// The editor state changed. If it scrolled, scroll the preview.
+    fn editor_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let editor = editor.read(cx);
+        let (y, laid_out) = (editor.scroll_y_f64(), editor.line_height().is_some());
+        if self.sync_new_editor && laid_out {
+            self.sync_new_editor = false;
+            self.editor_scroll_y = y;
+            if self.scroll_sync_on(cx) {
+                self.drive(Side::Preview, cx);
+                self.sync_editor_to_preview(cx);
+            }
+            return;
+        }
+        if y == self.editor_scroll_y {
+            return;
+        }
+        self.editor_scroll_y = y;
+        if !self.scroll_sync_on(cx) || self.scroll_driver == Some(Side::Preview) {
+            return;
+        }
+        self.drive(Side::Editor, cx);
+        self.sync_preview_to_editor(cx);
+    }
+
+    fn on_preview_event(
+        &mut self,
+        _: Entity<PreviewView>,
+        event: &PreviewEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            PreviewEvent::OpenFile { path, anchor } => cx.emit(DocumentEvent::OpenFile {
+                path: path.clone(),
+                anchor: anchor.clone(),
+            }),
+            PreviewEvent::Scrolled => {
+                if self.editor.is_none()
+                    || !self.scroll_sync_on(cx)
+                    || self.scroll_driver == Some(Side::Editor)
+                {
+                    return;
+                }
+                self.drive(Side::Preview, cx);
+                self.sync_editor_to_preview(cx);
+            }
+        }
+    }
+
+    /// Scroll the preview to the source position at the top of the editor:
+    /// the same fraction of the block (TDD §9.2).
+    fn sync_preview_to_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let editor = editor.read(cx);
+        let Some(line_height) = editor.line_height() else {
+            return;
+        };
+        let top = (-editor.scroll_y_f64()).max(0.) / f64::from(f32::from(line_height));
+        let row = top.floor() as usize;
+        let display = editor.display_map();
+        let line = display.display_row_to_buffer_line(row);
+        let rows = display
+            .buffer_line_to_display_row_range(line)
+            .unwrap_or(row..row + 1);
+        let in_line =
+            (row.saturating_sub(rows.start) as f64 + top.fract()) / rows.len().max(1) as f64;
+        let source_line = line as f64 + in_line;
+        let target = self
+            .preview
+            .read(cx)
+            .document()
+            .item_fraction_at_line(source_line);
+        if let Some((item_ix, fraction)) = target {
+            self.preview.update(cx, |preview, cx| {
+                preview.scroll_to_fraction(item_ix, fraction, cx)
+            });
+        }
+    }
+
+    /// Scroll the editor to the source position at the top of the preview.
+    fn sync_editor_to_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let preview = self.preview.read(cx);
+        let Some(source_line) = preview
+            .scroll_fraction()
+            .and_then(|(ix, fraction)| preview.document().line_at_item_fraction(ix, fraction))
+        else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            let Some(line_height) = editor.line_height() else {
+                return;
+            };
+            let display = editor.display_map();
+            let last_line = display.buffer_line_count().saturating_sub(1);
+            let line = (source_line.floor() as usize).min(last_line);
+            let rows = display
+                .buffer_line_to_display_row_range(line)
+                .unwrap_or_else(|| {
+                    let row = display.buffer_line_to_display_row(line);
+                    row..row + 1
+                });
+            let row = rows.start as f64 + source_line.fract() * rows.len().max(1) as f64;
+            editor.set_scroll_y_f64(-(row * f64::from(f32::from(line_height))), cx);
+        });
+    }
+
+    fn drag_divider(
+        &mut self,
+        event: &DragMoveEvent<DraggedDivider>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.drag(cx).0 != cx.entity_id() {
+            return;
+        }
+        let (bounds, position) = (event.bounds, event.event.position);
+        let (offset, size) = match self.mode {
+            ViewMode::SplitHorizontal => (position.y - bounds.top(), bounds.size.height),
+            _ => (position.x - bounds.left(), bounds.size.width),
+        };
+        // The center of the divider follows the mouse.
+        let offset = offset - px(layout::DIVIDER_HIT_SIZE / 2.);
+        let panes = size - px(layout::DIVIDER_HIT_SIZE);
+        if panes <= px(0.) {
+            return;
+        }
+        let first = offset / panes;
+        let editor_first = self.layout_mut().is_some_and(|layout| layout.editor_first);
+        let fraction = if editor_first { first } else { 1. - first };
+        self.resize_split(fraction, panes, cx);
+    }
+
+    fn render_divider(&self, vertical: bool, cx: &Context<Self>) -> impl IntoElement {
+        let line = cx.theme().border;
+        let entity_id = cx.entity_id();
+        let divider = div()
+            .id("split-divider")
+            .debug_selector(|| "split-divider".into())
+            .flex_none()
+            .flex()
+            .justify_center()
+            .items_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if event.click_count == 2 {
+                        this.reset_split(cx);
+                    }
+                }),
+            )
+            .on_drag(DraggedDivider(entity_id), |drag, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| drag.clone())
+            });
+        if vertical {
+            divider
+                .w(px(layout::DIVIDER_HIT_SIZE))
+                .h_full()
+                .cursor_col_resize()
+                .child(div().w(px(layout::DIVIDER_LINE_SIZE)).h_full().bg(line))
+        } else {
+            divider
+                .h(px(layout::DIVIDER_HIT_SIZE))
+                .w_full()
+                .cursor_row_resize()
+                .child(div().h(px(layout::DIVIDER_LINE_SIZE)).w_full().bg(line))
+        }
+    }
+
+    fn render_editor(&self, editor: &Entity<EditorState>, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .id("editor-pane")
+            .debug_selector(|| "editor-pane".into())
+            .size_full()
+            .capture_action(cx.listener(Self::paste_guard))
+            .bg(cx.theme().background)
+            .child(
+                // No input box look (fill, border, corners): the pane is
+                // the editor.
+                Editor::new(editor)
+                    .h_full()
+                    .appearance(false)
+                    .readonly(self.read_only),
+            )
+    }
+}
+
+impl Render for DocumentView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prepare_editor(window, cx);
+        let root = div()
+            .id("document")
+            .track_focus(&self.focus_handle)
+            .size_full();
+        let (Some(editor), Some(layout)) = (self.editor.clone(), self.layout_mut().copied()) else {
+            return root.child(self.preview.clone());
+        };
+        let vertical = self.mode == ViewMode::SplitVertical;
+        let editor_pane = div()
+            .id("editor")
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(self.render_editor(&editor, cx));
+        let preview_pane = div()
+            .id("preview-pane")
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(self.preview.clone());
+        let (first, second, first_fraction) = if layout.editor_first {
+            (editor_pane, preview_pane, layout.editor_fraction)
+        } else {
+            (preview_pane, editor_pane, 1. - layout.editor_fraction)
+        };
+        // The panes share the space next to the divider by their fractions.
+        let pane = |mut pane: gpui::Stateful<gpui::Div>, fraction: f32| {
+            let style = pane.style();
+            style.flex_grow = Some(fraction);
+            style.flex_shrink = Some(1.);
+            style.flex_basis = Some(relative(0.).into());
+            if vertical {
+                pane.h_full()
+            } else {
+                pane.w_full()
+            }
+        };
+        let first = pane(first, first_fraction);
+        let second = pane(second, 1. - first_fraction);
+        let split = if vertical {
+            h_flex().child(first)
+        } else {
+            v_flex().child(first)
+        };
+        let split = split
+            .id("split")
+            .size_full()
+            .on_drag_move(cx.listener(Self::drag_divider))
+            .child(self.render_divider(vertical, cx))
+            .child(second);
+        root.child(split)
+    }
+}

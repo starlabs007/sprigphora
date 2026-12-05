@@ -10,6 +10,17 @@ pub const SIDEBAR_WIDTH: f32 = 240.;
 /// content area must hold two of them side by side.
 pub const MIN_PANE_WIDTH: f32 = 240.;
 
+/// Smallest height of one pane in a horizontal split (E-2b). Two of them
+/// and the divider fit in [`MIN_CONTENT_HEIGHT`].
+pub const MIN_PANE_HEIGHT: f32 = 120.;
+
+/// Width (vertical split) or height (horizontal split) of the area of the
+/// split divider that the user can drag (E-2b).
+pub const DIVIDER_HIT_SIZE: f32 = 6.;
+
+/// Width of the line that the split divider draws.
+pub const DIVIDER_LINE_SIZE: f32 = 1.;
+
 /// Smallest height of the content area. Enough for some lines of text and
 /// for the two panes of a horizontal split (E-2b).
 pub const MIN_CONTENT_HEIGHT: f32 = 320.;
@@ -25,6 +36,9 @@ pub const BAR_PADDING_X: f32 = 8.;
 
 /// Space between items in a bar.
 pub const BAR_GAP: f32 = 6.;
+
+/// Space between the items of the status bar (view mode, cursor, edited).
+pub const STATUS_ITEM_GAP: f32 = 12.;
 
 /// Height of one row of the file tree.
 pub const TREE_ROW_HEIGHT: f32 = 24.;
@@ -66,6 +80,9 @@ pub const TITLE_BAR_HEIGHT: f32 = 34.;
 
 /// Smallest width of a window: the sidebar and two split panes side by side.
 pub const MIN_WINDOW_WIDTH: f32 = SIDEBAR_WIDTH + MAX_PANES_SIDE_BY_SIDE * MIN_PANE_WIDTH;
+
+// Two panes of a horizontal split and the divider fit in the content area.
+const _: () = assert!(2. * MIN_PANE_HEIGHT + DIVIDER_HIT_SIZE <= MIN_CONTENT_HEIGHT);
 
 /// Smallest height of a window: the title bar, the content area and the
 /// status bar.

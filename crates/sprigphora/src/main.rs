@@ -11,6 +11,8 @@ mod preview_flow_tests;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
+mod split_flow_tests;
+#[cfg(test)]
 mod theme_tests;
 #[cfg(test)]
 mod tree_flow_tests;

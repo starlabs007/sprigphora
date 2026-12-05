@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use gpui::{
     App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Selectable as _, TitleBar,
@@ -17,10 +17,13 @@ use gpui_component::{
 use sprig_workspace::Workspace;
 
 use crate::{
-    actions::{OpenFolder, OpenFolderPaths, OpenSettings, ToggleSidebar},
+    actions::{
+        CycleViewMode, OpenFolder, OpenFolderPaths, OpenSettings, SwapSplitSides, ToggleSidebar,
+    },
+    document_view::{DocumentEvent, DocumentView, ViewMode},
     file_tree::{FileTreeEvent, FileTreeView},
     layout,
-    preview::{LoadedFile, PreviewEvent, PreviewView, load_file},
+    preview::PreviewView,
     settings::{SettingsProblem, SettingsStore},
     strings,
     theme::ThemeStore,
@@ -54,12 +57,8 @@ pub struct WorkspaceView {
     root: Option<PathBuf>,
     workspace: Option<Entity<Workspace>>,
     file_tree: Option<Entity<FileTreeView>>,
-    /// The preview of the open file (Read mode, E-1), once a file is open.
-    preview: Option<Entity<PreviewView>>,
-    /// The load of the file that opens now. A new open drops the old one.
-    load_task: Option<Task<()>>,
-    /// Version of the last document load (TDD §6.3).
-    doc_version: u64,
+    /// The open document (preview and editor), once a file is open.
+    document: Option<Entity<DocumentView>>,
     sidebar_visible: bool,
     sidebar_panel: SidebarPanel,
     focus_handle: FocusHandle,
@@ -87,9 +86,7 @@ impl WorkspaceView {
             root: None,
             workspace: None,
             file_tree: None,
-            preview: None,
-            load_task: None,
-            doc_version: 0,
+            document: None,
             sidebar_visible: true,
             sidebar_panel: SidebarPanel::default(),
             focus_handle,
@@ -130,9 +127,14 @@ impl WorkspaceView {
         self.file_tree.as_ref()
     }
 
+    /// The open document, once a file is open.
+    pub fn document(&self) -> Option<&Entity<DocumentView>> {
+        self.document.as_ref()
+    }
+
     /// The preview of the open file, once a file is open.
-    pub fn preview(&self) -> Option<&Entity<PreviewView>> {
-        self.preview.as_ref()
+    pub fn preview(&self, cx: &App) -> Option<Entity<PreviewView>> {
+        Some(self.document.as_ref()?.read(cx).preview().clone())
     }
 
     /// A file was opened in the tree.
@@ -147,19 +149,19 @@ impl WorkspaceView {
     }
 
     /// A link in the preview opens another file (M-6).
-    fn on_preview_event(
+    fn on_document_event(
         &mut self,
-        _: Entity<PreviewView>,
-        event: &PreviewEvent,
+        _: Entity<DocumentView>,
+        event: &DocumentEvent,
         cx: &mut Context<Self>,
     ) {
-        let PreviewEvent::OpenFile { path, anchor } = event;
+        let DocumentEvent::OpenFile { path, anchor } = event;
         self.open_file(path.clone(), anchor.clone(), cx);
     }
 
-    /// Open the file at `path` in the content area, in Read mode (E-1), and
-    /// scroll to the heading `anchor` if one is given. M0 has no tabs: the
-    /// file takes the place of the open one. The file loads on the
+    /// Open the file at `path` in the content area and scroll to the heading
+    /// `anchor` if one is given. M0 has no tabs: the file takes the place of
+    /// the open one, in the same view mode. The file loads on the
     /// background executor; it is only read (F-11).
     pub fn open_file(&mut self, path: PathBuf, anchor: Option<String>, cx: &mut Context<Self>) {
         if let Some(workspace) = &self.workspace {
@@ -168,36 +170,32 @@ impl WorkspaceView {
                 cx.notify();
             });
         }
-        self.doc_version += 1;
-        let version = self.doc_version;
-        let root = self.root.clone();
-        let load = cx.background_spawn(async move { load_file(path, root.as_deref(), version) });
-        self.load_task = Some(cx.spawn(async move |this, cx| {
-            let loaded = load.await;
-            let _ = this.update(cx, |this, cx| {
-                this.load_task = None;
-                this.show_file(loaded, anchor, cx);
-            });
-        }));
-    }
-
-    fn show_file(&mut self, loaded: LoadedFile, anchor: Option<String>, cx: &mut Context<Self>) {
-        let preview = match &self.preview {
-            Some(preview) => preview.clone(),
+        let document = match &self.document {
+            Some(document) => document.clone(),
             None => {
-                let preview = cx.new(PreviewView::new);
-                cx.subscribe(&preview, Self::on_preview_event).detach();
-                self.preview = Some(preview.clone());
-                preview
+                let root = self.root.clone();
+                let document = cx.new(|cx| DocumentView::new(root, cx));
+                cx.subscribe(&document, Self::on_document_event).detach();
+                // Mode, cursor and "edited" show in the title and status bar.
+                cx.observe(&document, |_, _, cx| cx.notify()).detach();
+                self.document = Some(document.clone());
+                document
             }
         };
-        preview.update(cx, |preview, cx| {
-            preview.set_document(loaded.path, loaded.doc, loaded.notice, cx);
-            if let Some(anchor) = anchor {
-                preview.scroll_to_anchor(&anchor, cx);
-            }
-        });
+        document.update(cx, |document, cx| document.open_file(path, anchor, cx));
         cx.notify();
+    }
+
+    fn cycle_view_mode(&mut self, _: &CycleViewMode, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(document) = &self.document {
+            document.update(cx, |document, cx| document.cycle_mode(window, cx));
+        }
+    }
+
+    fn swap_split_sides(&mut self, _: &SwapSplitSides, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(document) = &self.document {
+            document.update(cx, |document, cx| document.swap_sides(cx));
+        }
     }
 
     /// Whether the left sidebar is visible.
@@ -230,7 +228,41 @@ impl WorkspaceView {
         }
     }
 
-    fn render_title_bar(&self) -> impl IntoElement {
+    /// The mode switch of the title bar (Read | Split), once a file is open.
+    fn render_mode_switch(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let document = self.document.clone()?;
+        let mode = document.read(cx).mode();
+        let read = document.clone();
+        Some(
+            h_flex()
+                .id("mode-switch")
+                .gap(px(layout::BAR_GAP))
+                .child(
+                    div().debug_selector(|| "mode-read".into()).child(
+                        Button::new("mode-read")
+                            .ghost()
+                            .label(strings::MODE_SWITCH_READ)
+                            .selected(mode == ViewMode::Read)
+                            .on_click(move |_, window, cx| {
+                                read.update(cx, |doc, cx| doc.set_mode(ViewMode::Read, window, cx));
+                            }),
+                    ),
+                )
+                .child(
+                    div().debug_selector(|| "mode-split".into()).child(
+                        Button::new("mode-split")
+                            .ghost()
+                            .label(strings::MODE_SWITCH_SPLIT)
+                            .selected(mode.is_split())
+                            .on_click(move |_, window, cx| {
+                                document.update(cx, |doc, cx| doc.show_split(window, cx));
+                            }),
+                    ),
+                ),
+        )
+    }
+
+    fn render_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let breadcrumb = self
             .root
             .as_deref()
@@ -242,8 +274,7 @@ impl WorkspaceView {
                 .justify_between()
                 .pr(px(layout::BAR_PADDING_X))
                 .child(div().id("breadcrumb").children(breadcrumb))
-                // Place for the mode switch (Read | Split, M0-08).
-                .child(div().id("mode-switch")),
+                .children(self.render_mode_switch(cx)),
         )
     }
 
@@ -284,8 +315,8 @@ impl WorkspaceView {
     fn render_content(&self, cx: &Context<Self>) -> impl IntoElement {
         let content = div().id("content").flex_1().min_w_0().h_full();
         if self.root.is_some() {
-            // Tabs come with M1, the split modes with M0-08.
-            return content.children(self.preview.clone());
+            // Tabs come with M1.
+            return content.children(self.document.clone());
         }
         let muted = cx.theme().muted_foreground;
         content.child(
@@ -336,7 +367,12 @@ impl WorkspaceView {
 
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        // Cursor position (line, column) comes with the editor (M0-08).
+        let document = self.document.as_ref().map(|document| document.read(cx));
+        let mode = document.map_or(ViewMode::Read, DocumentView::mode);
+        let cursor = document
+            .and_then(|document| document.cursor_position(cx))
+            .map(|pos| strings::cursor_position(pos.line as usize + 1, pos.character as usize + 1));
+        let edited = document.is_some_and(DocumentView::is_edited);
         StatusBar::new()
             .h(px(layout::STATUS_BAR_HEIGHT))
             .px(px(layout::BAR_PADDING_X))
@@ -344,7 +380,22 @@ impl WorkspaceView {
             .border_t_1()
             .border_color(theme.status_bar_border)
             .text_color(theme.muted_foreground)
-            .left(div().id("view-mode").child(strings::VIEW_MODE_READ))
+            .left(
+                h_flex()
+                    .gap(px(layout::STATUS_ITEM_GAP))
+                    .child(div().id("view-mode").child(mode.label()))
+                    .when_some(cursor, |bar, cursor| {
+                        bar.child(div().id("cursor-position").child(cursor))
+                    })
+                    .when(edited, |bar| {
+                        bar.child(
+                            div()
+                                .id("edited")
+                                .debug_selector(|| "edited".into())
+                                .child(strings::NOT_SAVED),
+                        )
+                    }),
+            )
             .when_some(self.render_settings_status(cx), |bar, status| {
                 bar.right(status)
             })
@@ -367,13 +418,18 @@ impl Render for WorkspaceView {
             .id("workspace")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::toggle_sidebar))
+            // Enabled only when a file is open (menu items too).
+            .when(self.document.is_some(), |this| {
+                this.on_action(cx.listener(Self::cycle_view_mode))
+                    .on_action(cx.listener(Self::swap_split_sides))
+            })
             .on_drop(cx.listener(Self::drop_paths))
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .size_full()
             // Opaque in M0. The translucent backdrop is A-10 (v1.1).
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(self.render_title_bar())
+            .child(self.render_title_bar(cx))
             .child(
                 h_flex()
                     .id("body")

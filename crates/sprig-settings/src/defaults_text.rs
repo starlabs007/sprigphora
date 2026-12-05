@@ -4,8 +4,8 @@
 use crate::{
     CONTENT_WIDTH_RANGE, DEFAULT_EDITOR_FONT_FAMILY, DEFAULT_EDITOR_FONT_SIZE,
     DEFAULT_LINE_NUMBERS, DEFAULT_PREVIEW_CONTENT_WIDTH, DEFAULT_PREVIEW_FONT_FAMILY,
-    DEFAULT_PREVIEW_FONT_SIZE, DEFAULT_SOFT_WRAP, DEFAULT_UI_FONT_FAMILY, DEFAULT_UI_FONT_SIZE,
-    FONT_SIZE_RANGE, SYSTEM_FONT, Settings,
+    DEFAULT_PREVIEW_FONT_SIZE, DEFAULT_SCROLL_SYNC, DEFAULT_SOFT_WRAP, DEFAULT_UI_FONT_FAMILY,
+    DEFAULT_UI_FONT_SIZE, FONT_SIZE_RANGE, SYSTEM_FONT, Settings,
 };
 
 /// Text of a new `settings.json`. The app writes it only when the user opens
@@ -57,7 +57,10 @@ pub fn default_settings_text() -> String {
     // Wrap long lines at the edge of the pane.
     "soft_wrap": {DEFAULT_SOFT_WRAP},
     // Show line numbers next to the text.
-    "line_numbers": {DEFAULT_LINE_NUMBERS}
+    "line_numbers": {DEFAULT_LINE_NUMBERS},
+    // In a split mode, scroll the preview with the editor, and the editor
+    // with the preview.
+    "scroll_sync": {DEFAULT_SCROLL_SYNC}
   }},
 
   // The rendered preview.

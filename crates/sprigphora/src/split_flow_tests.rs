@@ -1,0 +1,463 @@
+//! UI flows of the split modes (issue #27, TDD §13.2 flows 6 and 7): mode
+//! cycle ⌘E, swap ⌥⌘E, divider drag and reset, the preview update after an
+//! edit (E-4), the Paste guard (C-7), scroll sync (E-3), and no write to
+//! disk (F-11).
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+use gpui::{
+    ClipboardItem, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, point, px,
+};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, Entity};
+use sprig_ui::{
+    DocumentView, PreviewView, SplitLayout, ViewMode, WorkspaceView,
+    document_view::{PARSE_DEBOUNCE, SCROLL_DRIVER_HOLD},
+};
+use tempfile::TempDir;
+
+use crate::app::{AppPaths, init_with, open_folders, open_workspace_window};
+
+/// A document with many blocks, so that both panes can scroll.
+fn long_text() -> String {
+    let mut text = String::from("# Top\n\nFirst paragraph.\n\n");
+    for n in 0..60 {
+        text.push_str(&format!(
+            "## Part {n}\n\nText {n}, line one.\nLine two.\n\n"
+        ));
+    }
+    text
+}
+
+/// Bytes and modification time of every file below `root`.
+fn disk_state(root: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
+    let mut files: Vec<_> = sprig_workspace::walk_files(root)
+        .into_iter()
+        .map(|p| {
+            let path = root.join(&p);
+            let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+            (p, fs::read(&path).unwrap(), mtime)
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+struct Flow {
+    _dirs: [TempDir; 2],
+    handle: AnyWindowHandle,
+    view: Entity<WorkspaceView>,
+    root: PathBuf,
+}
+
+/// Open a workspace with `doc.md` (`text`) and open the file.
+fn open(text: &str, cx: &mut TestAppContext) -> Flow {
+    open_with_settings(text, "{}", cx)
+}
+
+/// As [`open`], with `settings` as the text of the settings file.
+fn open_with_settings(text: &str, settings: &str, cx: &mut TestAppContext) -> Flow {
+    let dir = tempfile::tempdir().unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let settings_path = support.path().join("settings.json");
+    fs::write(&settings_path, settings).unwrap();
+    fs::write(dir.path().join("doc.md"), text).unwrap();
+    let paths = AppPaths {
+        settings: Some(settings_path),
+        default_settings: None,
+    };
+    cx.update(|cx| init_with(paths, cx));
+    let (handle, view) = cx
+        .update(|cx| open_workspace_window(None, cx))
+        .expect("the window opens");
+    cx.update(|cx| open_folders(vec![dir.path().to_path_buf()], cx));
+    cx.run_until_parked();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let path = root.join("doc.md");
+    view.update(cx, |view, cx| view.open_file(path, None, cx));
+    let flow = Flow {
+        _dirs: [dir, support],
+        handle,
+        view,
+        root,
+    };
+    flow.draw(cx);
+    flow
+}
+
+impl Flow {
+    fn draw(&self, cx: &mut TestAppContext) {
+        cx.run_until_parked();
+        cx.update(|cx| {
+            self.handle
+                .update(cx, |_, window, cx| window.render_frame(cx))
+                .unwrap()
+        });
+        cx.run_until_parked();
+    }
+
+    fn document(&self, cx: &TestAppContext) -> Entity<DocumentView> {
+        cx.read(|cx| self.view.read(cx).document().cloned())
+            .expect("a file is open")
+    }
+
+    fn preview(&self, cx: &TestAppContext) -> Entity<PreviewView> {
+        cx.read(|cx| self.view.read(cx).preview(cx))
+            .expect("a file is open")
+    }
+
+    fn mode(&self, cx: &TestAppContext) -> ViewMode {
+        let document = self.document(cx);
+        cx.read(|cx| document.read(cx).mode())
+    }
+
+    fn keys(&self, keys: &str, cx: &mut TestAppContext) {
+        cx.simulate_keystrokes(self.handle, keys);
+        self.draw(cx);
+    }
+
+    fn visual(&self, cx: &TestAppContext) -> VisualTestContext {
+        VisualTestContext::from_window(self.handle, cx)
+    }
+
+    fn editor_text(&self, cx: &TestAppContext) -> String {
+        let document = self.document(cx);
+        cx.read(|cx| {
+            let editor = document.read(cx).editor().expect("the editor exists");
+            editor.read(cx).text().to_string()
+        })
+    }
+
+    /// Put the editor cursor at the end of the text.
+    fn cursor_to_end(&self, cx: &mut TestAppContext) {
+        let document = self.document(cx);
+        let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+        editor.update(cx, |editor, cx| {
+            let end = editor.text().len();
+            editor.set_selected_range(end..end, cx);
+        });
+    }
+
+    /// Debug text of every preview item.
+    fn preview_items(&self, cx: &TestAppContext) -> Vec<String> {
+        let preview = self.preview(cx);
+        cx.read(|cx| {
+            preview
+                .read(cx)
+                .document()
+                .items
+                .iter()
+                .map(|item| format!("{:?}", item.node))
+                .collect()
+        })
+    }
+
+    fn divider(&self, cx: &TestAppContext) -> gpui::Bounds<gpui::Pixels> {
+        self.visual(cx)
+            .debug_bounds("split-divider")
+            .expect("the divider shows")
+    }
+
+    fn layout(&self, cx: &TestAppContext) -> SplitLayout {
+        let document = self.document(cx);
+        cx.read(|cx| match document.read(cx).mode() {
+            ViewMode::SplitHorizontal => document.read(cx).horizontal_layout(),
+            _ => document.read(cx).vertical_layout(),
+        })
+    }
+}
+
+#[gpui::test]
+fn mode_cycle_swap_and_divider(cx: &mut TestAppContext) {
+    let flow = open(&long_text(), cx);
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+    let document = flow.document(cx);
+    assert!(cx.read(|cx| document.read(cx).editor().is_none()));
+
+    // ⌘E: vertical split, editor left at 50 % (E-2).
+    flow.keys("cmd-e", cx);
+    assert_eq!(flow.mode(cx), ViewMode::SplitVertical);
+    assert_eq!(flow.layout(cx), SplitLayout::VERTICAL);
+    assert_eq!(flow.editor_text(cx), long_text());
+    let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+    let editor_x = |flow: &Flow, cx: &TestAppContext| {
+        flow.visual(cx)
+            .debug_bounds("split-divider")
+            .unwrap()
+            .left()
+    };
+    let divider_left = editor_x(&flow, cx);
+
+    // ⌥⌘E: the preview goes left (E-2c); the sizes stay.
+    flow.keys("alt-cmd-e", cx);
+    assert!(!flow.layout(cx).editor_first);
+    assert_eq!(editor_x(&flow, cx), divider_left);
+
+    // Drag the divider 100 points to the right: the preview (left) grows.
+    let start = flow.divider(cx).center();
+    let size = flow.layout(cx).editor_fraction;
+    let mut visual = flow.visual(cx);
+    visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    // The first move starts the drag; the next moves resize.
+    visual.simulate_mouse_move(
+        point(start.x + px(50.), start.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.simulate_mouse_move(
+        point(start.x + px(100.), start.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.simulate_mouse_up(
+        point(start.x + px(100.), start.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    flow.draw(cx);
+    assert!(flow.layout(cx).editor_fraction < size);
+    let moved = flow.divider(cx).center().x - start.x;
+    assert!((moved - px(100.)).abs() < px(2.), "divider moved {moved:?}");
+
+    // A drag to the right edge of the window stops at the minimum editor
+    // width (E-2b).
+    let start = flow.divider(cx).center();
+    let right_edge = flow.visual(cx).debug_bounds("editor-pane").unwrap().right() - px(1.);
+    let mut visual = flow.visual(cx);
+    visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    // The first move starts the drag; the next moves resize.
+    visual.simulate_mouse_move(
+        point(start.x + px(10.), start.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.simulate_mouse_move(
+        point(right_edge, start.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.simulate_mouse_up(
+        point(right_edge, start.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    flow.draw(cx);
+    let editor_bounds = flow.visual(cx).debug_bounds("editor-pane").unwrap();
+    assert!(
+        (editor_bounds.size.width - px(sprig_ui::layout::MIN_PANE_WIDTH)).abs() < px(1.),
+        "editor width {:?}",
+        editor_bounds.size.width
+    );
+
+    // Double-click: back to 50 %, the side order stays.
+    let center = flow.divider(cx).center();
+    flow.visual(cx).simulate_event(MouseDownEvent {
+        position: center,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    flow.visual(cx)
+        .simulate_mouse_up(center, MouseButton::Left, Modifiers::none());
+    flow.draw(cx);
+    assert_eq!(
+        flow.layout(cx),
+        SplitLayout {
+            editor_first: false,
+            ..SplitLayout::VERTICAL
+        }
+    );
+
+    // ⌘E: horizontal split, preview on top at 30 % (E-2a).
+    flow.keys("cmd-e", cx);
+    assert_eq!(flow.mode(cx), ViewMode::SplitHorizontal);
+    assert_eq!(flow.layout(cx), SplitLayout::HORIZONTAL);
+    let divider = flow.divider(cx);
+    assert!(divider.size.width > divider.size.height);
+
+    // ⌘E: back to Read; the editor is kept with its text (TDD §9.3).
+    flow.keys("cmd-e", cx);
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+    assert!(flow.visual(cx).debug_bounds("split-divider").is_none());
+    let kept = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+    assert_eq!(kept, editor);
+    // The vertical split remembers its swapped order.
+    flow.keys("cmd-e", cx);
+    assert!(!flow.layout(cx).editor_first);
+}
+
+#[gpui::test]
+fn title_bar_switch(cx: &mut TestAppContext) {
+    let flow = open("# Hi\n", cx);
+    let click = |selector: &'static str, cx: &mut TestAppContext| {
+        let mut visual = flow.visual(cx);
+        let button = visual.debug_bounds(selector).expect("the switch shows");
+        visual.simulate_click(button.center(), Modifiers::none());
+        flow.draw(cx);
+    };
+    click("mode-split", cx);
+    assert_eq!(flow.mode(cx), ViewMode::SplitVertical);
+    // "Split" in a split mode keeps the mode.
+    flow.keys("cmd-e", cx);
+    click("mode-split", cx);
+    assert_eq!(flow.mode(cx), ViewMode::SplitHorizontal);
+    click("mode-read", cx);
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+    // "Split" goes back to the last split mode.
+    click("mode-split", cx);
+    assert_eq!(flow.mode(cx), ViewMode::SplitHorizontal);
+}
+
+#[gpui::test]
+fn typing_updates_the_preview_after_the_debounce(cx: &mut TestAppContext) {
+    let text = "# Title\n\nFirst paragraph.\n";
+    let flow = open(text, cx);
+    flow.keys("cmd-e", cx);
+    flow.cursor_to_end(cx);
+    let document = flow.document(cx);
+    let before = flow.preview_items(cx);
+    assert_eq!(before.len(), 2);
+
+    // Type; the preview waits for 100 ms of no edits (E-4).
+    flow.visual(cx).simulate_input("\nAdded");
+    assert!(cx.read(|cx| document.read(cx).is_edited()));
+    cx.executor().advance_clock(PARSE_DEBOUNCE / 2);
+    cx.run_until_parked();
+    // A new edit before the debounce ends drops the waiting parse.
+    flow.visual(cx).simulate_input(" text");
+    cx.executor()
+        .advance_clock(PARSE_DEBOUNCE - Duration::from_millis(10));
+    cx.run_until_parked();
+    assert_eq!(flow.preview_items(cx), before, "no parse yet");
+
+    cx.executor().advance_clock(Duration::from_millis(10));
+    flow.draw(cx);
+    let after = flow.preview_items(cx);
+    assert_eq!(after.len(), 3, "{after:?}");
+    assert!(after[2].contains("Added text"), "{after:?}");
+    // The heading item did not change, so it was kept.
+    assert_eq!(after[0], before[0]);
+}
+
+#[gpui::test]
+fn paste_with_crlf_inserts_lf(cx: &mut TestAppContext) {
+    let flow = open("a\n", cx);
+    flow.keys("cmd-e", cx);
+    flow.cursor_to_end(cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("p\r\nq\rr".into()));
+    flow.keys("cmd-v", cx);
+    assert_eq!(flow.editor_text(cx), "a\np\nq\nr");
+    // One undo step.
+    flow.keys("cmd-z", cx);
+    assert_eq!(flow.editor_text(cx), "a\n");
+    // Text with no "\r" pastes as usual.
+    cx.write_to_clipboard(ClipboardItem::new_string("plain".into()));
+    flow.keys("cmd-v", cx);
+    assert_eq!(flow.editor_text(cx), "a\nplain");
+}
+
+#[gpui::test]
+fn read_only_file_has_a_read_only_editor(cx: &mut TestAppContext) {
+    let flow = open("a\r\nb\nc\n", cx);
+    flow.keys("cmd-e", cx);
+    flow.cursor_to_end(cx);
+    flow.visual(cx).simulate_input("x");
+    cx.write_to_clipboard(ClipboardItem::new_string("p\r\nq".into()));
+    flow.keys("cmd-v", cx);
+    assert_eq!(flow.editor_text(cx), "a\nb\nc\n");
+    let document = flow.document(cx);
+    assert!(!cx.read(|cx| document.read(cx).is_edited()));
+}
+
+#[gpui::test]
+fn scroll_sync_both_ways(cx: &mut TestAppContext) {
+    let flow = open(&long_text(), cx);
+    flow.keys("cmd-e", cx);
+    let document = flow.document(cx);
+    let preview = flow.preview(cx);
+    let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+    let anchor =
+        |name: &str, cx: &TestAppContext| cx.read(|cx| preview.read(cx).document().anchors[name]);
+
+    // Preview → editor: the heading "Part 20" at the top of the preview puts
+    // its source line at the top of the editor.
+    let part_20 = anchor("part-20", cx);
+    preview.update(cx, |preview, cx| preview.scroll_to_item(part_20, cx));
+    flow.draw(cx);
+    flow.draw(cx);
+    let line_of = |item: usize, cx: &TestAppContext| {
+        cx.read(|cx| preview.read(cx).document().items[item].lines.start)
+    };
+    let top_line = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            let editor = editor.read(cx);
+            let line_height = f64::from(f32::from(editor.line_height().unwrap()));
+            let row = (-editor.scroll_y_f64() / line_height).round() as usize;
+            editor.display_map().display_row_to_buffer_line(row) as u32
+        })
+    };
+    assert_eq!(top_line(cx), line_of(part_20, cx));
+
+    // Editor → preview, after the hold time of the preview as driver.
+    cx.executor().advance_clock(SCROLL_DRIVER_HOLD);
+    cx.run_until_parked();
+    let part_40 = anchor("part-40", cx);
+    let line = line_of(part_40, cx);
+    // The user scrolls the editor with the wheel.
+    let distance = cx.read(|cx| {
+        let editor = editor.read(cx);
+        let line_height = f64::from(f32::from(editor.line_height().unwrap()));
+        let row = editor
+            .display_map()
+            .buffer_line_to_display_row(line as usize);
+        row as f64 * line_height + editor.scroll_y_f64()
+    });
+    let pane = flow.visual(cx).debug_bounds("editor-pane").unwrap();
+    flow.visual(cx).simulate_event(ScrollEvent {
+        position: pane.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-(distance as f32)))),
+        ..ScrollEvent::default()
+    });
+    flow.draw(cx);
+    flow.draw(cx);
+    let top = cx.read(|cx| preview.read(cx).scroll_top());
+    assert_eq!(top.item_ix, part_40);
+    assert!(top.offset_in_item.abs() < px(1.), "{top:?}");
+}
+
+#[gpui::test]
+fn scroll_sync_off_in_settings(cx: &mut TestAppContext) {
+    let flow = open_with_settings(&long_text(), r#"{"editor": {"scroll_sync": false}}"#, cx);
+    flow.keys("cmd-e", cx);
+    let preview = flow.preview(cx);
+    let document = flow.document(cx);
+    let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+    let part_20 = cx.read(|cx| preview.read(cx).document().anchors["part-20"]);
+    preview.update(cx, |preview, cx| preview.scroll_to_item(part_20, cx));
+    flow.draw(cx);
+    assert_eq!(cx.read(|cx| editor.read(cx).scroll_y_f64()), 0.);
+}
+
+#[gpui::test]
+fn modes_edits_and_scrolls_never_write(cx: &mut TestAppContext) {
+    let flow = open(&long_text(), cx);
+    let before = disk_state(&flow.root);
+    flow.keys("cmd-e", cx);
+    flow.cursor_to_end(cx);
+    flow.visual(cx).simulate_input("typed");
+    cx.executor().advance_clock(PARSE_DEBOUNCE);
+    flow.draw(cx);
+    let preview = flow.preview(cx);
+    preview.update(cx, |preview, cx| preview.scroll_to_item(30, cx));
+    flow.draw(cx);
+    flow.keys("alt-cmd-e cmd-e", cx);
+    flow.keys("cmd-e", cx);
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+    assert_eq!(disk_state(&flow.root), before);
+}

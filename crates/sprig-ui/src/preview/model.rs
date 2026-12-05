@@ -280,6 +280,33 @@ impl PreviewDoc {
             .saturating_sub(1)
     }
 
+    /// Scroll sync (E-3, TDD §9.2): the item that shows source position
+    /// `line` (a line number with a fraction for the part of the line), and
+    /// how far into the item it is, from 0 to 1. A position in the blank
+    /// lines after an item is at the end of that item. `None` if the
+    /// document has no items.
+    pub fn item_fraction_at_line(&self, line: f64) -> Option<(usize, f32)> {
+        if self.items.is_empty() {
+            return None;
+        }
+        let ix = self
+            .items
+            .partition_point(|item| f64::from(item.lines.start) <= line)
+            .saturating_sub(1);
+        let lines = &self.items[ix].lines;
+        let len = f64::from(lines.end.saturating_sub(lines.start).max(1));
+        let fraction = ((line - f64::from(lines.start)) / len).clamp(0., 1.);
+        Some((ix, fraction as f32))
+    }
+
+    /// Scroll sync, the other way: the source position (a line number with
+    /// a fraction) at `fraction` (0 to 1) of the item at `item_ix`.
+    pub fn line_at_item_fraction(&self, item_ix: usize, fraction: f32) -> Option<f64> {
+        let lines = &self.items.get(item_ix)?.lines;
+        let len = f64::from(lines.end.saturating_sub(lines.start));
+        Some(f64::from(lines.start) + len * f64::from(fraction.clamp(0., 1.)))
+    }
+
     /// The item in this document that is the same block as `old` of an
     /// older version: the item with the same source text that starts
     /// nearest to the old line. If no item has the same text (the block
@@ -765,6 +792,28 @@ mod tests {
             },
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn scroll_sync_maps_lines_to_items_and_back() {
+        // Lines: 0 "# A", 1 "", 2..=5 paragraph (4 lines), 6 "", 7 "b".
+        let doc = preview("# A\n\nl1\nl2\nl3\nl4\n\nb\n");
+        assert_eq!(doc.items.len(), 3);
+        assert_eq!(doc.item_fraction_at_line(0.), Some((0, 0.)));
+        assert_eq!(doc.item_fraction_at_line(3.), Some((1, 0.25)));
+        // A blank line after an item is at its end.
+        assert_eq!(doc.item_fraction_at_line(6.5), Some((1, 1.)));
+        assert_eq!(doc.item_fraction_at_line(7.), Some((2, 0.)));
+        assert_eq!(doc.line_at_item_fraction(1, 0.25), Some(3.));
+        assert_eq!(doc.line_at_item_fraction(1, 1.), Some(6.));
+        assert_eq!(doc.line_at_item_fraction(3, 0.), None);
+        assert_eq!(PreviewDoc::default().item_fraction_at_line(0.), None);
+    }
+
+    #[test]
+    fn scroll_sync_before_the_first_item_is_its_top() {
+        let doc = preview("\n\n# A\n");
+        assert_eq!(doc.item_fraction_at_line(0.), Some((0, 0.)));
     }
 
     #[test]

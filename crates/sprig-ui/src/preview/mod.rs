@@ -18,7 +18,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme as _, scroll::ScrollableElement as _, v_flex};
 
-pub use load::{LoadedFile, load_file};
+pub use load::{LoadedFile, load_file, parse_preview};
 pub use model::{
     ImageRef, ImageSource, Item, Link, LinkTarget, ListItem, MARKDOWN_EXTENSIONS, Marker, Node,
     PreviewDoc, RichText, Segment, Span,
@@ -37,6 +37,9 @@ pub enum PreviewEvent {
         /// The heading anchor, without `#`.
         anchor: Option<String>,
     },
+    /// The view scrolled: by the user (wheel, scrollbar) or by a call. A
+    /// new document does not send it. Scroll sync (E-3) uses it.
+    Scrolled,
 }
 
 /// The rendered preview of one document (Read mode, E-1).
@@ -46,6 +49,8 @@ pub struct PreviewView {
     /// A notice above the preview, for example "read-only" (F-10, C-5).
     notice: Option<SharedString>,
     list: ListState,
+    /// The scroll position at the last frame, to see when the view scrolls.
+    last_scroll_top: ListOffset,
     front_matter_open: bool,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -81,6 +86,7 @@ impl PreviewView {
             // yet count as 0 high and the thumb shrinks while the user
             // scrolls. Cost: about 1 ms for a 65 KB file (release build).
             list: ListState::new(0, ListAlignment::Top, px(layout::PREVIEW_OVERDRAW)).measure_all(),
+            last_scroll_top: ListOffset::default(),
             front_matter_open: true,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -123,6 +129,35 @@ impl PreviewView {
         self.path = Some(path);
         self.doc = doc;
         self.notice = notice;
+        self.last_scroll_top = self.list.logical_scroll_top();
+        cx.notify();
+    }
+
+    /// Show `doc`, a new version of the same file after an edit (E-4).
+    ///
+    /// Only the items that changed are measured again: the items at the
+    /// start and at the end with the same source text stay (TDD §9.1). The
+    /// list keeps its scroll position; if the item at the top changed, the
+    /// view goes to the start of the changed range.
+    pub fn update_document(&mut self, doc: PreviewDoc, cx: &mut Context<Self>) {
+        let (old, new) = (&self.doc.items, &doc.items);
+        let same = |a: &Item, b: &Item| a.source_hash == b.source_hash && a.node == b.node;
+        let prefix = old.iter().zip(new).take_while(|(a, b)| same(a, b)).count();
+        let max_suffix = old.len().min(new.len()) - prefix;
+        let suffix = old
+            .iter()
+            .rev()
+            .zip(new.iter().rev())
+            .take(max_suffix)
+            .take_while(|(a, b)| same(a, b))
+            .count();
+        let old_range = prefix..old.len() - suffix;
+        let new_count = new.len() - suffix - prefix;
+        if !old_range.is_empty() || new_count > 0 {
+            self.list.splice(old_range, new_count);
+        }
+        self.doc = doc;
+        self.last_scroll_top = self.list.logical_scroll_top();
         cx.notify();
     }
 
@@ -150,6 +185,46 @@ impl PreviewView {
     /// height, from the blocks that are measured. The scrollbar uses it.
     pub fn max_scroll_offset(&self) -> gpui::Pixels {
         self.list.max_offset_for_scrollbar().y
+    }
+
+    /// Height of the item at `item_ix`, once it is measured. Items above the
+    /// one at the top have no known height here.
+    fn item_height(&self, item_ix: usize) -> Option<gpui::Pixels> {
+        self.list
+            .bounds_for_item(item_ix)
+            .map(|bounds| bounds.size.height)
+            .filter(|height| *height > px(0.))
+    }
+
+    /// The scroll position for scroll sync (E-3, TDD §9.2): the item at the
+    /// top and how far into it the view is, from 0 (its top) to 1 (its
+    /// end). `None` if the document has no items.
+    pub fn scroll_fraction(&self) -> Option<(usize, f32)> {
+        let top = self.list.logical_scroll_top();
+        self.doc.items.get(top.item_ix)?;
+        let fraction = self
+            .item_height(top.item_ix)
+            .map_or(0., |height| (top.offset_in_item / height).clamp(0., 1.));
+        Some((top.item_ix, fraction))
+    }
+
+    /// Scroll so that the point at `fraction` (0 to 1) of the item at
+    /// `item_ix` is at the top. If the item is not measured yet, its top is
+    /// used.
+    pub fn scroll_to_fraction(&mut self, item_ix: usize, fraction: f32, cx: &mut Context<Self>) {
+        // First the top of the item, so that its height can be read: the
+        // list gives heights only from the item at the top down.
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(0.),
+        });
+        if let Some(height) = self.item_height(item_ix) {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: height * fraction.clamp(0., 1.),
+            });
+        }
+        cx.notify();
     }
 
     /// Scroll so that the item at `item_ix` is at the top.
@@ -236,6 +311,13 @@ pub fn is_markdown(path: &Path) -> bool {
 
 impl Render for PreviewView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The list scrolls itself (wheel, scrollbar drag) and draws again;
+        // compare with the last frame to tell the window.
+        let scroll_top = self.list.logical_scroll_top();
+        if scroll_top != self.last_scroll_top {
+            self.last_scroll_top = scroll_top;
+            cx.emit(PreviewEvent::Scrolled);
+        }
         let view = cx.entity().downgrade();
         let count = self.doc.items.len();
         let front_matter_open = self.front_matter_open;
