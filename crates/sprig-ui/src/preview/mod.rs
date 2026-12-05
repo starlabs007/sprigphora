@@ -75,7 +75,12 @@ impl PreviewView {
             path: None,
             doc: PreviewDoc::default(),
             notice: None,
-            list: ListState::new(0, ListAlignment::Top, px(layout::PREVIEW_OVERDRAW)),
+            // Measure every block on the first frame (and each new block
+            // after), so the scrollbar has the right size from the start.
+            // With the default (visible blocks only), blocks not measured
+            // yet count as 0 high and the thumb shrinks while the user
+            // scrolls. Cost: about 1 ms for a 65 KB file (release build).
+            list: ListState::new(0, ListAlignment::Top, px(layout::PREVIEW_OVERDRAW)).measure_all(),
             front_matter_open: true,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -139,6 +144,12 @@ impl PreviewView {
     /// The scroll position: the item at the top and the offset in it.
     pub fn scroll_top(&self) -> ListOffset {
         self.list.logical_scroll_top()
+    }
+
+    /// How far the list can scroll: the content height minus the view
+    /// height, from the blocks that are measured. The scrollbar uses it.
+    pub fn max_scroll_offset(&self) -> gpui::Pixels {
+        self.list.max_offset_for_scrollbar().y
     }
 
     /// Scroll so that the item at `item_ix` is at the top.

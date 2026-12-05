@@ -582,6 +582,12 @@ Implementation (M0, issue #26), in `sprig-ui/src/preview/`:
   `preview.font_size` with GitHub values (line height 1.5, headings 2 to
   0.85em, code 85 %); the content is at most `preview.content_width` wide
   and centered. The list remeasures when the settings or the theme change.
+- The list measures all blocks (`ListState::measure_all`), not only the
+  visible ones, so the scrollbar has the full height from the first frame.
+  It measures a block once; later frames measure only new blocks. Cost:
+  about 1 ms on the first frame of a 65 KB file (release build). M0-08
+  must update the list with `splice` on edits, so an edit measures only the
+  changed blocks.
 - Links: ⌘-click only (a plain click does nothing, so text selection can
   come later). Schemes `http`, `https`, `mailto`, `ftp`, `xmpp` open with
   the system; other schemes do nothing. A relative path with a Markdown

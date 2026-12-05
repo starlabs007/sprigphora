@@ -334,6 +334,26 @@ fn a_new_version_keeps_the_scroll_anchor(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn scrollbar_has_the_full_height_from_the_first_frame(cx: &mut TestAppContext) {
+    let doc = format!("# Long\n\n{}", filler().repeat(3));
+    let dir = workspace(&[("long.md", doc.as_bytes())]);
+    let flow = open(&dir, cx);
+    flow.open_file("long.md", cx);
+    let preview = flow.preview(cx);
+    let first = cx.read(|cx| preview.read(cx).max_scroll_offset());
+    assert!(first > px(0.), "the document is longer than the view");
+
+    // Scroll to the end: every block is drawn once. The height that the
+    // scrollbar uses must not change (it did when only visible blocks were
+    // measured).
+    let count = cx.read(|cx| preview.read(cx).document().items.len());
+    preview.update(cx, |preview, cx| preview.scroll_to_item(count - 1, cx));
+    flow.draw(cx);
+    let last = cx.read(|cx| preview.read(cx).max_scroll_offset());
+    assert_eq!(first, last);
+}
+
+#[gpui::test]
 fn read_only_notices(cx: &mut TestAppContext) {
     let dir = workspace(&[
         ("crlf.md", b"# CRLF\r\n\r\ntext\r\n"),
