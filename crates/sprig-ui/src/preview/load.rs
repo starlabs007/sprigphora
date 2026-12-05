@@ -23,8 +23,9 @@ pub struct LoadedFile {
 /// Read, decode and parse the file at `path`. Blocks on file I/O: call it
 /// on the background executor. It only reads (F-11).
 ///
+/// `root` is the workspace folder, for links that start with `/`.
 /// `version` is the document version for the parse (TDD §6.3).
-pub fn load_file(path: PathBuf, version: u64) -> LoadedFile {
+pub fn load_file(path: PathBuf, root: Option<&Path>, version: u64) -> LoadedFile {
     let (doc, notice) = match sprig_document::load(&path) {
         Ok(decoded) => {
             let md = sprig_markdown::parse(&decoded.text, version);
@@ -32,7 +33,7 @@ pub fn load_file(path: PathBuf, version: u64) -> LoadedFile {
             let notice = decoded.read_only().map(|reason| match reason {
                 ReadOnlyReason::MixedLineEndings => strings::READ_ONLY_MIXED_LINE_ENDINGS.into(),
             });
-            (PreviewDoc::new(&md, &decoded.text, dir), notice)
+            (PreviewDoc::new(&md, &decoded.text, dir, root), notice)
         }
         Err(LoadError::NotUtf8) => (
             PreviewDoc::default(),

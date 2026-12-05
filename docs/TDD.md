@@ -588,6 +588,9 @@ Implementation (M0, issue #26), in `sprig-ui/src/preview/`:
   extension (`md`, `markdown`, `mdown`, `mkd`) opens in the content area,
   at `#anchor` if given (M0 has no tabs: it replaces the open file); other
   files do nothing. Anchors match the GitHub slug, then its lower case.
+  A link or image path that starts with `/` is from the workspace folder;
+  `.` and `..` are removed from the path text. A link with only a query is
+  in the same document. An ordered task item shows its number and glyph.
 - Images: local paths (from the document folder, `%XX` decoded) load with
   gpui `img()`, which reads and decodes on the background executor; a
   failed load shows a placeholder with the alt text. Remote images show a

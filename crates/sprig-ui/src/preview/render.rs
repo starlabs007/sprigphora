@@ -421,28 +421,36 @@ impl Ctx {
 
     fn list_item(&mut self, item: &ListItem, window: &mut Window, cx: &mut App) -> AnyElement {
         let marker_color = self.token_fg(MdToken::ListMarker);
+        let width = self.em(LIST_MARKER_WIDTH_EM);
         let marker = div()
             .flex_none()
-            .w(self.em(LIST_MARKER_WIDTH_EM))
             .pr(self.em(LIST_MARKER_GAP_EM))
             .flex()
             .justify_end()
             .text_color(marker_color);
         let marker = match item.marker {
-            Marker::Bullet(depth) => marker.child(BULLETS[depth % BULLETS.len()]),
-            Marker::Number(n) => marker.child(format!("{n}.")),
-            Marker::Task(done) => {
+            Marker::Bullet(depth) => marker.w(width).child(BULLETS[depth % BULLETS.len()]),
+            Marker::Number(n) => marker.w(width).child(format!("{n}.")),
+            Marker::Task { done, number } => {
                 let (path, token) = if done {
                     (icons::TASK_DONE, MdToken::TaskDone)
                 } else {
                     (icons::TASK_OPEN, MdToken::TaskOpen)
                 };
                 // Center the icon on the first line of text.
-                marker.h(self.size * LINE_HEIGHT).items_center().child(
-                    Icon::new(path)
-                        .size(self.em(ICON_SIZE_EM))
-                        .text_color(self.token_fg(token)),
-                )
+                let icon = Icon::new(path)
+                    .size(self.em(ICON_SIZE_EM))
+                    .text_color(self.token_fg(token));
+                let marker = marker.h(self.size * LINE_HEIGHT).items_center();
+                match number {
+                    // The number and the icon can be wider than the column.
+                    Some(n) => marker
+                        .min_w(width)
+                        .gap(self.em(LIST_MARKER_GAP_EM))
+                        .child(format!("{n}."))
+                        .child(icon),
+                    None => marker.w(width).child(icon),
+                }
             }
         };
         let gap = self.em(LIST_ITEM_GAP_EM);

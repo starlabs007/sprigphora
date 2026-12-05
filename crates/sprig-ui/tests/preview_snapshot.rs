@@ -72,7 +72,11 @@ fn node(out: &mut String, node_: &Node, depth: usize) {
                 let marker = match marker {
                     Marker::Bullet(d) => format!("bullet depth {d}"),
                     Marker::Number(n) => format!("number {n}"),
-                    Marker::Task(done) => format!("task done={done}"),
+                    Marker::Task { done, number: None } => format!("task done={done}"),
+                    Marker::Task {
+                        done,
+                        number: Some(n),
+                    } => format!("task done={done} number {n}"),
                 };
                 line(out, depth + 1, format!("Item ({marker})"));
                 children.iter().for_each(|c| node(out, c, depth + 2));
@@ -104,6 +108,6 @@ fn node(out: &mut String, node_: &Node, depth: usize) {
 #[test]
 fn read_mode_fixture() {
     let md = sprig_markdown::parse(FIXTURE, 1);
-    let doc = PreviewDoc::new(&md, FIXTURE, Path::new(DIR));
+    let doc = PreviewDoc::new(&md, FIXTURE, Path::new(DIR), Some(Path::new(DIR)));
     insta::assert_snapshot!(outline(&doc));
 }

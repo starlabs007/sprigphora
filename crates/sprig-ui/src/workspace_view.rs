@@ -170,7 +170,8 @@ impl WorkspaceView {
         }
         self.doc_version += 1;
         let version = self.doc_version;
-        let load = cx.background_spawn(async move { load_file(path, version) });
+        let root = self.root.clone();
+        let load = cx.background_spawn(async move { load_file(path, root.as_deref(), version) });
         self.load_task = Some(cx.spawn(async move |this, cx| {
             let loaded = load.await;
             let _ = this.update(cx, |this, cx| {

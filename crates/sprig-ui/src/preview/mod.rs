@@ -194,8 +194,7 @@ impl PreviewView {
                 }
             }
             LinkTarget::File { path, anchor } => {
-                // An empty path (`?x` or `#` only) is this file.
-                if self.path.as_deref() == Some(path.as_path()) || path.file_name().is_none() {
+                if self.path.as_deref() == Some(path.as_path()) {
                     if let Some(anchor) = anchor {
                         self.scroll_to_anchor(anchor, cx);
                     }

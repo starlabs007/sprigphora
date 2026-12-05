@@ -11,7 +11,7 @@ use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash as _, Hasher as _},
     ops::Range,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use sprig_markdown::{
@@ -128,8 +128,13 @@ pub enum Marker {
     Bullet(usize),
     /// Ordered list item, with its number.
     Number(u64),
-    /// Task item (read-only check glyph in v1.0), done or open.
-    Task(bool),
+    /// Task item (read-only check glyph in v1.0).
+    Task {
+        /// Done or open.
+        done: bool,
+        /// The item number, if the task is in an ordered list.
+        number: Option<u64>,
+    },
 }
 
 /// A part of a paragraph.
@@ -205,7 +210,8 @@ pub enum LinkTarget {
     /// A local file. A Markdown file opens in the app, at the heading
     /// `anchor` if one is given.
     File {
-        /// The file, resolved from the document folder.
+        /// The file, resolved from the document folder (from the workspace
+        /// folder if the link starts with `/`), without `.` and `..`.
         path: PathBuf,
         /// The heading anchor after `#`, if any.
         anchor: Option<String>,
@@ -216,9 +222,11 @@ pub enum LinkTarget {
 
 impl PreviewDoc {
     /// The preview of `doc`, parsed from `text`. `dir` is the folder of the
-    /// document, for relative links and images.
-    pub fn new(doc: &MdDoc, text: &str, dir: &Path) -> Self {
-        let builder = Builder { dir };
+    /// document, for relative links and images. `root` is the workspace
+    /// folder, for links and images that start with `/`, as on GitHub.
+    /// Without it, such a path is a path of the file system.
+    pub fn new(doc: &MdDoc, text: &str, dir: &Path, root: Option<&Path>) -> Self {
+        let builder = Builder { dir, root };
         let mut items = Vec::with_capacity(doc.blocks.len() + 1);
         if let Some(front) = &doc.front_matter {
             items.push(Item {
@@ -299,6 +307,7 @@ fn source_hash(source: &str) -> u64 {
 
 struct Builder<'a> {
     dir: &'a Path,
+    root: Option<&'a Path>,
 }
 
 impl Builder<'_> {
@@ -396,9 +405,10 @@ impl Builder<'_> {
             BlockKind::Item { task } => task,
             _ => None,
         };
-        let marker = match (task, start) {
-            (Some(done), _) => Marker::Task(done),
-            (None, Some(start)) => Marker::Number(start.saturating_add(n)),
+        let number = start.map(|start| start.saturating_add(n));
+        let marker = match (task, number) {
+            (Some(done), number) => Marker::Task { done, number },
+            (None, Some(number)) => Marker::Number(number),
             (None, None) => Marker::Bullet(depth),
         };
         let child_depth = depth + usize::from(start.is_none());
@@ -451,10 +461,25 @@ impl Builder<'_> {
         };
         // A query (`?raw=true`) means nothing for a local file.
         let path = path.split('?').next().unwrap_or_default();
+        // No path (`?x` or `?x#a`) is this document.
+        if path.is_empty() {
+            return anchor.map_or(LinkTarget::None, LinkTarget::Heading);
+        }
         LinkTarget::File {
-            path: self.dir.join(percent_decode(path)),
+            path: self.resolve(path),
             anchor,
         }
+    }
+
+    /// The file that the link or image path `path` (with `%XX` escapes)
+    /// means.
+    fn resolve(&self, path: &str) -> PathBuf {
+        let path = percent_decode(path);
+        let joined = match self.root {
+            Some(root) if path.starts_with('/') => root.join(path.trim_start_matches('/')),
+            _ => self.dir.join(path),
+        };
+        normalize(&joined)
     }
 
     fn image_source(&self, dest: &str) -> ImageSource {
@@ -467,7 +492,7 @@ impl Builder<'_> {
             Some(_) => ImageSource::Unsupported(dest.to_owned()),
             None => {
                 let path = dest.split(['?', '#']).next().unwrap_or_default();
-                ImageSource::Local(self.dir.join(percent_decode(path)))
+                ImageSource::Local(self.resolve(path))
             }
         }
     }
@@ -677,6 +702,27 @@ fn scheme(dest: &str) -> Option<&str> {
     (valid && scheme.len() > 1).then_some(scheme)
 }
 
+/// `path` without `.` and `..`, so that one file has one path. It works on
+/// the text of the path, as a URL does: it does not read the disk.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                // Nothing is above the root.
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(component),
+            },
+            _ => out.push(component),
+        }
+    }
+    out
+}
+
 /// Decode `%XX` escapes (for example `%20` in a file name). A bad escape,
 /// or bytes that are not UTF-8, stay as written.
 fn percent_decode(text: &str) -> String {
@@ -708,7 +754,7 @@ mod tests {
 
     fn preview(src: &str) -> PreviewDoc {
         let doc = sprig_markdown::parse(src, 1);
-        PreviewDoc::new(&doc, src, Path::new("/w/docs"))
+        PreviewDoc::new(&doc, src, Path::new("/w/docs"), Some(Path::new("/w")))
     }
 
     fn only_text(doc: &PreviewDoc) -> &RichText {
@@ -764,12 +810,75 @@ mod tests {
                 LinkTarget::None,
                 LinkTarget::Url("mailto:me@e.com".into()),
                 LinkTarget::File {
-                    path: "/w/docs/../my file.md".into(),
+                    path: "/w/my file.md".into(),
                     anchor: None
                 },
                 LinkTarget::File {
                     path: "/w/docs/C:/x.md".into(),
                     anchor: None
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_with_no_path_is_this_document() {
+        let doc = preview("[a](?plain=1#usage) [b](?plain=1)\n");
+        let targets: Vec<_> = only_text(&doc).links.iter().map(|l| &l.target).collect();
+        assert_eq!(
+            targets,
+            [&LinkTarget::Heading("usage".into()), &LinkTarget::None]
+        );
+    }
+
+    #[test]
+    fn a_leading_slash_starts_at_the_workspace_folder() {
+        let doc = preview("[a](/guide.md) ![b](/img/b.png)\n");
+        let Node::Paragraph(segments) = &doc.items[0].node else {
+            panic!()
+        };
+        assert!(matches!(
+            &segments[0],
+            Segment::Text(t) if t.links[0].target == LinkTarget::File {
+                path: "/w/guide.md".into(),
+                anchor: None
+            }
+        ));
+        assert!(matches!(
+            &segments[1],
+            Segment::Image(ImageRef { source: ImageSource::Local(path), .. })
+                if path == Path::new("/w/img/b.png")
+        ));
+    }
+
+    #[test]
+    fn paths_lose_dot_components() {
+        for (path, want) in [
+            ("/w/docs/../docs/./a.md", "/w/docs/a.md"),
+            ("/../a.md", "/a.md"),
+            ("a/../../b.md", "../b.md"),
+        ] {
+            assert_eq!(normalize(Path::new(path)), Path::new(want), "{path}");
+        }
+    }
+
+    #[test]
+    fn ordered_tasks_keep_their_numbers() {
+        let doc = preview("3. [ ] a\n4. [x] b\n");
+        let Node::List(items) = &doc.items[0].node else {
+            panic!()
+        };
+        let markers: Vec<_> = items.iter().map(|i| i.marker).collect();
+        assert_eq!(
+            markers,
+            [
+                Marker::Task {
+                    done: false,
+                    number: Some(3)
+                },
+                Marker::Task {
+                    done: true,
+                    number: Some(4)
                 },
             ]
         );
@@ -839,7 +948,13 @@ mod tests {
         let Node::List(items) = &doc.items[1].node else {
             panic!()
         };
-        assert_eq!(items[0].marker, Marker::Task(true));
+        assert_eq!(
+            items[0].marker,
+            Marker::Task {
+                done: true,
+                number: None
+            }
+        );
         assert_eq!(items[1].marker, Marker::Bullet(0));
         let Node::List(nested) = &items[1].children[1] else {
             panic!()
