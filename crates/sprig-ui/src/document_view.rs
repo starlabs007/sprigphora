@@ -1406,13 +1406,37 @@ impl DocumentView {
             .capture_action(cx.listener(Self::paste_guard))
             .bg(cx.theme().background)
             .child(
-                // No input box look (fill, border, corners): the pane is
-                // the editor.
-                Editor::new(editor)
-                    .h_full()
-                    .appearance(false)
-                    .readonly(self.is_read_only()),
+                self.hidden_until_placed(
+                    // No input box look (fill, border, corners): the pane is
+                    // the editor.
+                    Editor::new(editor)
+                        .h_full()
+                        .appearance(false)
+                        .readonly(self.is_read_only()),
+                ),
             )
+    }
+
+    fn render_preview(&self, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .bg(cx.theme().background)
+            .child(self.hidden_until_placed(self.preview.clone()))
+    }
+
+    /// `pane` in a wrapper that hides it until the panes have their place.
+    /// Until then, a pane has the scroll of its last layout, which can have
+    /// another width (other line wraps), so the first frame shows other
+    /// text. A hidden element still gets its layout, which the place needs,
+    /// but it does not paint. The parent paints the background.
+    fn hidden_until_placed(&self, pane: impl IntoElement) -> gpui::Div {
+        let wrapper = div().size_full();
+        let wrapper = if self.pending_place.is_some() {
+            wrapper.invisible()
+        } else {
+            wrapper
+        };
+        wrapper.child(pane)
     }
 }
 
@@ -1434,7 +1458,7 @@ impl Render for DocumentView {
         }
         let (Some(editor), Some(layout)) = (self.editor.clone(), self.layout_mut().copied()) else {
             return root
-                .child(self.preview.clone())
+                .child(self.render_preview(cx))
                 .children(self.after_layout(cx));
         };
         let vertical = self.mode == ViewMode::SplitVertical;
@@ -1449,7 +1473,7 @@ impl Render for DocumentView {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .child(self.preview.clone());
+            .child(self.render_preview(cx));
         let (first, second, first_fraction) = if layout.editor_first {
             (editor_pane, preview_pane, layout.editor_fraction)
         } else {
