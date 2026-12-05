@@ -314,6 +314,8 @@ impl DocumentView {
                 preview.scroll_to_anchor(&anchor, cx);
             }
         });
+        // Drop a parse of an edit made to the old file during the load.
+        self.parse_task = None;
         self.path = Some(loaded.path);
         self.read_only = loaded.read_only;
         self.edited = false;
@@ -519,6 +521,10 @@ impl DocumentView {
         let Some(editor) = &self.editor else {
             return;
         };
+        // The pane also holds the search fields: leave their pastes alone.
+        if !editor.focus_handle(cx).is_focused(window) {
+            return;
+        }
         let clean = sprig_document::normalize_line_endings(&text).into_owned();
         editor.update(cx, |editor, cx| editor.replace(clean, window, cx));
         cx.stop_propagation();
