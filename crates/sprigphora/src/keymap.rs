@@ -7,8 +7,8 @@ use gpui_kit::{App, KeyBinding};
 use sprig_ui::{
     actions::{
         CloseWindow, CollapseSelected, CycleViewMode, ExpandSelected, Hide, HideOthers, Minimize,
-        OpenFolder, OpenSelected, OpenSettings, Quit, SelectNext, SelectPrevious, SwapSplitSides,
-        ToggleFullScreen, ToggleSidebar,
+        NewFile, OpenFolder, OpenSelected, OpenSettings, Quit, Save, SaveAs, SelectNext,
+        SelectPrevious, SwapSplitSides, ToggleFullScreen, ToggleSidebar,
     },
     file_tree,
 };
@@ -21,6 +21,9 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-shift-o", OpenFolder, None),
+        KeyBinding::new("cmd-n", NewFile, None),
+        KeyBinding::new("cmd-s", Save, None),
+        KeyBinding::new("cmd-shift-s", SaveAs, None),
         // ⌘W is "Close tab" in K-5 (M1), so Close Window uses ⌘⇧W, as in
         // other macOS apps with tabs.
         KeyBinding::new("cmd-shift-w", CloseWindow, None),

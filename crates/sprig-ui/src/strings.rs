@@ -138,8 +138,11 @@ pub fn image_remote(alt: &str) -> String {
 
 /// Content area: the file has mixed or old Mac line endings (C-5).
 pub const READ_ONLY_MIXED_LINE_ENDINGS: &str = "Read-only: this file has mixed line endings.";
-/// Content area: the file is not UTF-8 (F-10).
-pub const READ_ONLY_ENCODING: &str = "Read-only: the encoding of this file is not supported.";
+/// Content area: the file is not UTF-8 (F-10). It shows decoded from
+/// `encoding` (its WHATWG name, for example `windows-1252`).
+pub fn read_only_encoding(encoding: &str) -> String {
+    format!("Read-only: this file is not UTF-8. It shows as {encoding}.")
+}
 /// Content area: the file cannot be read. `error` says why.
 pub fn file_open_failed(error: &str) -> String {
     format!("Cannot open the file: {error}")
@@ -157,9 +160,47 @@ pub const MODE_SWITCH_READ: &str = "Read";
 /// Title bar mode switch: a split mode (E-2, E-2a).
 pub const MODE_SWITCH_SPLIT: &str = "Split";
 
-/// Status bar: the text was changed in the editor. M0 has no save (M1), so
-/// the changes stay in memory only.
-pub const NOT_SAVED: &str = "Edited (not saved)";
+/// Status bar: the document has changes that are not saved (F-4).
+pub const UNSAVED_CHANGES: &str = "Unsaved changes";
+/// Title bar: the Save button, when the document has unsaved changes.
+pub const SAVE_BUTTON: &str = "Save";
+
+/// The name of a new document that has no file yet (⌘N).
+pub const UNTITLED: &str = "Untitled";
+/// Save panel: the file name it suggests for a new document.
+pub const UNTITLED_FILE_NAME: &str = "Untitled.md";
+
+/// Alert: another app changed the file after it was opened or saved.
+/// `name` is the file name.
+pub fn changed_on_disk(name: &str) -> String {
+    format!("\u{201C}{name}\u{201D} was changed by another app.")
+}
+/// Alert detail of [`changed_on_disk`].
+pub const CHANGED_ON_DISK_DETAIL: &str = "Overwrite replaces the file on disk with your version. \
+Reload drops your changes and opens the file from disk.";
+/// Alert button: write the document over the changed file.
+pub const OVERWRITE: &str = "Overwrite";
+/// Alert button: open the file from disk again.
+pub const RELOAD: &str = "Reload";
+/// Alert button: do nothing.
+pub const CANCEL: &str = "Cancel";
+
+/// Alert: a save failed (no permission, disk full, folder gone). `name` is
+/// the file name. The changes stay in the editor.
+pub fn save_failed(name: &str) -> String {
+    format!("Cannot save \u{201C}{name}\u{201D}.")
+}
+/// Alert detail of [`save_failed`]. `error` says why.
+pub fn save_failed_detail(error: &str) -> String {
+    format!("{error}\n\nYour changes are not saved. They stay in the editor.")
+}
+
+/// File menu: New.
+pub const MENU_NEW_FILE: &str = "New";
+/// File menu: Save.
+pub const MENU_SAVE: &str = "Save";
+/// File menu: Save As.
+pub const MENU_SAVE_AS: &str = "Save As…";
 
 /// Status bar: cursor position (1-based line and column).
 pub fn cursor_position(line: usize, column: usize) -> String {

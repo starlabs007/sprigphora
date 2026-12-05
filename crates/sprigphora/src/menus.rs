@@ -9,9 +9,9 @@ use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType};
 use sprig_ui::{
     actions::{
-        About, CloseWindow, CycleViewMode, Hide, HideOthers, Minimize, OpenFolder, OpenSettings,
-        Quit, ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides, ToggleFullScreen,
-        ToggleSidebar, Zoom,
+        About, CloseWindow, CycleViewMode, Hide, HideOthers, Minimize, NewFile, OpenFolder,
+        OpenSettings, Quit, Save, SaveAs, ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides,
+        ToggleFullScreen, ToggleSidebar, Zoom,
     },
     strings,
 };
@@ -34,7 +34,11 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action(strings::menu_quit(), Quit),
         ]),
         Menu::new(strings::MENU_FILE).items([
+            MenuItem::action(strings::MENU_NEW_FILE, NewFile),
             MenuItem::action(strings::MENU_OPEN_FOLDER, OpenFolder),
+            MenuItem::separator(),
+            MenuItem::action(strings::MENU_SAVE, Save),
+            MenuItem::action(strings::MENU_SAVE_AS, SaveAs),
             MenuItem::separator(),
             MenuItem::action(strings::MENU_CLOSE_WINDOW, CloseWindow),
         ]),

@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.13 (Split modes in M0, §7.1, §9.2, §9.3, §12.2) |
+| Status | Draft v0.14 (Document model and save in M1, §5.2 to §5.4, §7.1, §13.3) |
 | Date | 2026-12-04 |
 | Based on | `docs/PRD.md` v0.8 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -150,14 +150,15 @@ snapshot interface stays.
 ### 5.2 `Document` struct (sprig-document)
 
 ```rust
-pub struct Document {
-    pub path: Option<PathBuf>,        // None for a new unsaved file
-    pub text: Rope,                   // latest snapshot (normalized to "\n")
-    pub version: u64,                 // +1 on every change
-    pub saved_version: u64,           // version at last load or save
-    pub format: ByteFormat,           // how to write the text back
-    pub disk: Option<DiskState>,      // what we last read or wrote
-    pub read_only: Option<ReadOnlyReason>,
+pub struct Document {                 // fields private, read by methods
+    path: Option<PathBuf>,            // None for a new unsaved file (⌘N)
+    text: Rope,                       // latest snapshot (normalized to "\n")
+    saved_text: Rope,                 // text at last load or save (is_dirty)
+    version: u64,                     // +1 on every change
+    saved_version: u64,               // version at last load or save
+    format: ByteFormat,               // how to write the text back
+    disk: Option<DiskState>,          // what we last read or wrote
+    read_only: Option<ReadOnlyReason>,
 }
 
 pub struct ByteFormat {
@@ -177,6 +178,15 @@ pub struct DiskState {
 the saved text. (Undo back to the saved state makes the tab clean again.
 Compare only when the length is equal, so the check stays cheap.)
 
+`ReadOnlyReason` is `MixedLineEndings` (C-5) or `Encoding(name)` (F-10, the
+WHATWG name of the detected encoding). `Rope` is the `ropey` rope of the
+editor (same exact version as gpui-component, C-1).
+
+A save runs as a `SaveJob` (a snapshot: path, text, version, format, disk
+state) on the background executor, so the user can type while it runs.
+`mark_saved` then records the saved text and version; edits made during the
+save stay dirty.
+
 ### 5.3 Load
 
 1. Read all bytes (on the background executor).
@@ -193,11 +203,13 @@ Compare only when the length is equal, so the check stays cheap.)
    the highlighter, block model, search and column numbers.
 6. Files over 10 MB: open with large-file mode (§11.4).
 
-M0 (issue #26) has steps 1, 2, 4 and 5 in `sprig-document` (`load`,
-`decode`), read-only: there is no save and no `Document` yet. A file that is
-not UTF-8 shows a notice and no preview (step 3, `chardetng`, comes in M1).
-A mixed file shows its preview (`"\r"` and `"\r\n"` become `"\n"`) with a
-read-only notice. Load and parse run on the background executor.
+Steps 1 to 5 are in `sprig-document` (`load`, `decode`; M1-01, issue #46).
+Step 3: a UTF-16 BOM gives the encoding; else `chardetng` guesses it (no
+UTF-8, no top-level domain hint), and `encoding_rs` decodes it. The text
+shows in the preview and in a read-only editor, with the encoding name in
+the notice. A mixed file shows its preview (`"\r"` and `"\r\n"` become
+`"\n"`) with a read-only notice. Load and parse run on the background
+executor.
 
 ### 5.4 Save (F-4, F-11)
 
@@ -222,6 +234,18 @@ read-only notice. Load and parse run on the background executor.
 
 Known limit: rename breaks hard links. This is the same as most editors.
 Extended attributes are not kept in v1.0 (note in README).
+
+UI (M1-01): ⌘S, ⌘⇧S, File ▸ Save / Save As, and the title bar Save button
+(shows while the document is dirty, PRD §4.1). The status bar shows
+"Unsaved changes", and the window close button shows the edited dot. Step 2
+asks with an alert: Overwrite (writes the latest text with no check), Reload
+(loads the file again; the changes are lost), Cancel. A save error (no
+permission, disk full, folder gone) shows an alert; the document stays
+dirty. Save As uses the macOS save panel, which asks before it replaces a
+file; the byte form stays. Read-only documents (C-5, F-10) have no Save and
+no Save As. File ▸ New (⌘N) makes an untitled document (`path: None`) in
+the last split mode; its first ⌘S is Save As. Until tabs (M1-02), ⌘N and
+opening a file take the place of the open document.
 
 **F-11 invariant:** `encode(decode(bytes)) == bytes` for every file that
 opens editable. Tests in §13.3 check this.
@@ -364,7 +388,9 @@ M0 (issue #27): the editor is `DocumentView`'s `EditorState` (no own
 soft wrap and current line highlight from the settings. The Paste guard is
 in place (`sprig_document::normalize_line_endings`). Edits stay in memory:
 the status bar shows "Edited (not saved)"; save and F-6 come in M1. A
-read-only document (C-5, F-10) has a read-only editor.
+read-only document (C-5, F-10) has a read-only editor. M1-01 (issue #46):
+each `Change` gives the editor rope to the `Document` as a new snapshot
+(C-1), and save replaces the "Edited (not saved)" note (§5.4).
 
 ### 7.2 Markdown source highlighting (M-7, M-9, A-3a)
 
@@ -1058,15 +1084,22 @@ These tests are required and block a merge when they fail.
 - **Round trip corpus:** for each file in `fixtures/roundtrip/` (LF, CRLF,
   BOM, no final newline, trailing spaces, tabs, unaligned tables, mixed
   list markers, NFD Unicode, very long lines): load → save (forced) →
-  bytes are identical.
+  bytes are identical. Files in `fixtures/roundtrip/read-only/` (mixed
+  endings, Latin-1) must open read-only and never save.
 - **Property:** random UTF-8 text with random line ending style, BOM and
-  final newline: `encode(decode(b)) == b`.
+  final newline: `encode(decode(b)) == b`. (A text that starts with U+FEFF
+  reads back as a BOM: the bytes stay the same, the text loses that char.)
 - **No write without edit:** open, switch modes, scroll, reload, restore
   session, run git status → file mtime and bytes do not change.
 - **Edit locality:** type one character → the saved file differs from the
   original only at that position.
 - **UI level:** an e2e test that runs flows 1–10 and checks the hash of
   every fixture file at the end.
+
+The corpus, property and edit locality tests are in
+`crates/sprig-document/tests/f11.rs` (core crate: the fast CI job runs
+them). The save flows (flow 2, no write without edit, the disk change
+alert, Save As) are in `crates/sprigphora/src/save_flow_tests.rs`.
 
 ### 13.4 Git integration tests
 

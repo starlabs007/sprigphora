@@ -51,6 +51,15 @@ pulldown-cmark = { version = "=0.13.6", default-features = false }
 # Combining marks in heading anchors (M-6).
 unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
 
+# Documents (TDD §5). The rope is the type of the editor text (C-1): keep
+# the same exact version as gpui-component.
+ropey = "=2.0.0-beta.1"
+# Files that are not UTF-8 open read-only (F-10, TDD §5.3).
+chardetng = "0.1.17"
+encoding_rs = "0.8.44"
+# Hash of the file bytes in `DiskState` (TDD §5.2).
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+
 # File walk for the tree filter (W-4). The file index (M1) uses it too.
 ignore = "0.4.35"
 

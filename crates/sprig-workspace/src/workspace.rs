@@ -88,6 +88,24 @@ impl WorkspaceState {
         self.active = Some(ix);
     }
 
+    /// The open file `old` is now at `new` (Save As). `None` for `old`: an
+    /// untitled document got its first path. The file at `new` becomes
+    /// active.
+    pub fn rename_open_file(&mut self, old: Option<&Path>, new: PathBuf) {
+        let old_ix = old.and_then(|old| self.open_files.iter().position(|p| p == old));
+        match old_ix {
+            Some(ix) if !self.open_files.contains(&new) => {
+                self.open_files[ix] = new;
+                self.active = Some(ix);
+            }
+            Some(ix) => {
+                self.open_files.remove(ix);
+                self.open_file(new);
+            }
+            None => self.open_file(new),
+        }
+    }
+
     /// The open files, in the order they were opened.
     pub fn open_files(&self) -> &[PathBuf] {
         &self.open_files
@@ -112,5 +130,27 @@ mod tests {
         state.open_file("/w/a.md".into());
         assert_eq!(state.open_files().len(), 2);
         assert_eq!(state.active_file(), Some(Path::new("/w/a.md")));
+    }
+
+    #[test]
+    fn rename_open_file_keeps_the_place() {
+        let mut state = WorkspaceState::default();
+        state.open_file("/w/a.md".into());
+        state.open_file("/w/b.md".into());
+        state.rename_open_file(Some(Path::new("/w/a.md")), "/w/c.md".into());
+        assert_eq!(
+            state.open_files(),
+            [Path::new("/w/c.md"), Path::new("/w/b.md")]
+        );
+        assert_eq!(state.active_file(), Some(Path::new("/w/c.md")));
+
+        // Onto a file that is open already: no duplicate.
+        state.rename_open_file(Some(Path::new("/w/c.md")), "/w/b.md".into());
+        assert_eq!(state.open_files(), [Path::new("/w/b.md")]);
+        assert_eq!(state.active_file(), Some(Path::new("/w/b.md")));
+
+        // An untitled document gets its first path.
+        state.rename_open_file(None, "/w/new.md".into());
+        assert_eq!(state.active_file(), Some(Path::new("/w/new.md")));
     }
 }
