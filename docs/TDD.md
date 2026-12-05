@@ -910,7 +910,7 @@ pub struct TokenStyle {
   | `editor.font_family`, `editor.font_size` | `"SF Mono"`, 14 |
   | `editor.soft_wrap`, `editor.line_numbers` | `true`, `true` |
   | `preview.font_family`, `preview.font_size` | `"system"`, 16 |
-  | `preview.content_width` | 760 (points; the content is centered) |
+  | `preview.content_width` | 10000, the largest value (points): the content fills the pane. A smaller value makes a centered column. |
 
 - Apply: `SettingsStore` (a gpui global in `sprig-ui`) holds the last good
   settings and the current problem. It puts the UI font into the

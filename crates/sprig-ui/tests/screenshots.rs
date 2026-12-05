@@ -23,8 +23,8 @@ use sprig_test_support::golden;
 use sprig_ui::{SettingsStore, ThemeStore, WorkspaceView};
 
 /// Window width in points. The test window has a scale factor of 2, so the
-/// image is twice as large in pixels. Wide enough for the sidebar and the
-/// default content width (760 pt) with its padding.
+/// image is twice as large in pixels. With the sidebar, the content is
+/// about 700 pt wide (the default content width fills the pane).
 const WINDOW_WIDTH: f32 = 1000.;
 /// Window height in points: tall enough to show every block of the fixture
 /// (about 1,750 pt), so the 2 goldens cover all block kinds.

@@ -64,8 +64,8 @@ pub fn default_settings_text() -> String {
   "preview": {{
     "font_family": "{DEFAULT_PREVIEW_FONT_FAMILY}",
     "font_size": {DEFAULT_PREVIEW_FONT_SIZE},
-    // Largest width of the text ({width_min} to {width_max}). A wider pane
-    // centers the text.
+    // Largest width of the text ({width_min} to {width_max}). The default
+    // fills the pane; with a smaller value, a wider pane centers the text.
     "content_width": {DEFAULT_PREVIEW_CONTENT_WIDTH}
   }}
 }}

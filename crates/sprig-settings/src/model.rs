@@ -32,18 +32,22 @@ pub const DEFAULT_LINE_NUMBERS: bool = true;
 pub const DEFAULT_PREVIEW_FONT_FAMILY: &str = SYSTEM_FONT;
 /// Default preview font size in points.
 pub const DEFAULT_PREVIEW_FONT_SIZE: f32 = 16.;
-/// Default largest width of the preview content in points. The preview
-/// centers the content when the pane is wider.
-pub const DEFAULT_PREVIEW_CONTENT_WIDTH: f32 = 760.;
+/// Default largest width of the preview content in points: the largest
+/// value, so by default the content fills the pane (owner decision on #26).
+/// A smaller value makes a centered column of text.
+pub const DEFAULT_PREVIEW_CONTENT_WIDTH: f32 = MAX_CONTENT_WIDTH;
+
+/// Smallest preview content width in points: near the smallest pane width.
+pub const MIN_CONTENT_WIDTH: f32 = 200.;
+/// Largest preview content width in points: wider than any screen.
+pub const MAX_CONTENT_WIDTH: f32 = 10_000.;
 
 /// Font sizes that the settings accept, in points. Smaller text cannot be
 /// read; larger text does not fit a line of the smallest pane.
 pub const FONT_SIZE_RANGE: RangeInclusive<f32> = 6.0..=72.0;
 
-/// Preview content widths that the settings accept, in points. The lower
-/// end is near the smallest pane width; the upper end is wider than any
-/// screen.
-pub const CONTENT_WIDTH_RANGE: RangeInclusive<f32> = 200.0..=10_000.0;
+/// Preview content widths that the settings accept, in points.
+pub const CONTENT_WIDTH_RANGE: RangeInclusive<f32> = MIN_CONTENT_WIDTH..=MAX_CONTENT_WIDTH;
 
 /// All user settings (K-1). Every field has a default, so an empty file or
 /// a file with some keys gives a full `Settings`.
