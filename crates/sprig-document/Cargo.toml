@@ -1,0 +1,17 @@
+[package]
+name = "sprig-document"
+description = "Document text, file load, encoding and line endings. No gpui."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -107,6 +107,42 @@ pub const FILTER_SEARCHING: &str = "Searching…";
 /// File tree: no file name matches the filter.
 pub const FILTER_NO_MATCHES: &str = "No matching files";
 
+/// Preview: label of a GFM alert `[!NOTE]` (M-3).
+pub const ALERT_NOTE: &str = "Note";
+/// Preview: label of a GFM alert `[!TIP]`.
+pub const ALERT_TIP: &str = "Tip";
+/// Preview: label of a GFM alert `[!IMPORTANT]`.
+pub const ALERT_IMPORTANT: &str = "Important";
+/// Preview: label of a GFM alert `[!WARNING]`.
+pub const ALERT_WARNING: &str = "Warning";
+/// Preview: label of a GFM alert `[!CAUTION]`.
+pub const ALERT_CAUTION: &str = "Caution";
+
+/// Preview: title of the front matter box (M-10), with its language.
+pub fn front_matter_title(language: &str) -> String {
+    format!("Front matter ({language})")
+}
+/// Preview: front matter language `---`.
+pub const FRONT_MATTER_YAML: &str = "YAML";
+/// Preview: front matter language `+++`.
+pub const FRONT_MATTER_TOML: &str = "TOML";
+
+/// Preview: placeholder of an image with no alt text.
+pub const IMAGE_NO_ALT: &str = "Image";
+/// Preview: placeholder of a remote image (M0 does not load them, M1 does).
+pub fn image_remote(alt: &str) -> String {
+    format!("{alt} (remote image not loaded)")
+}
+
+/// Content area: the file has mixed or old Mac line endings (C-5).
+pub const READ_ONLY_MIXED_LINE_ENDINGS: &str = "Read-only: this file has mixed line endings.";
+/// Content area: the file is not UTF-8 (F-10).
+pub const READ_ONLY_ENCODING: &str = "Read-only: the encoding of this file is not supported.";
+/// Content area: the file cannot be read. `error` says why.
+pub fn file_open_failed(error: &str) -> String {
+    format!("Cannot open the file: {error}")
+}
+
 /// Status bar: view mode Read (E-1).
 pub const VIEW_MODE_READ: &str = "Read";
 

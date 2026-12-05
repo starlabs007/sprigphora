@@ -1,0 +1,101 @@
+//! The asset source of the app: the gpui-kit component icons, and the extra
+//! Lucide icons that our views use. gpui-kit embeds only the component
+//! icons by default; the full catalog is about 1 MiB, so we embed only the
+//! icons that we name here.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, Result, SharedString};
+use gpui_kit::assets::{Assets, IconName, icon_assets};
+
+icon_assets!(
+    ExtraIcons,
+    [
+        // GFM alerts (M-3), with the GitHub icons.
+        Lightbulb,
+        MessageSquareWarning,
+        OctagonAlert,
+        // Done task item (M-1).
+        SquareCheck,
+        // Image placeholder (M-5).
+        ImageOff,
+    ]
+);
+
+/// Extra icons of the preview, by use. A test checks that the asset source
+/// has each of them.
+pub mod icons {
+    use super::IconName;
+
+    /// GFM alert `[!NOTE]`.
+    pub const ALERT_NOTE: IconName = IconName::Info;
+    /// GFM alert `[!TIP]`.
+    pub const ALERT_TIP: IconName = IconName::Lightbulb;
+    /// GFM alert `[!IMPORTANT]`.
+    pub const ALERT_IMPORTANT: IconName = IconName::MessageSquareWarning;
+    /// GFM alert `[!WARNING]`.
+    pub const ALERT_WARNING: IconName = IconName::TriangleAlert;
+    /// GFM alert `[!CAUTION]`.
+    pub const ALERT_CAUTION: IconName = IconName::OctagonAlert;
+    /// Open task item.
+    pub const TASK_OPEN: IconName = IconName::Square;
+    /// Done task item.
+    pub const TASK_DONE: IconName = IconName::SquareCheck;
+    /// Open front matter box.
+    pub const EXPANDED: IconName = IconName::ChevronDown;
+    /// Collapsed front matter box.
+    pub const COLLAPSED: IconName = IconName::ChevronRight;
+    /// Image placeholder.
+    pub const IMAGE: IconName = IconName::ImageOff;
+
+    /// All of them, for the test.
+    pub const ALL: [IconName; 10] = [
+        ALERT_NOTE,
+        ALERT_TIP,
+        ALERT_IMPORTANT,
+        ALERT_WARNING,
+        ALERT_CAUTION,
+        TASK_OPEN,
+        TASK_DONE,
+        EXPANDED,
+        COLLAPSED,
+        IMAGE,
+    ];
+}
+
+/// The asset source of the app. Give it to `Application::with_assets`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SprigAssets;
+
+impl AssetSource for SprigAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(bytes) = ExtraIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_of_the_views_is_embedded() {
+        for icon in icons::ALL {
+            let path = icon.path();
+            assert!(
+                SprigAssets.load(&path).unwrap().is_some(),
+                "{path} is not in the asset source"
+            );
+        }
+    }
+}

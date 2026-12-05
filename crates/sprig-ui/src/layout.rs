@@ -38,6 +38,27 @@ pub const TREE_ICON_SIZE: f32 = 12.;
 /// Number of split panes side by side in the widest view mode (E-2).
 pub const MAX_PANES_SIDE_BY_SIDE: f32 = 2.;
 
+/// Preview (TDD §9.1): space around the content, left and right.
+pub const PREVIEW_PADDING_X: f32 = 32.;
+
+/// Preview: space above the first block and below the last block.
+pub const PREVIEW_PADDING_Y: f32 = 32.;
+
+/// Preview: height of the area above and below the visible blocks that the
+/// list lays out too, so that blocks do not pop in on scroll.
+pub const PREVIEW_OVERDRAW: f32 = 800.;
+
+/// Preview: width of the bar at the left of a quote or an alert.
+pub const PREVIEW_QUOTE_BAR_WIDTH: f32 = 4.;
+
+/// Preview: corner radius of code blocks, the front matter box and image
+/// placeholders.
+pub const PREVIEW_CORNER_RADIUS: f32 = 6.;
+
+/// Preview: width of the line between table cells and under headings 1
+/// and 2.
+pub const PREVIEW_BORDER_WIDTH: f32 = 1.;
+
 /// Height of the title bar. Same value as `gpui_component::TITLE_BAR_HEIGHT`
 /// (that one is `Pixels` and cannot be read in a `const`). A test checks
 /// that the two stay equal.

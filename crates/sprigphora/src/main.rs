@@ -7,6 +7,8 @@ mod keymap;
 mod logging;
 mod menus;
 #[cfg(test)]
+mod preview_flow_tests;
+#[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
 mod theme_tests;
@@ -22,8 +24,9 @@ fn main() {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "start");
     let folders: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
 
-    // The icon files of gpui-component (file tree, clear button).
-    let application = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    // The icon files of gpui-component (file tree, clear button) and of our
+    // views (preview).
+    let application = gpui_kit::application().with_assets(sprig_ui::SprigAssets);
     application.on_reopen(app::reopen);
     application.run(move |cx| {
         app::init(cx);

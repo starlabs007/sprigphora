@@ -20,6 +20,9 @@ sprig-ui = { path = "crates/sprig-ui" }
 sprig-workspace = { path = "crates/sprig-workspace" }
 sprig-settings = { path = "crates/sprig-settings" }
 sprig-theme = { path = "crates/sprig-theme" }
+sprig-document = { path = "crates/sprig-document" }
+sprig-markdown = { path = "crates/sprig-markdown" }
+sprig-test-support = { path = "crates/sprig-test-support" }
 
 # UI. Pin exact versions and update them together (TDD §4, R-2).
 # Only sprig-ui and sprigphora may use these (TDD §3).
@@ -52,6 +55,9 @@ unicode-properties = { version = "0.1.5", default-features = false, features = [
 ignore = "0.4.35"
 
 # Tests and benchmarks (TDD §13.1, §11.5).
+# Golden images of the screenshot tests (TDD §13.5): PNG only. Same
+# version as gpui uses.
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 tempfile = "3.27.0"
 insta = "1.49.0"
 proptest = "1.12.0"

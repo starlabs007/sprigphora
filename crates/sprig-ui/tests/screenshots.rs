@@ -1,0 +1,170 @@
+//! Screenshot tests (TDD §13.5, C-11): render a window offscreen with the
+//! real text system (CoreText) and the Metal headless renderer, and compare
+//! it with a golden image in `fixtures/golden/`.
+//!
+//! The macOS platform must be made on the main thread, so this target has
+//! `harness = false` and its own `main`. `SPRIG_UPDATE_GOLDEN=1` writes new
+//! goldens; review them in the PR. Metal does not work in a macOS sandbox
+//! (for example the Claude Code sandbox): run it in a normal shell.
+
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+    time::Duration,
+};
+
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Bounds, HeadlessAppContext, WindowAppearance, WindowBounds,
+    WindowOptions, px, size,
+};
+use sprig_test_support::golden;
+use sprig_ui::{SettingsStore, ThemeStore, WorkspaceView};
+
+/// Window width in points. The test window has a scale factor of 2, so the
+/// image is twice as large in pixels. Wide enough for the sidebar and the
+/// default content width (760 pt) with its padding.
+const WINDOW_WIDTH: f32 = 1000.;
+/// Window height in points: tall enough to show every block of the fixture
+/// (about 1,750 pt), so the 2 goldens cover all block kinds.
+const WINDOW_HEIGHT: f32 = 1800.;
+
+/// Rounds of "run tasks, move the fake clock, draw" before the capture: the
+/// file load, the image decode and the font list each need a round.
+const SETTLE_ROUNDS: usize = 3;
+
+/// How far the fake clock moves in each round: past every debounce.
+const SETTLE_CLOCK_STEP: Duration = Duration::from_secs(1);
+
+/// The fixture file of the Read mode goldens.
+const FIXTURE_FILE: &str = "read-mode.md";
+
+/// The files of `fixtures/preview/` that the workspace gets. Only these, so
+/// that other files in the folder cannot change the file tree in the image.
+const FIXTURE_FILES: [&str; 3] = [FIXTURE_FILE, "other.md", "images/sprig.png"];
+
+/// Name of the workspace folder: the title bar shows it.
+const WORKSPACE_NAME: &str = "preview";
+
+fn repo_path(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(path)
+}
+
+fn context() -> HeadlessAppContext {
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_kit::platform::current_platform(true).text_system(),
+        Arc::new(sprig_ui::SprigAssets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        // No settings file: the default settings (K-1).
+        SettingsStore::init(None, cx);
+        ThemeStore::init(cx);
+    });
+    cx
+}
+
+fn settle(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) -> anyhow::Result<()> {
+    for _ in 0..SETTLE_ROUNDS {
+        cx.run_until_parked();
+        cx.advance_clock(SETTLE_CLOCK_STEP);
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))?;
+    }
+    Ok(())
+}
+
+/// A copy of the fixture files in a folder with a fixed name.
+fn fixture_workspace(temp: &Path) -> anyhow::Result<PathBuf> {
+    let root = temp.join(WORKSPACE_NAME);
+    for file in FIXTURE_FILES {
+        let to = root.join(file);
+        std::fs::create_dir_all(to.parent().unwrap_or(&root))?;
+        std::fs::copy(repo_path("fixtures/preview").join(file), to)?;
+    }
+    Ok(std::fs::canonicalize(root)?)
+}
+
+/// Read mode (E-1) with the fixture document, in one appearance.
+fn read_mode(
+    cx: &mut HeadlessAppContext,
+    root: &Path,
+    appearance: WindowAppearance,
+) -> anyhow::Result<image::RgbaImage> {
+    let root = root.to_path_buf();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: Default::default(),
+            size: size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
+        })),
+        focus: false,
+        show: false,
+        ..Default::default()
+    };
+    let (handle, view) = cx.update(|cx| {
+        let root = root.clone();
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| WorkspaceView::new(Some(root), window, cx))
+        })
+    })?;
+    let handle: AnyWindowHandle = handle;
+    // The default `appearance` setting follows macOS. Set it after the
+    // window opens: a new window reports its own appearance (light in the
+    // headless platform).
+    cx.run_until_parked();
+    cx.update(|cx| ThemeStore::system_appearance_changed(appearance, cx));
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.open_file(root.join(FIXTURE_FILE), None, cx)
+        })
+    });
+    settle(cx, handle)?;
+    let image = cx.capture_screenshot(handle)?;
+    cx.update_window(handle, |_, window, _| window.remove_window())?;
+    Ok(image)
+}
+
+fn main() -> ExitCode {
+    let golden_dir = repo_path("fixtures/golden");
+    let out_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("screenshots");
+    let temp = match tempfile::tempdir() {
+        Ok(temp) => temp,
+        Err(err) => {
+            println!("cannot make a temp folder: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let root = match fixture_workspace(temp.path()) {
+        Ok(root) => root,
+        Err(err) => {
+            println!("cannot copy the fixture: {err:#}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut cx = context();
+    let mut failed = false;
+    for (name, appearance) in [
+        ("read-mode-light", WindowAppearance::Light),
+        ("read-mode-dark", WindowAppearance::Dark),
+    ] {
+        let result = read_mode(&mut cx, &root, appearance)
+            .map_err(|err| format!("{name}: {err:#}"))
+            .and_then(|image| golden::check(&golden_dir, &out_dir, name, &image));
+        match result {
+            Ok(()) => println!("screenshot {name} ... ok"),
+            Err(err) => {
+                println!("screenshot {name} ... FAILED\n  {err}");
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}

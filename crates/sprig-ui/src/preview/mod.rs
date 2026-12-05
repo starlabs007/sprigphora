@@ -1,0 +1,277 @@
+//! The preview: our own Markdown renderer (C-3, TDD §9.1).
+//!
+//! [`PreviewView`] shows a [`PreviewDoc`] in a gpui `list()`: virtual, with
+//! variable item heights, so only the visible blocks are laid out (P-4).
+//! One list item is one top-level block. The view only reads: it never
+//! writes to disk (F-11).
+
+mod load;
+mod model;
+mod render;
+
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    ListAlignment, ListOffset, ListState, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Window, div, list, prelude::FluentBuilder as _, px,
+};
+use gpui_component::{ActiveTheme as _, scroll::ScrollableElement as _, v_flex};
+
+pub use load::{LoadedFile, load_file};
+pub use model::{
+    ImageRef, ImageSource, Item, Link, LinkTarget, ListItem, MARKDOWN_EXTENSIONS, Marker, Node,
+    PreviewDoc, RichText, Segment, Span,
+};
+
+use crate::{layout, settings::SettingsStore, theme::ThemeStore};
+
+/// What the preview asks the window to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreviewEvent {
+    /// Open a Markdown file (a ⌘-click on a relative link, M-6), at the
+    /// heading `anchor` if one is given.
+    OpenFile {
+        /// The file.
+        path: PathBuf,
+        /// The heading anchor, without `#`.
+        anchor: Option<String>,
+    },
+}
+
+/// The rendered preview of one document (Read mode, E-1).
+pub struct PreviewView {
+    path: Option<PathBuf>,
+    doc: PreviewDoc,
+    /// A notice above the preview, for example "read-only" (F-10, C-5).
+    notice: Option<SharedString>,
+    list: ListState,
+    front_matter_open: bool,
+    focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<PreviewEvent> for PreviewView {}
+
+impl Focusable for PreviewView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl PreviewView {
+    /// An empty preview.
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        // Fonts, sizes and token styles change the height of the items.
+        let remeasure = |this: &mut Self, cx: &mut Context<Self>| {
+            this.list.remeasure();
+            cx.notify();
+        };
+        let subscriptions = vec![
+            cx.observe_global::<SettingsStore>(remeasure),
+            cx.observe_global::<ThemeStore>(remeasure),
+        ];
+        Self {
+            path: None,
+            doc: PreviewDoc::default(),
+            notice: None,
+            list: ListState::new(0, ListAlignment::Top, px(layout::PREVIEW_OVERDRAW)),
+            front_matter_open: true,
+            focus_handle: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Show `doc`, the preview of the file at `path`, with an optional
+    /// notice above it.
+    ///
+    /// A new version of the same file keeps the scroll anchor: the block at
+    /// the top of the view and the offset in it, so the view does not jump
+    /// (TDD §9.1). Block ids are new in each parse, so the block is found
+    /// again by its source text, near its old line
+    /// ([`PreviewDoc::find_item`]). Another file starts at the top.
+    pub fn set_document(
+        &mut self,
+        path: PathBuf,
+        doc: PreviewDoc,
+        notice: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let same_file = self.path.as_deref() == Some(path.as_path());
+        let top = self.list.logical_scroll_top();
+        let top_item = self.doc.items.get(top.item_ix);
+        let anchor = top_item
+            .filter(|_| same_file)
+            .map(|item| doc.find_item(item));
+        self.list.reset(doc.items.len());
+        if let Some((item_ix, same_block)) = anchor {
+            // Keep the offset only inside the same block.
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: if same_block {
+                    top.offset_in_item
+                } else {
+                    px(0.)
+                },
+            });
+        }
+        self.path = Some(path);
+        self.doc = doc;
+        self.notice = notice;
+        cx.notify();
+    }
+
+    /// The file that the preview shows.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// The preview model of the document.
+    pub fn document(&self) -> &PreviewDoc {
+        &self.doc
+    }
+
+    /// The notice above the preview, if there is one.
+    pub fn notice(&self) -> Option<&SharedString> {
+        self.notice.as_ref()
+    }
+
+    /// The scroll position: the item at the top and the offset in it.
+    pub fn scroll_top(&self) -> ListOffset {
+        self.list.logical_scroll_top()
+    }
+
+    /// Scroll so that the item at `item_ix` is at the top.
+    pub fn scroll_to_item(&mut self, item_ix: usize, cx: &mut Context<Self>) {
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(0.),
+        });
+        cx.notify();
+    }
+
+    /// Scroll to the heading with `anchor` (no `#`). GitHub anchors are
+    /// lower case, so a link with capitals finds the heading too. Returns
+    /// whether a heading was found.
+    pub fn scroll_to_anchor(&mut self, anchor: &str, cx: &mut Context<Self>) -> bool {
+        let found = self
+            .doc
+            .anchors
+            .get(anchor)
+            .or_else(|| self.doc.anchors.get(&anchor.to_lowercase()))
+            .copied();
+        if let Some(ix) = found {
+            self.scroll_to_item(ix, cx);
+        }
+        found.is_some()
+    }
+
+    /// Whether the front matter box is open.
+    pub fn front_matter_open(&self) -> bool {
+        self.front_matter_open
+    }
+
+    /// Open or collapse the front matter box.
+    pub fn toggle_front_matter(&mut self, cx: &mut Context<Self>) {
+        self.front_matter_open = !self.front_matter_open;
+        // The front matter is the first item, when there is one.
+        self.list.remeasure_items(0..1);
+        cx.notify();
+    }
+
+    /// Do what a ⌘-click on a link does (M-6).
+    pub fn follow_link(&mut self, target: &LinkTarget, cx: &mut Context<Self>) {
+        match target {
+            LinkTarget::Url(url) => cx.open_url(url),
+            LinkTarget::Heading(anchor) => {
+                if !self.scroll_to_anchor(anchor, cx) {
+                    tracing::info!("no heading for anchor {anchor:?}");
+                }
+            }
+            LinkTarget::Footnote(label) => {
+                if let Some(&ix) = self.doc.footnotes.get(label) {
+                    self.scroll_to_item(ix, cx);
+                }
+            }
+            LinkTarget::File { path, anchor } => {
+                // An empty path (`?x` or `#` only) is this file.
+                if self.path.as_deref() == Some(path.as_path()) || path.file_name().is_none() {
+                    if let Some(anchor) = anchor {
+                        self.scroll_to_anchor(anchor, cx);
+                    }
+                } else if is_markdown(path) {
+                    cx.emit(PreviewEvent::OpenFile {
+                        path: path.clone(),
+                        anchor: anchor.clone(),
+                    });
+                } else {
+                    tracing::info!("link to a file that is not Markdown: {path:?}");
+                }
+            }
+            LinkTarget::None => {}
+        }
+    }
+}
+
+/// Whether `path` has a Markdown file extension.
+pub fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            MARKDOWN_EXTENSIONS
+                .iter()
+                .any(|md| md.eq_ignore_ascii_case(ext))
+        })
+}
+
+impl Render for PreviewView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let count = self.doc.items.len();
+        let front_matter_open = self.front_matter_open;
+        let items = list(
+            self.list.clone(),
+            cx.processor(move |this, ix: usize, window, cx| {
+                let mut ctx = render::Ctx::new(view.clone(), front_matter_open, cx);
+                match this.doc.items.get(ix) {
+                    Some(item) => ctx.item(ix, count, &item.node, window, cx),
+                    None => div().into_any_element(),
+                }
+            }),
+        )
+        .size_full();
+        let theme = cx.theme();
+        v_flex()
+            .id("preview")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .bg(theme.background)
+            .when_some(self.notice.clone(), |this, notice| {
+                this.child(
+                    div()
+                        .id("preview-notice")
+                        .debug_selector(|| "preview-notice".into())
+                        .w_full()
+                        .px(px(layout::BAR_PADDING_X))
+                        .py(px(layout::BAR_GAP))
+                        .bg(theme.warning.opacity(NOTICE_BACKGROUND_OPACITY))
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .text_color(theme.foreground)
+                        .child(notice),
+                )
+            })
+            .child(
+                div()
+                    .id("preview-list")
+                    .flex_1()
+                    .min_h_0()
+                    .child(items)
+                    .vertical_scrollbar(&self.list),
+            )
+    }
+}
+
+/// How strong the warning color is behind the notice text: light enough
+/// that the text stays easy to read in both themes.
+const NOTICE_BACKGROUND_OPACITY: f32 = 0.15;

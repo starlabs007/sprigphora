@@ -1,0 +1,375 @@
+//! UI flow of Read mode (issue #26, TDD §13.2 flow 1): open workspace →
+//! open a file from the tree → the preview shows the blocks → no write to
+//! disk (F-11). Also links (M-6), the scroll anchor, front matter and the
+//! read-only notices (F-10, C-5).
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, Entity};
+use sprig_ui::{
+    FileTreeView, PreviewView, WorkspaceView,
+    preview::{LinkTarget, Node},
+    strings,
+};
+use tempfile::TempDir;
+
+use crate::app::{init, open_folders, open_workspace_window};
+
+/// The Read mode fixture folder (`fixtures/preview/`).
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/preview")
+}
+
+/// A workspace with the Read mode fixture and the files of `extra`.
+fn workspace(extra: &[(&str, &[u8])]) -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let src = fixture_dir();
+    fs::create_dir_all(dir.path().join("images")).unwrap();
+    for file in ["read-mode.md", "other.md", "images/sprig.png"] {
+        fs::copy(src.join(file), dir.path().join(file)).unwrap();
+    }
+    for (name, bytes) in extra {
+        fs::write(dir.path().join(name), bytes).unwrap();
+    }
+    dir
+}
+
+/// Bytes and modification time of every file below `root`.
+fn disk_state(root: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
+    let mut files: Vec<_> = sprig_workspace::walk_files(root)
+        .into_iter()
+        .map(|p| {
+            let path = root.join(&p);
+            let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+            (p, fs::read(&path).unwrap(), mtime)
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+struct Flow {
+    handle: AnyWindowHandle,
+    view: Entity<WorkspaceView>,
+    tree: Entity<FileTreeView>,
+    root: PathBuf,
+}
+
+fn open(dir: &TempDir, cx: &mut TestAppContext) -> Flow {
+    cx.update(init);
+    let (handle, view) = cx
+        .update(|cx| open_workspace_window(None, cx))
+        .expect("the window opens");
+    cx.update(|cx| open_folders(vec![dir.path().to_path_buf()], cx));
+    cx.run_until_parked();
+    let tree = cx
+        .read(|cx| view.read(cx).file_tree().cloned())
+        .expect("the tree exists");
+    Flow {
+        handle,
+        view,
+        tree,
+        root: fs::canonicalize(dir.path()).unwrap(),
+    }
+}
+
+impl Flow {
+    /// Open `name` (a file in the workspace folder) as the tree does.
+    fn open_file(&self, name: &str, cx: &mut TestAppContext) {
+        let path = self.root.join(name);
+        self.view
+            .update(cx, |view, cx| view.open_file(path, None, cx));
+        self.draw(cx);
+    }
+
+    fn draw(&self, cx: &mut TestAppContext) {
+        cx.run_until_parked();
+        cx.update(|cx| {
+            self.handle
+                .update(cx, |_, window, cx| window.render_frame(cx))
+                .unwrap()
+        });
+        cx.run_until_parked();
+    }
+
+    fn preview(&self, cx: &TestAppContext) -> Entity<PreviewView> {
+        cx.read(|cx| self.view.read(cx).preview().cloned())
+            .expect("a file is open")
+    }
+
+    fn preview_path(&self, cx: &TestAppContext) -> Option<PathBuf> {
+        let preview = self.preview(cx);
+        cx.read(|cx| preview.read(cx).path().map(Path::to_path_buf))
+    }
+
+    fn top_item(&self, cx: &TestAppContext) -> usize {
+        let preview = self.preview(cx);
+        cx.read(|cx| preview.read(cx).scroll_top().item_ix)
+    }
+
+    fn visual(&self, cx: &TestAppContext) -> VisualTestContext {
+        VisualTestContext::from_window(self.handle, cx)
+    }
+}
+
+/// Paragraphs to put below a link target, so that the list can scroll the
+/// target to the top (the list does not scroll past the end).
+fn filler() -> String {
+    "Some text.\n\n".repeat(80)
+}
+
+/// The kind name of each top-level item.
+fn kinds(preview: &PreviewView) -> Vec<&'static str> {
+    preview
+        .document()
+        .items
+        .iter()
+        .map(|item| match item.node {
+            Node::FrontMatter { .. } => "front matter",
+            Node::Heading { .. } => "heading",
+            Node::Paragraph(_) => "paragraph",
+            Node::Code { .. } => "code",
+            Node::List(_) => "list",
+            Node::Quote { alert: None, .. } => "quote",
+            Node::Quote { alert: Some(_), .. } => "alert",
+            Node::Table { .. } => "table",
+            Node::Html(_) => "html",
+            Node::FootnoteDef { .. } => "footnote",
+            Node::Rule => "rule",
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn open_from_tree_shows_the_preview_and_writes_nothing(cx: &mut TestAppContext) {
+    let dir = workspace(&[]);
+    let before = disk_state(dir.path());
+    let flow = open(&dir, cx);
+
+    // Tree rows: images/, other.md, read-mode.md. Select read-mode.md, ⏎.
+    let focus = flow.tree.clone();
+    cx.update(|cx| {
+        flow.handle.update(cx, |_, window, cx| {
+            let handle = gpui::Focusable::focus_handle(focus.read(cx), cx);
+            window.focus(&handle, cx);
+        })
+    })
+    .unwrap();
+    cx.simulate_keystrokes(flow.handle, "down down down enter");
+    flow.draw(cx);
+
+    let file = flow.root.join("read-mode.md");
+    assert_eq!(flow.preview_path(cx), Some(file.clone()));
+    let active = cx.read(|cx| {
+        let ws = flow.view.read(cx).workspace().unwrap().read(cx);
+        ws.state().active_file().map(Path::to_path_buf)
+    });
+    assert_eq!(active, Some(file));
+    let preview = flow.preview(cx);
+    cx.read(|cx| {
+        let preview = preview.read(cx);
+        assert_eq!(preview.notice(), None);
+        assert_eq!(
+            kinds(preview),
+            [
+                "front matter",
+                "heading",
+                "paragraph",
+                "heading",
+                "list",
+                "list",
+                "heading",
+                "quote",
+                "alert",
+                "alert",
+                "alert",
+                "alert",
+                "alert",
+                "heading",
+                "code",
+                "heading",
+                "table",
+                "heading",
+                "paragraph",
+                "paragraph",
+                "heading",
+                "html",
+                "rule",
+                "footnote",
+            ]
+        );
+    });
+
+    // Scroll through the whole document, so every block renders once.
+    let count = cx.read(|cx| preview.read(cx).document().items.len());
+    for ix in 0..count {
+        preview.update(cx, |preview, cx| preview.scroll_to_item(ix, cx));
+        flow.draw(cx);
+    }
+    assert_eq!(disk_state(dir.path()), before, "F-11: no write to disk");
+}
+
+#[gpui::test]
+fn command_click_on_a_relative_link_opens_the_file_at_the_anchor(cx: &mut TestAppContext) {
+    let long_doc = format!("# First\n\n{}## Second\n\n{}", filler(), filler());
+    let dir = workspace(&[
+        ("links.md", b"[Go to second](long.md#second)\n"),
+        ("long.md", long_doc.as_bytes()),
+    ]);
+    let flow = open(&dir, cx);
+    flow.open_file("links.md", cx);
+
+    let mut visual = flow.visual(cx);
+    let bounds = visual
+        .debug_bounds("preview-block-0")
+        .expect("the first block is drawn");
+    // A point on the first letters of the link text.
+    let on_link = bounds.origin + point(px(4.), px(4.));
+
+    // A plain click does nothing (M-6: links open with ⌘-click).
+    visual.simulate_click(on_link, Modifiers::none());
+    flow.draw(cx);
+    assert_eq!(flow.preview_path(cx), Some(flow.root.join("links.md")));
+
+    let mut visual = flow.visual(cx);
+    visual.simulate_click(on_link, Modifiers::command());
+    flow.draw(cx);
+    assert_eq!(flow.preview_path(cx), Some(flow.root.join("long.md")));
+    let preview = flow.preview(cx);
+    let second = cx.read(|cx| preview.read(cx).document().anchors["second"]);
+    assert_eq!(flow.top_item(cx), second);
+}
+
+#[gpui::test]
+fn heading_footnote_and_url_links(cx: &mut TestAppContext) {
+    let doc = format!(
+        "# Read Mode\n\nA note[^1].\n\n{f}## Tables\n\n{f}[^1]: The note.\n\n{f}",
+        f = filler()
+    );
+    let dir = workspace(&[("links.md", doc.as_bytes())]);
+    let flow = open(&dir, cx);
+    flow.open_file("links.md", cx);
+    let preview = flow.preview(cx);
+    let (tables, footnote) = cx.read(|cx| {
+        let doc = preview.read(cx).document();
+        (doc.anchors["tables"], doc.footnotes["1"])
+    });
+
+    let follow = |target: LinkTarget, cx: &mut TestAppContext| {
+        preview.update(cx, |preview, cx| preview.follow_link(&target, cx));
+        flow.draw(cx);
+    };
+    follow(LinkTarget::Heading("tables".into()), cx);
+    assert_eq!(flow.top_item(cx), tables);
+    // GitHub anchors are lower case; a link with capitals finds them too.
+    follow(LinkTarget::Heading("Read-Mode".into()), cx);
+    assert_eq!(flow.top_item(cx), 0);
+    follow(LinkTarget::Footnote("1".into()), cx);
+    assert_eq!(flow.top_item(cx), footnote);
+    follow(LinkTarget::Url("https://example.com".into()), cx);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com"));
+    // A link to a file that is not Markdown does not open it in the app.
+    follow(
+        LinkTarget::File {
+            path: flow.root.join("images/sprig.png"),
+            anchor: None,
+        },
+        cx,
+    );
+    assert_eq!(flow.preview_path(cx), Some(flow.root.join("links.md")));
+}
+
+#[gpui::test]
+fn front_matter_collapses_on_click(cx: &mut TestAppContext) {
+    let dir = workspace(&[]);
+    let flow = open(&dir, cx);
+    flow.open_file("read-mode.md", cx);
+    let preview = flow.preview(cx);
+    assert!(cx.read(|cx| preview.read(cx).front_matter_open()));
+
+    let mut visual = flow.visual(cx);
+    let header = visual
+        .debug_bounds("front-matter-header")
+        .expect("the front matter is drawn");
+    visual.simulate_click(header.center(), Modifiers::none());
+    flow.draw(cx);
+    assert!(!cx.read(|cx| preview.read(cx).front_matter_open()));
+}
+
+#[gpui::test]
+fn a_new_version_keeps_the_scroll_anchor(cx: &mut TestAppContext) {
+    let text = |extra: &str| {
+        let mut text = format!("# Top\n\n{extra}");
+        for n in 0..40 {
+            text.push_str(&format!("## Part {n}\n\nText {n}.\n\n"));
+        }
+        text + &filler()
+    };
+    let dir = workspace(&[("parts.md", text("").as_bytes())]);
+    let flow = open(&dir, cx);
+    flow.open_file("parts.md", cx);
+    let preview = flow.preview(cx);
+    let part_20 = cx.read(|cx| preview.read(cx).document().anchors["part-20"]);
+    preview.update(cx, |preview, cx| preview.scroll_to_item(part_20, cx));
+    flow.draw(cx);
+
+    // Two new blocks above: the view stays on "Part 20".
+    fs::write(
+        flow.root.join("parts.md"),
+        text("New paragraph.\n\nAnother one.\n\n"),
+    )
+    .unwrap();
+    flow.open_file("parts.md", cx);
+    assert_eq!(flow.top_item(cx), part_20 + 2);
+
+    // Another file starts at the top.
+    flow.open_file("other.md", cx);
+    assert_eq!(flow.top_item(cx), 0);
+}
+
+#[gpui::test]
+fn read_only_notices(cx: &mut TestAppContext) {
+    let dir = workspace(&[
+        ("crlf.md", b"# CRLF\r\n\r\ntext\r\n"),
+        ("mixed.md", b"# Mixed\r\n\ntext\n"),
+        ("latin1.md", b"# Caf\xE9\n"),
+    ]);
+    let before = disk_state(dir.path());
+    let flow = open(&dir, cx);
+    let notice = |flow: &Flow, cx: &TestAppContext| {
+        let preview = flow.preview(cx);
+        cx.read(|cx| preview.read(cx).notice().map(|n| n.to_string()))
+    };
+    let items = |flow: &Flow, cx: &TestAppContext| {
+        let preview = flow.preview(cx);
+        cx.read(|cx| preview.read(cx).document().items.len())
+    };
+
+    flow.open_file("crlf.md", cx);
+    assert_eq!(notice(&flow, cx), None);
+    assert_eq!(items(&flow, cx), 2);
+
+    flow.open_file("mixed.md", cx);
+    assert_eq!(
+        notice(&flow, cx).as_deref(),
+        Some(strings::READ_ONLY_MIXED_LINE_ENDINGS)
+    );
+    assert_eq!(items(&flow, cx), 2, "a mixed file still shows");
+
+    flow.open_file("latin1.md", cx);
+    assert_eq!(
+        notice(&flow, cx).as_deref(),
+        Some(strings::READ_ONLY_ENCODING)
+    );
+    assert_eq!(items(&flow, cx), 0);
+
+    flow.open_file("missing.md", cx);
+    assert!(notice(&flow, cx).is_some_and(|n| n.starts_with("Cannot open")));
+    assert_eq!(disk_state(dir.path()), before, "F-11: no write to disk");
+}

@@ -1,0 +1,636 @@
+//! gpui elements for the preview model (TDD §9.1).
+//!
+//! Sizes that scale with the text are in em: a multiple of the preview font
+//! size of the settings. The values follow the GitHub Markdown style, so a
+//! document looks as the user knows it from GitHub.
+
+use std::{ops::Range, sync::Arc};
+
+use gpui::{
+    AnyElement, App, ElementId, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
+    InteractiveText, IntoElement, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, WeakEntity, Window,
+    div, img, prelude::FluentBuilder as _, px, relative,
+};
+use gpui_component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::assets::IconName;
+use sprig_markdown::{AlertKind, Align, FrontMatterKind};
+use sprig_theme::{MdToken, Theme};
+
+use super::{
+    PreviewView,
+    model::{ImageRef, ImageSource, LinkTarget, ListItem, Marker, Node, RichText, Segment},
+};
+use crate::{assets::icons, layout, settings::SettingsStore, strings, theme::ThemeStore};
+
+/// Line height of text, as a multiple of the font size (GitHub: 1.5).
+const LINE_HEIGHT: f32 = 1.5;
+/// Space between blocks (GitHub: 16 px at 16 px text).
+const BLOCK_GAP_EM: f32 = 1.;
+/// Space between the items of a list.
+const LIST_ITEM_GAP_EM: f32 = 0.25;
+/// Width of the marker column of a list item (GitHub list indent: 2em).
+const LIST_MARKER_WIDTH_EM: f32 = 2.;
+/// Space between a list marker and the item text.
+const LIST_MARKER_GAP_EM: f32 = 0.4;
+/// Font size of headings 1 to 6 (GitHub: 2, 1.5, 1.25, 1, 0.875, 0.85).
+const HEADING_SIZE_EM: [f32; 6] = [2., 1.5, 1.25, 1., 0.875, 0.85];
+/// Line height of headings (GitHub: 1.25).
+const HEADING_LINE_HEIGHT: f32 = 1.25;
+/// Space under the text of headings 1 and 2, above their line.
+const HEADING_RULE_GAP_EM: f32 = 0.3;
+/// Font size of code (GitHub: 85 %).
+const CODE_SIZE_EM: f32 = 0.85;
+/// Space inside a code block, the front matter box and an alert.
+const BOX_PADDING_EM: f32 = 1.;
+/// Space inside a table cell, left and right (GitHub: 13 px at 16 px).
+const CELL_PADDING_X_EM: f32 = 0.8;
+/// Space inside a table cell, above and below (GitHub: 6 px at 16 px).
+const CELL_PADDING_Y_EM: f32 = 0.4;
+/// Height of a thematic break (GitHub: 0.25em).
+const RULE_HEIGHT_EM: f32 = 0.25;
+/// Size of icons (alerts, task markers, the front matter chevron).
+const ICON_SIZE_EM: f32 = 1.;
+/// Space between an icon and its label.
+const ICON_GAP_EM: f32 = 0.5;
+
+/// Bullet glyphs by list depth; deeper lists use them again from the start.
+/// Not UI text: the glyphs are the same in every language.
+const BULLETS: [&str; 3] = ["•", "◦", "▪"];
+
+/// The values that a frame of the preview needs: the theme, the fonts and
+/// the sizes of the settings, and the view for link clicks.
+pub(super) struct Ctx {
+    view: WeakEntity<PreviewView>,
+    theme: Arc<Theme>,
+    font: SharedString,
+    mono: SharedString,
+    size: Pixels,
+    content_width: Pixels,
+    foreground: Hsla,
+    muted: Hsla,
+    muted_background: Hsla,
+    border: Hsla,
+    head_background: Hsla,
+    front_matter_open: bool,
+    /// Counts the ids of text elements in one list item.
+    next_id: u64,
+}
+
+impl Ctx {
+    pub(super) fn new(view: WeakEntity<PreviewView>, front_matter_open: bool, cx: &App) -> Self {
+        let settings = SettingsStore::global(cx);
+        let ui = cx.theme();
+        Self {
+            view,
+            theme: ThemeStore::global(cx).theme().clone(),
+            font: settings.fonts().preview.clone(),
+            mono: settings.fonts().editor.clone(),
+            size: px(settings.settings().preview.font_size),
+            content_width: px(settings.settings().preview.content_width),
+            foreground: ui.foreground,
+            muted: ui.muted_foreground,
+            muted_background: ui.muted,
+            border: ui.border,
+            head_background: ui.table_head,
+            front_matter_open,
+            next_id: 0,
+        }
+    }
+
+    fn em(&self, em: f32) -> Pixels {
+        self.size * em
+    }
+
+    fn id(&mut self, name: &'static str) -> ElementId {
+        self.next_id += 1;
+        ElementId::NamedInteger(name.into(), self.next_id)
+    }
+
+    fn token(&self, token: MdToken) -> HighlightStyle {
+        crate::theme::highlight_style(self.theme.markdown(token))
+    }
+
+    fn token_fg(&self, token: MdToken) -> Hsla {
+        self.token(token).color.unwrap_or(self.foreground)
+    }
+
+    fn alert_color(&self, kind: AlertKind, cx: &App) -> Hsla {
+        let ui = cx.theme();
+        match kind {
+            AlertKind::Note => ui.blue,
+            AlertKind::Tip => ui.green,
+            AlertKind::Important => ui.magenta,
+            AlertKind::Warning => ui.yellow,
+            AlertKind::Caution => ui.red,
+        }
+    }
+
+    /// One list item of the preview: the item content, centered, at most
+    /// the content width wide.
+    pub(super) fn item(
+        &mut self,
+        ix: usize,
+        count: usize,
+        node: &Node,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        self.next_id = 0;
+        let content = self.node(node, window, cx);
+        let pad_y = px(layout::PREVIEW_PADDING_Y);
+        div()
+            .id(("preview-item", ix))
+            .w_full()
+            .flex()
+            .justify_center()
+            .px(px(layout::PREVIEW_PADDING_X))
+            .when(ix == 0, |this| this.pt(pad_y))
+            .pb(if ix + 1 == count {
+                pad_y
+            } else {
+                self.em(BLOCK_GAP_EM)
+            })
+            .child(
+                v_flex()
+                    .debug_selector(move || format!("preview-block-{ix}"))
+                    .w_full()
+                    .max_w(self.content_width)
+                    .min_w_0()
+                    .font_family(self.font.clone())
+                    .text_size(self.size)
+                    .line_height(relative(LINE_HEIGHT))
+                    .text_color(self.foreground)
+                    .child(content),
+            )
+            .into_any_element()
+    }
+
+    fn node(&mut self, node: &Node, window: &mut Window, cx: &mut App) -> AnyElement {
+        match node {
+            Node::FrontMatter { kind, text } => self.front_matter(*kind, text),
+            Node::Heading { level, text } => self.heading(*level, text),
+            Node::Paragraph(segments) => self.paragraph(segments),
+            Node::Code { code, .. } => self.code(code),
+            Node::List(items) => self.list(items, window, cx),
+            Node::Quote { alert, children } => self.quote(*alert, children, window, cx),
+            Node::Table { align, head, rows } => self.table(align, head, rows),
+            Node::Html(html) => self.html(html),
+            Node::FootnoteDef { label, children } => self.footnote(label, children, window, cx),
+            Node::Rule => div()
+                .w_full()
+                .h(self.em(RULE_HEIGHT_EM))
+                .bg(self.border)
+                .into_any_element(),
+        }
+    }
+
+    /// Blocks under each other, with the block gap between them.
+    fn blocks(&mut self, nodes: &[Node], window: &mut Window, cx: &mut App) -> gpui::Div {
+        let gap = self.em(BLOCK_GAP_EM);
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(gap)
+            .children(nodes.iter().map(|node| self.node(node, window, cx)))
+    }
+
+    /// Text with inline styles. `base` styles all of it (for example a
+    /// heading token); the spans go on top. Links react to ⌘-click (M-6).
+    fn rich_text(&mut self, text: &RichText, base: Option<MdToken>) -> AnyElement {
+        let base_style = base.map(|token| self.token(token));
+        let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+        let mut fonts: Vec<(Range<usize>, SharedString)> = Vec::new();
+        let mut at = 0;
+        for span in &text.spans {
+            if let Some(style) = base_style
+                && at < span.range.start
+            {
+                highlights.push((at..span.range.start, style));
+            }
+            let style = span
+                .tokens
+                .iter()
+                .fold(base_style.unwrap_or_default(), |style, token| {
+                    style.highlight(self.token(*token))
+                });
+            highlights.push((span.range.clone(), style));
+            if span
+                .tokens
+                .iter()
+                .any(|t| matches!(t, MdToken::CodeInline | MdToken::Html))
+            {
+                fonts.push((span.range.clone(), self.mono.clone()));
+            }
+            at = span.range.end;
+        }
+        if let Some(style) = base_style
+            && at < text.text.len()
+        {
+            highlights.push((at..text.text.len(), style));
+        }
+        let styled = StyledText::new(SharedString::from(text.text.clone()))
+            .with_highlights(highlights)
+            .with_font_family_overrides(fonts);
+        if text.links.is_empty() {
+            return styled.into_any_element();
+        }
+        let ranges = text.links.iter().map(|l| l.range.clone()).collect();
+        let targets: Vec<LinkTarget> = text.links.iter().map(|l| l.target.clone()).collect();
+        let view = self.view.clone();
+        InteractiveText::new(self.id("text"), styled)
+            .on_click(ranges, move |ix, window, cx| {
+                if let Some(target) = targets.get(ix) {
+                    follow_on_command_click(&view, target, window, cx);
+                }
+            })
+            .into_any_element()
+    }
+
+    fn heading(&mut self, level: u8, text: &RichText) -> AnyElement {
+        let ix = usize::from(level.clamp(1, 6) - 1);
+        let token = [
+            MdToken::Heading1Text,
+            MdToken::Heading2Text,
+            MdToken::Heading3Text,
+            MdToken::Heading4Text,
+            MdToken::Heading5Text,
+            MdToken::Heading6Text,
+        ][ix];
+        let size = self.em(HEADING_SIZE_EM[ix]);
+        let ruled = level <= 2;
+        let element = self.rich_text(text, Some(token));
+        div()
+            .w_full()
+            .text_size(size)
+            .line_height(relative(HEADING_LINE_HEIGHT))
+            .when(ruled, |this| {
+                this.pb(self.em(HEADING_RULE_GAP_EM))
+                    .border_b(px(layout::PREVIEW_BORDER_WIDTH))
+                    .border_color(self.border)
+            })
+            .child(element)
+            .into_any_element()
+    }
+
+    fn paragraph(&mut self, segments: &[Segment]) -> AnyElement {
+        let gap = self.em(LIST_ITEM_GAP_EM);
+        let mut out = v_flex().w_full().min_w_0().gap(gap);
+        for segment in segments {
+            out = match segment {
+                Segment::Text(text) => out.child(self.rich_text(text, None)),
+                Segment::Image(image) => out.child(self.image(image)),
+            };
+        }
+        out.into_any_element()
+    }
+
+    fn image(&mut self, image: &ImageRef) -> AnyElement {
+        let placeholder = self.image_placeholder(match &image.source {
+            ImageSource::Remote(_) => strings::image_remote(alt_or_default(&image.alt)),
+            _ => alt_or_default(&image.alt).to_owned(),
+        });
+        let element = match &image.source {
+            ImageSource::Local(path) => {
+                let fallback = placeholder.clone();
+                div()
+                    .child(
+                        img(path.clone())
+                            .max_w_full()
+                            .with_fallback(move || fallback.clone().render()),
+                    )
+                    .into_any_element()
+            }
+            ImageSource::Remote(_) | ImageSource::Unsupported(_) => placeholder.render(),
+        };
+        let Some(target) = image.link.clone() else {
+            return element;
+        };
+        let view = self.view.clone();
+        div()
+            .id(self.id("image-link"))
+            .child(element)
+            .on_click(move |_, window, cx| follow_on_command_click(&view, &target, window, cx))
+            .into_any_element()
+    }
+
+    fn image_placeholder(&self, label: String) -> Placeholder {
+        Placeholder {
+            label: label.into(),
+            color: self.token_fg(MdToken::ImageAlt),
+            background: self.muted_background,
+            icon_size: self.em(ICON_SIZE_EM),
+            gap: self.em(ICON_GAP_EM),
+            padding: self.em(CELL_PADDING_Y_EM),
+        }
+    }
+
+    /// A box with a background (code blocks, HTML, front matter).
+    fn code_box(&self) -> gpui::Div {
+        let background = self
+            .theme
+            .markdown(MdToken::CodeBlock)
+            .bg
+            .map(crate::theme::hsla)
+            .unwrap_or(self.muted_background);
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .bg(background)
+            .rounded(px(layout::PREVIEW_CORNER_RADIUS))
+            .p(self.em(BOX_PADDING_EM))
+            .font_family(self.mono.clone())
+            .text_size(self.em(CODE_SIZE_EM))
+    }
+
+    /// Source text in a box, with one token style. Long lines scroll to
+    /// the side, as on GitHub.
+    fn source_box(&mut self, text: &str, token: MdToken) -> AnyElement {
+        let id = self.id("source");
+        self.code_box()
+            .text_color(self.token_fg(token))
+            .child(
+                div()
+                    .id(id)
+                    .w_full()
+                    .overflow_x_scroll()
+                    .whitespace_nowrap()
+                    .child(SharedString::from(text.to_owned())),
+            )
+            .into_any_element()
+    }
+
+    fn code(&mut self, code: &str) -> AnyElement {
+        self.source_box(code, MdToken::CodeBlock)
+    }
+
+    fn html(&mut self, html: &str) -> AnyElement {
+        self.source_box(html, MdToken::Html)
+    }
+
+    fn front_matter(&mut self, kind: FrontMatterKind, text: &str) -> AnyElement {
+        let open = self.front_matter_open;
+        let language = match kind {
+            FrontMatterKind::Yaml => strings::FRONT_MATTER_YAML,
+            FrontMatterKind::Toml => strings::FRONT_MATTER_TOML,
+        };
+        let color = self.token_fg(MdToken::FrontMatter);
+        let view = self.view.clone();
+        let header = h_flex()
+            .id("front-matter-header")
+            .debug_selector(|| "front-matter-header".into())
+            .gap(self.em(ICON_GAP_EM))
+            .cursor_pointer()
+            .font_family(self.font.clone())
+            .text_color(self.muted)
+            .child(
+                Icon::new(if open {
+                    icons::EXPANDED
+                } else {
+                    icons::COLLAPSED
+                })
+                .size(self.em(ICON_SIZE_EM)),
+            )
+            .child(strings::front_matter_title(language))
+            .on_click(move |_, _, cx| {
+                view.update(cx, |view, cx| view.toggle_front_matter(cx))
+                    .ok();
+            });
+        self.code_box()
+            .gap(self.em(LIST_ITEM_GAP_EM))
+            .child(header)
+            .when(open, |this| {
+                this.child(
+                    div()
+                        .text_color(color)
+                        .child(SharedString::from(text.trim_end_matches('\n').to_owned())),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn list(&mut self, items: &[ListItem], window: &mut Window, cx: &mut App) -> AnyElement {
+        let gap = self.em(LIST_ITEM_GAP_EM);
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(gap)
+            .children(items.iter().map(|item| self.list_item(item, window, cx)))
+            .into_any_element()
+    }
+
+    fn list_item(&mut self, item: &ListItem, window: &mut Window, cx: &mut App) -> AnyElement {
+        let marker_color = self.token_fg(MdToken::ListMarker);
+        let marker = div()
+            .flex_none()
+            .w(self.em(LIST_MARKER_WIDTH_EM))
+            .pr(self.em(LIST_MARKER_GAP_EM))
+            .flex()
+            .justify_end()
+            .text_color(marker_color);
+        let marker = match item.marker {
+            Marker::Bullet(depth) => marker.child(BULLETS[depth % BULLETS.len()]),
+            Marker::Number(n) => marker.child(format!("{n}.")),
+            Marker::Task(done) => {
+                let (path, token) = if done {
+                    (icons::TASK_DONE, MdToken::TaskDone)
+                } else {
+                    (icons::TASK_OPEN, MdToken::TaskOpen)
+                };
+                // Center the icon on the first line of text.
+                marker.h(self.size * LINE_HEIGHT).items_center().child(
+                    Icon::new(path)
+                        .size(self.em(ICON_SIZE_EM))
+                        .text_color(self.token_fg(token)),
+                )
+            }
+        };
+        let gap = self.em(LIST_ITEM_GAP_EM);
+        let content = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(gap)
+            .children(item.children.iter().map(|node| self.node(node, window, cx)));
+        h_flex()
+            .w_full()
+            .items_start()
+            .child(marker)
+            .child(content)
+            .into_any_element()
+    }
+
+    fn quote(
+        &mut self,
+        alert: Option<AlertKind>,
+        children: &[Node],
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let bar_color = match alert {
+            Some(kind) => self.alert_color(kind, cx),
+            None => self.token_fg(MdToken::QuoteMarker),
+        };
+        let mut content = self.blocks(children, window, cx);
+        if alert.is_none() {
+            content = content.text_color(self.token_fg(MdToken::Quote));
+        }
+        if let Some(kind) = alert {
+            let (label, icon) = alert_label(kind);
+            let title = h_flex()
+                .gap(self.em(ICON_GAP_EM))
+                .text_color(bar_color)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(Icon::new(icon).size(self.em(ICON_SIZE_EM)))
+                .child(label);
+            content = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(self.em(LIST_ITEM_GAP_EM))
+                .child(title)
+                .child(content);
+        }
+        h_flex()
+            .w_full()
+            .items_stretch()
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(layout::PREVIEW_QUOTE_BAR_WIDTH))
+                    .bg(bar_color),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl(self.em(BOX_PADDING_EM))
+                    .child(content),
+            )
+            .into_any_element()
+    }
+
+    fn table(&mut self, align: &[Align], head: &[RichText], rows: &[Vec<RichText>]) -> AnyElement {
+        let columns = align.len().max(1);
+        let border = px(layout::PREVIEW_BORDER_WIDTH);
+        // A grid has at most `u16::MAX` columns; GFM tables have far fewer.
+        let mut grid = div()
+            .grid()
+            .grid_cols(u16::try_from(columns).unwrap_or(u16::MAX))
+            .w_full()
+            .border_t(border)
+            .border_l(border)
+            .border_color(self.border);
+        let head_bg = self.head_background;
+        let rows =
+            std::iter::once((true, head)).chain(rows.iter().map(|row| (false, row.as_slice())));
+        for (is_head, row) in rows {
+            for col in 0..columns {
+                let text = row.get(col).cloned().unwrap_or_default();
+                let token = is_head.then_some(MdToken::TableHeader);
+                let content = self.rich_text(&text, token);
+                let cell = div()
+                    .min_w_0()
+                    .px(self.em(CELL_PADDING_X_EM))
+                    .py(self.em(CELL_PADDING_Y_EM))
+                    .border_r(border)
+                    .border_b(border)
+                    .border_color(self.border)
+                    .when(is_head, |this| {
+                        this.bg(head_bg).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .map(
+                        |this| match align.get(col).copied().unwrap_or(Align::None) {
+                            Align::Center => this.text_center(),
+                            Align::Right => this.text_right(),
+                            Align::None | Align::Left => this.text_left(),
+                        },
+                    )
+                    .child(content);
+                grid = grid.child(cell);
+            }
+        }
+        grid.into_any_element()
+    }
+
+    fn footnote(
+        &mut self,
+        label: &str,
+        children: &[Node],
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let color = self.token_fg(MdToken::Footnote);
+        h_flex()
+            .w_full()
+            .items_start()
+            .text_size(self.em(CODE_SIZE_EM))
+            .child(
+                div()
+                    .flex_none()
+                    .min_w(self.em(LIST_MARKER_WIDTH_EM))
+                    .pr(self.em(LIST_MARKER_GAP_EM))
+                    .text_color(color)
+                    .child(format!("[{label}]")),
+            )
+            .child(self.blocks(children, window, cx).flex_1())
+            .into_any_element()
+    }
+}
+
+/// An image placeholder: icon and label in a box.
+#[derive(Clone)]
+struct Placeholder {
+    label: SharedString,
+    color: Hsla,
+    background: Hsla,
+    icon_size: Pixels,
+    gap: Pixels,
+    padding: Pixels,
+}
+
+impl Placeholder {
+    fn render(self) -> AnyElement {
+        h_flex()
+            .gap(self.gap)
+            .p(self.padding)
+            .rounded(px(layout::PREVIEW_CORNER_RADIUS))
+            .bg(self.background)
+            .text_color(self.color)
+            .child(Icon::new(icons::IMAGE).size(self.icon_size))
+            .child(self.label)
+            .into_any_element()
+    }
+}
+
+fn alt_or_default(alt: &str) -> &str {
+    if alt.is_empty() {
+        strings::IMAGE_NO_ALT
+    } else {
+        alt
+    }
+}
+
+/// The label and the icon of an alert (the GitHub icons).
+fn alert_label(kind: AlertKind) -> (&'static str, IconName) {
+    match kind {
+        AlertKind::Note => (strings::ALERT_NOTE, icons::ALERT_NOTE),
+        AlertKind::Tip => (strings::ALERT_TIP, icons::ALERT_TIP),
+        AlertKind::Important => (strings::ALERT_IMPORTANT, icons::ALERT_IMPORTANT),
+        AlertKind::Warning => (strings::ALERT_WARNING, icons::ALERT_WARNING),
+        AlertKind::Caution => (strings::ALERT_CAUTION, icons::ALERT_CAUTION),
+    }
+}
+
+/// Follow `target` if ⌘ is down (M-6: links open with ⌘-click, so a plain
+/// click can later select text).
+fn follow_on_command_click(
+    view: &WeakEntity<PreviewView>,
+    target: &LinkTarget,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !window.modifiers().platform {
+        return;
+    }
+    view.update(cx, |view, cx| view.follow_link(target, cx))
+        .ok();
+}
