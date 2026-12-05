@@ -6,6 +6,7 @@ use gpui::{HighlightStyle, TestAppContext, WindowAppearance};
 use gpui_base::input::{HighlightStyleResolver, InputHighlighter as _};
 use gpui_kit::{Hsla, Rgba, component::Theme};
 use ropey::Rope;
+use sprig_settings::LargeFileSettings;
 use sprig_theme::{Appearance, MdToken};
 use sprig_ui::{ThemeStore, highlighter::MdHighlighter, theme::hsla};
 
@@ -116,7 +117,12 @@ fn editor_colors_follow_the_theme_without_a_new_parse(cx: &mut TestAppContext) {
     let setup = start(None, cx);
     let text = "# Title\n";
     let title = text.find("Title").unwrap();
-    let mut highlighter = cx.read(|cx| MdHighlighter::new(ThemeStore::global(cx).shared()));
+    let mut highlighter = cx.read(|cx| {
+        MdHighlighter::new(
+            ThemeStore::global(cx).shared(),
+            LargeFileSettings::default(),
+        )
+    });
     highlighter.parse_now(&Rope::from(text));
     let color = |highlighter: &MdHighlighter| {
         highlighter

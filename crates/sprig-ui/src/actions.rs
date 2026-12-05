@@ -54,6 +54,10 @@ sprig_actions!(
     CycleViewMode,
     /// Swap the editor and the preview in a split mode (E-2c).
     SwapSplitSides,
+    /// Parse the text again and show it in the preview (⌘R, TDD §11.4).
+    /// Enabled only for a large file, where the preview updates only on
+    /// save.
+    RefreshPreview,
     /// Close the active tab (⌘W, T-1).
     CloseTab,
     /// Open the last closed tab again (⌘⇧T, T-1).

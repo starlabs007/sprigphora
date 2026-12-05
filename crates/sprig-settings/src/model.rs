@@ -211,7 +211,7 @@ impl Default for PreviewSettings {
 
 /// Limits for large files, in MB (TDD §11.4, P-3). The two limits are
 /// independent: either one can be the smaller.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LargeFileSettings {
     /// Above this size, a file opens in Source mode, and in Read or Split

@@ -18,6 +18,7 @@ use gpui_base::input::{
 use gpui_component::highlighter::SyntaxHighlighter;
 use ropey::Rope;
 use sprig_highlight::{BlockParser, BlockTree, Embedded, Highlighter, InputEdit, Point};
+use sprig_settings::LargeFileSettings;
 
 use crate::theme::{SharedTheme, highlight_style};
 
@@ -31,10 +32,11 @@ pub const EDITOR_LANGUAGE: &str = "";
 /// (M-8) come in M1-05.
 const FRONT_MATTER_LANGUAGES: [&str; 2] = [sprig_highlight::YAML, sprig_highlight::TOML];
 
-/// A factory that makes an [`MdHighlighter`] for each editor.
-pub fn factory(theme: SharedTheme) -> InputHighlighterFactory {
+/// A factory that makes an [`MdHighlighter`] for each editor, with the
+/// large-file `limits`.
+pub fn factory(theme: SharedTheme, limits: LargeFileSettings) -> InputHighlighterFactory {
     Rc::new(move |_language: &str| {
-        Some(Box::new(MdHighlighter::new(theme.clone())) as Box<dyn InputHighlighter>)
+        Some(Box::new(MdHighlighter::new(theme.clone(), limits)) as Box<dyn InputHighlighter>)
     })
 }
 
@@ -80,19 +82,21 @@ pub struct MdHighlighter {
     state: Rc<RefCell<ParseState>>,
     tokens: RefCell<Highlighter>,
     theme: SharedTheme,
-    /// Inline styles on (off for large files, TDD §11.4).
-    inline: bool,
+    /// Over [`LargeFileSettings::plain_source_mb`], block styles only, no
+    /// inline styles (TDD §11.4).
+    limits: LargeFileSettings,
     front_matter: RefCell<Option<FrontMatter>>,
 }
 
 impl MdHighlighter {
-    /// A highlighter that paints with the active theme of `theme`.
-    pub fn new(theme: SharedTheme) -> Self {
+    /// A highlighter that paints with the active theme of `theme`, with the
+    /// large-file `limits`.
+    pub fn new(theme: SharedTheme, limits: LargeFileSettings) -> Self {
         Self {
             state: Rc::default(),
             tokens: RefCell::new(Highlighter::new()),
             theme,
-            inline: true,
+            limits,
             front_matter: RefCell::new(None),
         }
     }
@@ -221,10 +225,8 @@ impl InputHighlighter for MdHighlighter {
             return vec![(range.clone(), HighlightStyle::default())];
         };
         let theme = self.theme.get();
-        let runs = self
-            .tokens
-            .borrow_mut()
-            .tokens(tree, range.clone(), self.inline);
+        let inline = !self.limits.plain_source(tree.text().len() as u64);
+        let runs = self.tokens.borrow_mut().tokens(tree, range.clone(), inline);
         let markdown: Vec<_> = sprig_highlight::resolve(&runs, |token| theme.markdown(token))
             .into_iter()
             .map(|(r, style)| (r, highlight_style(style)))

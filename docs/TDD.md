@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.20 (background parse, §7.2) |
+| Status | Draft v0.21 (large files, §11.4) |
 | Date | 2026-12-05 |
 | Based on | `docs/PRD.md` v0.9 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -998,6 +998,27 @@ features. The limits are independent.
 - Over `large_files.plain_source_mb` (default 10): the editor shows block
   styles only, no inline styles; the notice says so. With
   `editor.markdown_highlighting` off, this limit does nothing.
+
+How it works (M1-04):
+
+- The limits compare the size of the text in bytes (with `"\n"` line
+  endings, C-7), not the file on disk. They apply to the text as it is now:
+  an edit that takes the text over or under a limit changes the behavior,
+  and so does a new setting.
+- Source mode on open applies to a file that opens in a new tab. A reopened
+  tab (⌘⇧T) keeps its own mode, and so does a reload. Opening a file does
+  not move the focus (the file tree keeps it), as for other files.
+- In Source mode the preview does not update after an edit, as for other
+  files (E-1a). For a large file, the parse after an edit does not run at
+  all: the preview and the word count keep the last parse until a save or
+  ⌘R. A save with no change runs no parse.
+- The status bar notice (`large-file`) names the limits that apply: the
+  preview limit, the plain source limit, or both.
+- The editor highlighter checks `plain_source_mb` at each paint, against
+  the size of its tree's text: the block parse still runs, only the inline
+  pass stops.
+- The git gutter does not exist yet (M1). When it comes, it must be off
+  over `preview_on_save_mb`.
 
 Measured in #49 (release build, M-class Mac,
 `crates/sprig-ui/examples/preview_timing.rs`): the preview parse after

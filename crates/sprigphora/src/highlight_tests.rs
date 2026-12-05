@@ -10,6 +10,7 @@ use gpui_base::input::{
     EditorState, HighlightStyleResolver, InputEdit, InputHighlighter as _, Point,
 };
 use ropey::Rope;
+use sprig_settings::LargeFileSettings;
 use sprig_theme::MdToken;
 use sprig_ui::{
     ThemeStore,
@@ -68,7 +69,12 @@ struct Rig {
 impl Rig {
     fn new(cx: &mut TestAppContext) -> Self {
         let setup = start(None, cx);
-        let highlighter = cx.read(|cx| MdHighlighter::new(ThemeStore::global(cx).shared()));
+        let highlighter = cx.read(|cx| {
+            MdHighlighter::new(
+                ThemeStore::global(cx).shared(),
+                LargeFileSettings::default(),
+            )
+        });
         let editor = cx
             .update(|cx| {
                 setup.handle.update(cx, |_, window, cx| {
@@ -187,4 +193,30 @@ fn an_edit_over_the_budget_goes_on_in_the_background(cx: &mut TestAppContext) {
             .update(cx, |_, window, cx| window.draw(cx).clear(cx))
     })
     .unwrap();
+}
+
+#[gpui::test]
+fn over_the_plain_source_limit_only_block_styles_show(cx: &mut TestAppContext) {
+    // TDD §11.4: no inline styles over `large_files.plain_source_mb`.
+    let text = Rope::from(repeated("# Title\n\nSome *text* here.\n\n", MB).as_str());
+    let emphasis = "# Title\n\nSome *".len();
+    let title = 2;
+    for (limit_mb, inline) in [(1, false), (2, true)] {
+        let mut rig = Rig::new(cx);
+        rig.highlighter = cx.read(|cx| {
+            MdHighlighter::new(
+                ThemeStore::global(cx).shared(),
+                LargeFileSettings {
+                    plain_source_mb: limit_mb,
+                    ..LargeFileSettings::default()
+                },
+            )
+        });
+        rig.update(None, &text, cx);
+        cx.run_until_parked();
+        let heading = token_style(MdToken::Heading1Text).color;
+        assert_eq!(rig.style_at(0..40, title).color, heading);
+        let italic = rig.style_at(0..40, emphasis).font_style;
+        assert_eq!(italic.is_some(), inline, "limit {limit_mb} MB");
+    }
 }

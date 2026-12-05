@@ -164,6 +164,18 @@ pub const MODE_SWITCH_SPLIT: &str = "Split";
 /// Title bar mode switch: Source mode (E-1a).
 pub const MODE_SWITCH_SOURCE: &str = "Source";
 
+/// View menu: Refresh Preview (⌘R, TDD §11.4). Enabled only for a large
+/// file, where the preview updates only on save.
+pub const MENU_REFRESH_PREVIEW: &str = "Refresh Preview";
+/// Status bar: the file is over `large_files.preview_on_save_mb` (TDD
+/// §11.4).
+pub const LARGE_FILE_PREVIEW_ON_SAVE: &str = "Large file: the preview updates on save or ⌘R";
+/// Status bar: the file is over `large_files.plain_source_mb`.
+pub const LARGE_FILE_PLAIN_SOURCE: &str = "Large file: no inline styles in the source";
+/// Status bar: the file is over the two limits.
+pub const LARGE_FILE_BOTH: &str =
+    "Large file: the preview updates on save or ⌘R, no inline styles in the source";
+
 /// Status bar: the document has changes that are not saved (F-4).
 pub const UNSAVED_CHANGES: &str = "Unsaved changes";
 /// Title bar: the Save button, when the document has unsaved changes.
