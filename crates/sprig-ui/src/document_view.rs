@@ -190,6 +190,11 @@ pub struct DocumentView {
     load_task: Option<Task<()>>,
     /// The running save, save panel or alert. ⌘S does nothing meanwhile.
     save_task: Option<Task<()>>,
+    /// `save_task` is a write. A new document must not cancel it.
+    writing: bool,
+    /// +1 for each new document, to tell that a write result is for an old
+    /// one.
+    generation: u64,
     /// The waiting or running parse of the last edit. A new edit drops it.
     parse_task: Option<Task<()>>,
     scroll_driver: Option<Side>,
@@ -236,6 +241,8 @@ impl DocumentView {
             horizontal: SplitLayout::HORIZONTAL,
             load_task: None,
             save_task: None,
+            writing: false,
+            generation: 0,
             parse_task: None,
             scroll_driver: None,
             scroll_driver_task: None,
@@ -324,9 +331,7 @@ impl DocumentView {
         self.version += 1;
         let version = self.version;
         self.parse_task = None;
-        // The result of a running save is for the old document. (The write
-        // itself is atomic: the file is old or new, never half written.)
-        self.save_task = None;
+        self.leave_save();
         let root = self.root.clone();
         let load = cx.background_spawn(async move { load_file(path, root.as_deref(), version) });
         self.load_task = Some(cx.spawn(async move |this, cx| {
@@ -365,7 +370,7 @@ impl DocumentView {
         self.version += 1;
         self.load_task = None;
         self.parse_task = None;
-        self.save_task = None;
+        self.leave_save();
         self.document = Some(Document::untitled());
         let path = self.parse_path();
         self.preview.update(cx, |preview, cx| {
@@ -441,7 +446,19 @@ impl DocumentView {
         }));
     }
 
-    /// Run `job` on the background executor, then record the result.
+    /// A new document takes the place of the old one: close its save panel
+    /// or alert, but let a running write finish.
+    fn leave_save(&mut self) {
+        self.generation += 1;
+        if let Some(task) = self.save_task.take()
+            && std::mem::take(&mut self.writing)
+        {
+            task.detach();
+        }
+    }
+
+    /// Run `job` on the background executor, then record the result. For a
+    /// document that was replaced meanwhile, only a failure is shown.
     fn run_save(&mut self, job: SaveJob, window: &mut Window, cx: &mut Context<Self>) {
         let name = job
             .path()
@@ -449,25 +466,46 @@ impl DocumentView {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let run = cx.background_spawn(async move { job.run() });
+        let generation = self.generation;
+        self.writing = true;
         self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = run.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.save_task = None;
-                match result {
-                    Ok(SaveOutcome::Saved(saved)) => this.saved(saved, cx),
-                    Ok(SaveOutcome::ChangedOnDisk(_)) => this.ask_changed_on_disk(window, cx),
+                let replaced = this.generation != generation;
+                if !replaced {
+                    this.save_task = None;
+                    this.writing = false;
+                }
+                let detail = match result {
+                    Ok(SaveOutcome::Saved(saved)) => {
+                        if !replaced {
+                            this.saved(saved, cx);
+                        }
+                        return;
+                    }
+                    Ok(SaveOutcome::ChangedOnDisk(_)) if !replaced => {
+                        return this.ask_changed_on_disk(window, cx);
+                    }
+                    Ok(SaveOutcome::ChangedOnDisk(_)) => {
+                        strings::SAVE_SKIPPED_CHANGED_DETAIL.to_string()
+                    }
                     Err(err) => {
                         tracing::warn!("save {name:?}: {err}");
-                        // The answer is not needed: the buffer stays dirty.
-                        drop(window.prompt(
-                            PromptLevel::Critical,
-                            &strings::save_failed(&name),
-                            Some(&strings::save_failed_detail(&err.to_string())),
-                            &[strings::OK],
-                            cx,
-                        ));
+                        if replaced {
+                            strings::save_lost_detail(&err.to_string())
+                        } else {
+                            strings::save_failed_detail(&err.to_string())
+                        }
                     }
-                }
+                };
+                // The answer is not needed: there is only OK.
+                drop(window.prompt(
+                    PromptLevel::Critical,
+                    &strings::save_failed(&name),
+                    Some(&detail),
+                    &[strings::OK],
+                    cx,
+                ));
             });
         }));
         cx.notify();

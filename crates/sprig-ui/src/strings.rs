@@ -194,6 +194,14 @@ pub fn save_failed(name: &str) -> String {
 pub fn save_failed_detail(error: &str) -> String {
     format!("{error}\n\nYour changes are not saved. They stay in the editor.")
 }
+/// Alert detail of [`save_failed`] when another document took the place of
+/// the one that was saved. `error` says why.
+pub fn save_lost_detail(error: &str) -> String {
+    format!("{error}\n\nYour changes are not saved.")
+}
+/// As [`save_lost_detail`], for a file that another app changed.
+pub const SAVE_SKIPPED_CHANGED_DETAIL: &str =
+    "Another app changed the file.\n\nYour changes are not saved.";
 
 /// File menu: New.
 pub const MENU_NEW_FILE: &str = "New";

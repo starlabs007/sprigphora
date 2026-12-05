@@ -88,6 +88,15 @@ const MAX_SYMLINKS: usize = 32;
 /// Tries to find a free temp file name before the write fails.
 const TEMP_NAME_TRIES: usize = 16;
 
+/// Longest file name in bytes (`NAME_MAX` on macOS).
+const MAX_NAME_LEN: usize = 255;
+
+/// Between the file name and the random part of a temp file name.
+const TEMP_MARK: &str = ".sprig-";
+
+/// Hex digits of the random part: all of a `u64`.
+const TEMP_RANDOM_DIGITS: usize = 16;
+
 /// Write `bytes` to `path` atomically (TDD §5.4 step 4): a temp file in the
 /// same folder (`.<name>.sprig-<random>`), `write_all`, `sync_all`, the file
 /// mode of the old file, then `rename` over it. If `path` is a symlink, the
@@ -101,7 +110,12 @@ const TEMP_NAME_TRIES: usize = 16;
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<DiskState> {
     let target = resolve_symlinks(path)?;
     let permissions = match fs::metadata(&target) {
-        Ok(metadata) => Some(metadata.permissions()),
+        Ok(metadata) => {
+            // The rename needs only the folder, so check that we may write
+            // the file itself. This open does not change it.
+            OpenOptions::new().write(true).open(&target)?;
+            Some(metadata.permissions())
+        }
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => return Err(err),
     };
@@ -152,9 +166,15 @@ fn create_temp(target: &Path) -> io::Result<(PathBuf, File)> {
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?
         .to_string_lossy();
+    // Cut a long name, so that the temp name is not too long.
+    let room = MAX_NAME_LEN - ".".len() - TEMP_MARK.len() - TEMP_RANDOM_DIGITS;
+    let name = &name[..name.floor_char_boundary(room)];
     let mut last_err = None;
     for _ in 0..TEMP_NAME_TRIES {
-        let temp = dir.join(format!(".{name}.sprig-{:016x}", random()));
+        let temp = dir.join(format!(
+            ".{name}{TEMP_MARK}{:0TEMP_RANDOM_DIGITS$x}",
+            random()
+        ));
         match OpenOptions::new()
             .write(true)
             .create_new(true)
