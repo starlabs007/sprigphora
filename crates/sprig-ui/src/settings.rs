@@ -302,6 +302,7 @@ impl SettingsStore {
                 store.fonts = fonts;
                 if changed {
                     apply_to_theme(cx);
+                    crate::ThemeStore::settings_changed(cx);
                 }
             }
             Err(err) => {
@@ -321,7 +322,8 @@ impl SettingsStore {
 /// uses the mono font of the theme. The preview reads its font from
 /// [`SettingsStore::fonts`] and its other values from the settings.
 ///
-/// A theme change (M0-10) must call this again: themes do not hold fonts.
+/// [`crate::ThemeStore`] calls this again after a theme change: themes do
+/// not hold fonts.
 pub fn apply_to_theme(cx: &mut App) {
     let store = SettingsStore::global(cx);
     let (fonts, ui_size, editor_size) = (

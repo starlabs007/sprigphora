@@ -9,6 +9,8 @@ mod menus;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
+mod theme_tests;
+#[cfg(test)]
 mod tree_flow_tests;
 
 use std::path::PathBuf;

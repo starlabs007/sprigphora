@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.10 (settings in M0, §12.2) |
+| Status | Draft v0.11 (themes in M0, §12.1) |
 | Date | 2026-12-04 |
 | Based on | `docs/PRD.md` v0.8 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -389,7 +389,7 @@ language took 373 ms.
 3. **Merge:** lay the inline and code runs over the block runs, field by
    field (strong inside a heading keeps the heading color and adds bold).
 4. **Resolve:** our style table maps `md.*` names to `TokenStyle` from
-   `ActiveTheme` (A-3a). Other names (code) use the code highlight theme.
+   `ThemeStore` (A-3a). Other names (code) use the code highlight theme.
    The editor's own resolver knows only 41 fixed names, so our highlighter
    ignores it.
 
@@ -397,7 +397,7 @@ S-01 numbers (release build, typing in the middle of the file): 1 MB,
 keystroke p50 0.48 ms, p95 0.85 ms, visible styles 0.21 ms; 10 MB,
 keystroke p95 12 ms. Every M-7 token was styled in the real editor window.
 
-`sprig-highlight` keeps the token list (`MdToken` enum: heading marker and
+`sprig-theme` keeps the token list (`MdToken` enum: heading marker and
 text for H1–H6, emphasis, strong, strike, code, link text/url/title, image,
 image alt, list marker, task open/done, quote, quote marker, table
 pipe/header/delimiter, HTML, footnote, alert label, front matter, escape,
@@ -785,30 +785,60 @@ settings.
 
 ```rust
 pub struct Theme {
-    pub id: String, pub name: String, pub appearance: Appearance, // Light | Dark
-    pub ui: UiColors,                       // maps to gpui-component ThemeColor
-    pub syntax: HashMap<String, TokenStyle>,// code highlight capture names
-    pub markdown: HashMap<MdToken, TokenStyle>, // A-3a
-    pub diff: DiffColors,                   // added, removed, word marks, filler
-    pub git: GitColors,                     // badges, gutter marks
+    pub name: String, pub appearance: Appearance,   // Light | Dark
+    pub ui: BTreeMap<String, Color>,          // gpui-component `colors` keys
+    pub editor: BTreeMap<String, Color>,      // gpui-component `highlight` keys
+    pub syntax: BTreeMap<String, TokenStyle>, // code highlight capture names
+    markdown: BTreeMap<MdToken, TokenStyle>,  // A-3a; read with markdown(token)
+    diff: BTreeMap<DiffColor, Color>,         // added, removed, word marks, filler
+    git: BTreeMap<GitColor, Color>,           // badges, gutter marks
 }
 pub struct TokenStyle {
-    pub fg: Option<Hsla>, pub bg: Option<Hsla>,
-    pub weight: Option<FontWeight>, pub italic: Option<bool>,
+    pub fg: Option<Color>, pub bg: Option<Color>,
+    pub weight: Option<u16>, pub italic: Option<bool>,
     pub underline: Option<bool>, pub strikethrough: Option<bool>,
 }
 ```
 
+- No gpui types: `Color` is 8-bit RGBA. `sprig-ui` converts (`hsla`,
+  `highlight_style`). `MdToken`, `DiffColor` and `GitColor` are enums with
+  one file key each; `sprig-highlight` (M1) uses `MdToken` from here.
+- File format: a gpui-component theme set (`{ "name", "themes": [...] }`).
+  Each theme has `name`, `mode`, `colors` and `highlight` (gpui-component
+  keys) and our own `"sprigphora"` object with `markdown`, `diff` and `git`.
+  gpui-component ignores `"sprigphora"`, so the file also loads there.
+  Colors are hex (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`). A token style has
+  the gpui-component (Zed) names `color`, `font_style`, `font_weight`, plus
+  `background_color`, `underline`, `strikethrough`. Font keys are ignored:
+  fonts come from the settings (§12.2).
 - Built-in themes (A-1) are JSON files in `assets/themes/`, embedded with
   `include_str!`. They use the same loader that user themes will use in
   v1.1 (A-3), so the file format gets tested from day one.
 - Missing keys fall back to the base light or dark theme (A-5 is v1.1, but
-  the fallback code is needed for the built-ins anyway).
-- Apply: set the gpui-component theme global and our `ActiveTheme` global,
-  then refresh windows. The editor highlight theme and the preview read
-  token styles from `ActiveTheme`.
-- Appearance (A-2): light, dark, or follow macOS. gpui gives the window
-  appearance and a change callback.
+  the fallback code is needed for the built-ins anyway). The built-ins are
+  the base themes, so they must set every key of the key lists
+  (`UI_COLOR_KEYS`, `EDITOR_COLOR_KEYS`, `SYNTAX_KEYS` and the enums).
+  Unknown `"sprigphora"` keys give warnings; a bad color, a font weight
+  outside 100–900 or bad JSON is an error.
+- gpui-component key names: its own default theme uses 5 old `colors` names
+  that it ignores (for example `drag_border` for `drag.border`) and
+  `comment.doc` for `comment_doc`. Our files use the names it reads; a test
+  reads our files back through gpui-component to check every key. Without
+  its `tree-sitter` feature (M0), gpui-component has a stub highlight style
+  that does not read the `editor.*` and status keys; the editor (M1) turns
+  the feature on.
+- Apply: `ThemeStore` (a gpui global in `sprig-ui`) holds Default Light and
+  Default Dark. It puts both into the gpui-component theme global as its
+  light and dark configs, calls `Theme::change` for the active mode (which
+  refreshes all windows), then puts the settings fonts back
+  (`apply_to_theme`). The editor highlighter and the preview read token
+  styles from `ThemeStore::theme`.
+- Appearance (A-2): light, dark, or follow macOS (`"system"`). Light and
+  dark also set the app appearance (`App::set_window_appearance`), so the
+  window frame matches; "system" clears it. Each workspace window observes
+  its appearance (`observe_window_appearance`) and tells the store; the
+  store uses it only with "system". In v1.0, "follow macOS" always uses
+  Default Light and Default Dark (the picker of A-2a is v1.1).
 
 ### 12.2 Settings (sprig-settings)
 

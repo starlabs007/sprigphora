@@ -14,7 +14,7 @@ use gpui_kit::{
     point, px, size,
 };
 use sprig_ui::{
-    SettingsStore, WorkspaceView,
+    SettingsStore, ThemeStore, WorkspaceView,
     actions::{
         About, CloseWindow, Hide, HideOthers, Minimize, OpenFolder, OpenFolderPaths, OpenSettings,
         Quit, ShowAll, ShowDefaultSettings, ShowHelp, ToggleFullScreen, Zoom,
@@ -99,6 +99,8 @@ pub fn init_with(paths: AppPaths, cx: &mut App) {
         CursorBlink::default().with_idle_timeout(CURSOR_BLINK_IDLE_TIMEOUT);
     // Applies the fonts of the settings to the theme (and syncs it).
     SettingsStore::init(paths.settings.clone(), cx);
+    // Needs the settings (`appearance`); re-applies the fonts.
+    ThemeStore::init(cx);
     cx.set_global(paths);
     cx.set_global(FileOpener::system());
     cx.set_global(Workspaces::default());

@@ -14,6 +14,8 @@ gpui-component.workspace = true
 gpui-kit.workspace = true
 sprig-workspace.workspace = true
 sprig-settings.workspace = true
+sprig-theme.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 
 [lints]

@@ -19,9 +19,9 @@ use tempfile::TempDir;
 
 use crate::app::{AppPaths, FileOpener, init_with, open_workspace_window};
 
-struct Setup {
+pub(crate) struct Setup {
     dir: TempDir,
-    handle: AnyWindowHandle,
+    pub(crate) handle: AnyWindowHandle,
     view: Entity<WorkspaceView>,
     opened: Rc<RefCell<Vec<PathBuf>>>,
 }
@@ -35,12 +35,12 @@ impl Setup {
         self.dir.path().join("cache/default-settings.json")
     }
 
-    fn write_settings(&self, text: &str) {
+    pub(crate) fn write_settings(&self, text: &str) {
         std::fs::write(self.settings_path(), text).unwrap();
     }
 
     /// The user goes to another app and comes back to the window.
-    fn reactivate(&self, cx: &mut TestAppContext) {
+    pub(crate) fn reactivate(&self, cx: &mut TestAppContext) {
         let mut vcx = VisualTestContext::from_window(self.handle, cx);
         vcx.deactivate_window();
         vcx.update(|window, _| window.activate_window());
@@ -71,7 +71,7 @@ impl Setup {
 
 /// Start the app with a settings file in a temporary folder. `settings`:
 /// the file text, or `None` for no file.
-fn start(settings: Option<&str>, cx: &mut TestAppContext) -> Setup {
+pub(crate) fn start(settings: Option<&str>, cx: &mut TestAppContext) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let paths = AppPaths {
         settings: Some(dir.path().join("support/settings.json")),

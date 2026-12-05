@@ -6863,6 +6863,11 @@ dependencies = [
 [[package]]
 name = "sprig-theme"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "sprig-ui"
@@ -6872,7 +6877,9 @@ dependencies = [
  "gpui-component",
  "gpui-kit",
  "gpui-pre",
+ "serde_json",
  "sprig-settings",
+ "sprig-theme",
  "sprig-workspace",
  "tracing",
 ]
@@ -6893,6 +6900,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "sprig-settings",
+ "sprig-theme",
  "sprig-ui",
  "sprig-workspace",
  "tempfile",
