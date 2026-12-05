@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.16 (Source mode, §9.3) |
+| Status | Draft v0.17 (large-file settings, §11.4, §12.2) |
 | Date | 2026-12-05 |
 | Based on | `docs/PRD.md` v0.9 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -927,9 +927,25 @@ repos).
 
 ### 11.4 Large files (P-3)
 
-Over 5 MB: preview updates only on save or a manual command; git gutter
-off. Over 10 MB: also no Markdown inline styles; show a notice. Limits are
-settings.
+Two limits, settings in the `large_files` group (§12.2), in MB (1 MB =
+1,048,576 bytes), range 1–100. A file over a limit keeps all other
+features. The limits are independent.
+
+- Over `large_files.preview_on_save_mb` (default 5): the file opens in
+  Source mode (E-1a), with a notice in the status bar. The user can still
+  switch to Read or Split. Then the preview updates only on save or by
+  View ▸ Refresh Preview (⌘R); ⌘R is enabled only in this state. Git
+  gutter off.
+- Over `large_files.plain_source_mb` (default 10): the editor shows block
+  styles only, no inline styles; the notice says so. With
+  `editor.markdown_highlighting` off, this limit does nothing.
+
+Measured in #49 (release build, M-class Mac,
+`crates/sprig-ui/examples/preview_timing.rs`): the preview parse after
+each edit takes about 17 ms per MB for normal text and 55 ms per MB for
+the dense fixture corpus, so at 5 MB 90–340 ms. The first preview frame
+blocks the UI thread (all blocks are measured): 55–70 ms at 5 MB for
+normal text, 0.4–0.8 s for dense text (#67).
 
 ### 11.5 Measure
 
@@ -1027,8 +1043,10 @@ pub struct TokenStyle {
   | `editor.font_family`, `editor.font_size` | `"SF Mono"`, 14 |
   | `editor.soft_wrap`, `editor.line_numbers` | `true`, `true` |
   | `editor.scroll_sync` | `true` (E-3: split mode scroll sync) |
+  | `editor.markdown_highlighting` | `true` (M-7). `false`: plain text in one color, in all modes. |
   | `preview.font_family`, `preview.font_size` | `"system"`, 16 |
   | `preview.content_width` | 10000, the largest value (points): the content fills the pane. A smaller value makes a centered column. |
+  | `large_files.preview_on_save_mb`, `large_files.plain_source_mb` | 5, 10 (MB, range 1–100). §11.4. |
 
 - Apply: `SettingsStore` (a gpui global in `sprig-ui`) holds the last good
   settings and the current problem. It puts the UI font into the

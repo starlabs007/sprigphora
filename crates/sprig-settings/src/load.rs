@@ -156,7 +156,7 @@ fn char_column(text: &str, line: usize, byte_column: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Appearance, DEFAULT_EDITOR_FONT_SIZE, ModeSwitch};
+    use crate::{Appearance, BYTES_PER_MB, DEFAULT_EDITOR_FONT_SIZE, ModeSwitch};
 
     fn invalid_at(text: &str) -> (usize, usize, String) {
         match parse(text) {
@@ -226,6 +226,40 @@ mod tests {
     }
 
     #[test]
+    fn large_file_limits() {
+        let defaults = Settings::default().large_files;
+        assert_eq!(
+            (defaults.preview_on_save_mb, defaults.plain_source_mb),
+            (5, 10)
+        );
+        let limits =
+            parse(r#"{ "large_files": { "preview_on_save_mb": 1, "plain_source_mb": 100 } }"#)
+                .unwrap()
+                .settings
+                .large_files;
+        assert_eq!(
+            (limits.preview_on_save_mb, limits.plain_source_mb),
+            (1, 100)
+        );
+        // A file of exactly the limit keeps all features.
+        assert!(!limits.preview_on_save(BYTES_PER_MB));
+        assert!(limits.preview_on_save(BYTES_PER_MB + 1));
+        assert!(!limits.plain_source(100 * BYTES_PER_MB));
+        assert!(limits.plain_source(100 * BYTES_PER_MB + 1));
+    }
+
+    #[test]
+    fn markdown_highlighting_can_be_off() {
+        assert!(Settings::default().editor.markdown_highlighting);
+        let editor = parse(r#"{ "editor": { "markdown_highlighting": false } }"#)
+            .unwrap()
+            .settings
+            .editor;
+        assert!(!editor.markdown_highlighting);
+        assert_eq!(editor.font_size, DEFAULT_EDITOR_FONT_SIZE);
+    }
+
+    #[test]
     fn comments_and_trailing_commas() {
         let text = "// header\n{\n  /* block */ \"ui\": { \"font_size\": 15, }, // end\n}\n";
         let loaded = parse(text).unwrap();
@@ -287,6 +321,26 @@ mod tests {
                 "font family is empty",
             ),
             ("{\"editor\": {\"line_numbers\": 1}}", 1, "invalid type"),
+            (
+                "{\"large_files\": {\n\"plain_source_mb\": 0}}",
+                2,
+                "large-file limit (MB) must be from 1 to 100, not 0",
+            ),
+            (
+                "{\"large_files\": {\"preview_on_save_mb\": 101}}",
+                1,
+                "large-file limit",
+            ),
+            (
+                "{\"large_files\": {\"preview_on_save_mb\": 2.5}}",
+                1,
+                "invalid type",
+            ),
+            (
+                "{\"editor\": {\"markdown_highlighting\": \"no\"}}",
+                1,
+                "invalid type",
+            ),
             ("// x\n\n  []", 3, "must be a JSON object"),
             ("\"dark\"", 1, "must be a JSON object"),
             ("{}\n{}", 2, "trailing characters"),

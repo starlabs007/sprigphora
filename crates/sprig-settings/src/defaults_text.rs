@@ -3,9 +3,10 @@
 
 use crate::{
     CONTENT_WIDTH_RANGE, DEFAULT_EDITOR_FONT_FAMILY, DEFAULT_EDITOR_FONT_SIZE,
-    DEFAULT_LINE_NUMBERS, DEFAULT_PREVIEW_CONTENT_WIDTH, DEFAULT_PREVIEW_FONT_FAMILY,
-    DEFAULT_PREVIEW_FONT_SIZE, DEFAULT_SCROLL_SYNC, DEFAULT_SOFT_WRAP, DEFAULT_UI_FONT_FAMILY,
-    DEFAULT_UI_FONT_SIZE, FONT_SIZE_RANGE, SYSTEM_FONT, Settings,
+    DEFAULT_LINE_NUMBERS, DEFAULT_MARKDOWN_HIGHLIGHTING, DEFAULT_PLAIN_SOURCE_MB,
+    DEFAULT_PREVIEW_CONTENT_WIDTH, DEFAULT_PREVIEW_FONT_FAMILY, DEFAULT_PREVIEW_FONT_SIZE,
+    DEFAULT_PREVIEW_ON_SAVE_MB, DEFAULT_SCROLL_SYNC, DEFAULT_SOFT_WRAP, DEFAULT_UI_FONT_FAMILY,
+    DEFAULT_UI_FONT_SIZE, FONT_SIZE_RANGE, LARGE_FILE_MB_RANGE, SYSTEM_FONT, Settings,
 };
 
 /// Text of a new `settings.json`. The app writes it only when the user opens
@@ -32,6 +33,8 @@ pub fn default_settings_text() -> String {
     let font_max = FONT_SIZE_RANGE.end();
     let width_min = CONTENT_WIDTH_RANGE.start();
     let width_max = CONTENT_WIDTH_RANGE.end();
+    let mb_min = LARGE_FILE_MB_RANGE.start();
+    let mb_max = LARGE_FILE_MB_RANGE.end();
     format!(
         r#"// Sprigphora default settings. This file is read-only.
 //
@@ -66,7 +69,9 @@ pub fn default_settings_text() -> String {
     "line_numbers": {DEFAULT_LINE_NUMBERS},
     // In a split mode, scroll the preview with the editor, and the editor
     // with the preview.
-    "scroll_sync": {DEFAULT_SCROLL_SYNC}
+    "scroll_sync": {DEFAULT_SCROLL_SYNC},
+    // Color the Markdown source. false: plain text in one color.
+    "markdown_highlighting": {DEFAULT_MARKDOWN_HIGHLIGHTING}
   }},
 
   // The rendered preview.
@@ -76,6 +81,17 @@ pub fn default_settings_text() -> String {
     // Largest width of the text ({width_min} to {width_max}). The default
     // fills the pane; with a smaller value, a wider pane centers the text.
     "content_width": {DEFAULT_PREVIEW_CONTENT_WIDTH}
+  }},
+
+  // Large files: sizes in MB ({mb_min} to {mb_max}). Some features turn off
+  // above them, so that typing stays fast. The status bar tells you.
+  "large_files": {{
+    // Above this size, a file opens in Source mode, and the preview
+    // updates only when you save or choose View > Refresh Preview (⌘R).
+    "preview_on_save_mb": {DEFAULT_PREVIEW_ON_SAVE_MB},
+    // Above this size, the editor colors only the blocks (headings,
+    // quotes, lists), not the text styles in a line.
+    "plain_source_mb": {DEFAULT_PLAIN_SOURCE_MB}
   }}
 }}
 "#
