@@ -18,7 +18,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme as _, scroll::ScrollableElement as _, v_flex};
 
-pub use load::{LoadedFile, load_file, parse_preview};
+pub use load::{LoadedFile, load_file, parse_preview, read_only_notice};
 pub use model::{
     ImageRef, ImageSource, Item, Link, LinkTarget, ListItem, MARKDOWN_EXTENSIONS, Marker, Node,
     PreviewDoc, RichText, Segment, Span,

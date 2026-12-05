@@ -3,8 +3,9 @@
 //! [`DocumentView`] holds the preview, and the source editor once a split
 //! mode is first used. It loads the file, parses each edit on the
 //! background executor (E-4, TDD §6.3) and keeps the two panes in step when
-//! one scrolls (E-3, TDD §9.2). It never writes to disk (F-11): M0 has no
-//! save, so edits stay in memory.
+//! one scrolls (E-3, TDD §9.2). It holds the [`Document`] (TDD §5.2) and
+//! writes it to disk only when the user saves (F-4, F-11): ⌘S, ⌘⇧S or the
+//! Save button.
 
 use std::{
     path::{Path, PathBuf},
@@ -14,8 +15,8 @@ use std::{
 use gpui::{
     App, AppContext as _, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, Window, div, px, relative,
+    ParentElement as _, Pixels, PromptButton, PromptLevel, Render, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div, px, relative,
 };
 use gpui_component::{
     ActiveTheme as _, h_flex,
@@ -23,9 +24,11 @@ use gpui_component::{
     v_flex,
 };
 
+use sprig_document::{Document, SaveJob, SaveOutcome, Saved};
+
 use crate::{
     layout,
-    preview::{LoadedFile, PreviewEvent, PreviewView, load_file, parse_preview},
+    preview::{LoadedFile, PreviewDoc, PreviewEvent, PreviewView, load_file, parse_preview},
     settings::SettingsStore,
     strings,
 };
@@ -116,6 +119,13 @@ pub enum DocumentEvent {
         /// The heading anchor, without `#`.
         anchor: Option<String>,
     },
+    /// Save As gave the document a new path.
+    PathChanged {
+        /// The path before, `None` for an untitled document.
+        old: Option<PathBuf>,
+        /// The new path.
+        new: PathBuf,
+    },
 }
 
 /// The pane that the user scrolls (scroll sync, TDD §9.2).
@@ -156,7 +166,9 @@ impl EditorOptions {
 /// One open document in the content area (M0 has no tabs).
 pub struct DocumentView {
     root: Option<PathBuf>,
-    path: Option<PathBuf>,
+    /// The text, its file and its saved state. `None` until a file loads,
+    /// and when the file cannot be read.
+    document: Option<Document>,
     preview: Entity<PreviewView>,
     /// The source editor (C-1: the one live text buffer). Made when a split
     /// mode is first used, kept while the document is open.
@@ -166,11 +178,9 @@ pub struct DocumentView {
     pending_text: Option<String>,
     /// The settings that the editor state has now.
     editor_options: Option<EditorOptions>,
-    /// The file must not be edited (C-5, F-10).
-    read_only: bool,
-    /// The text was changed in the editor since the load (not saved in M0).
-    edited: bool,
-    /// Version of the text: +1 for each load and each edit (TDD §6.3).
+    /// Version of the parse input: +1 for each load and each edit (TDD
+    /// §6.3). Unlike [`Document::version`], it goes up across loads, so a
+    /// parse of an old file is dropped.
     version: u64,
     mode: ViewMode,
     /// The split mode that the title bar switch "Split" goes to.
@@ -178,6 +188,13 @@ pub struct DocumentView {
     vertical: SplitLayout,
     horizontal: SplitLayout,
     load_task: Option<Task<()>>,
+    /// The running save, save panel or alert. ⌘S does nothing meanwhile.
+    save_task: Option<Task<()>>,
+    /// `save_task` is a write. A new document must not cancel it.
+    writing: bool,
+    /// +1 for each new document, to tell that a write result is for an old
+    /// one.
+    generation: u64,
     /// The waiting or running parse of the last edit. A new edit drops it.
     parse_task: Option<Task<()>>,
     scroll_driver: Option<Side>,
@@ -212,19 +229,20 @@ impl DocumentView {
         ];
         Self {
             root,
-            path: None,
+            document: None,
             preview,
             editor: None,
             pending_text: None,
             editor_options: None,
-            read_only: true,
-            edited: false,
             version: 0,
             mode: ViewMode::default(),
             last_split: ViewMode::SplitVertical,
             vertical: SplitLayout::VERTICAL,
             horizontal: SplitLayout::HORIZONTAL,
             load_task: None,
+            save_task: None,
+            writing: false,
+            generation: 0,
             parse_task: None,
             scroll_driver: None,
             scroll_driver_task: None,
@@ -236,9 +254,23 @@ impl DocumentView {
         }
     }
 
-    /// The file of the document, once one is loaded.
+    /// The file of the document, once one is loaded. `None` for an
+    /// untitled document.
     pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+        self.document.as_ref()?.path()
+    }
+
+    /// The document, once a file is loaded or a new one is made.
+    pub fn document(&self) -> Option<&Document> {
+        self.document.as_ref()
+    }
+
+    /// The name of the document: the file name, or "Untitled".
+    pub fn name(&self) -> String {
+        self.path().and_then(Path::file_name).map_or_else(
+            || strings::UNTITLED.into(),
+            |name| name.to_string_lossy().into_owned(),
+        )
     }
 
     /// The preview.
@@ -266,14 +298,17 @@ impl DocumentView {
         self.horizontal
     }
 
-    /// Whether the text was changed since the load. M0 has no save.
-    pub fn is_edited(&self) -> bool {
-        self.edited
+    /// Whether the document has changes that are not saved (TDD §5.2).
+    pub fn is_dirty(&self) -> bool {
+        self.document.as_ref().is_some_and(Document::is_dirty)
     }
 
-    /// Whether the document must not be edited.
+    /// Whether the document must not be edited (C-5, F-10), or there is no
+    /// document.
     pub fn is_read_only(&self) -> bool {
-        self.read_only
+        self.document
+            .as_ref()
+            .is_none_or(|document| document.read_only().is_some())
     }
 
     /// The text version (TDD §6.3).
@@ -291,11 +326,12 @@ impl DocumentView {
     /// Open the file at `path`, and scroll to the heading `anchor` if one is
     /// given. The file loads on the background executor; it is only read
     /// (F-11). The mode and the split layout stay. Edits of the old file
-    /// are dropped (M0 has no save and no unsaved-changes guard).
+    /// are dropped (the unsaved-changes guard F-6 comes with tabs, M1-03).
     pub fn open_file(&mut self, path: PathBuf, anchor: Option<String>, cx: &mut Context<Self>) {
         self.version += 1;
         let version = self.version;
         self.parse_task = None;
+        self.leave_save();
         let root = self.root.clone();
         let load = cx.background_spawn(async move { load_file(path, root.as_deref(), version) });
         self.load_task = Some(cx.spawn(async move |this, cx| {
@@ -316,12 +352,218 @@ impl DocumentView {
         });
         // Drop a parse of an edit made to the old file during the load.
         self.parse_task = None;
-        self.path = Some(loaded.path);
-        self.read_only = loaded.read_only;
-        self.edited = false;
-        self.pending_text = Some(loaded.text.unwrap_or_default());
+        self.pending_text = Some(
+            loaded
+                .document
+                .as_ref()
+                .map(|document| document.text().to_string())
+                .unwrap_or_default(),
+        );
+        self.document = loaded.document;
         self.sync_new_editor = true;
         cx.notify();
+    }
+
+    /// Show a new untitled document (⌘N) in the last split mode, so the
+    /// user can type at once. Its first save asks for a path.
+    pub fn new_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.version += 1;
+        self.load_task = None;
+        self.parse_task = None;
+        self.leave_save();
+        self.document = Some(Document::untitled());
+        let path = self.parse_path();
+        self.preview.update(cx, |preview, cx| {
+            preview.set_document(path, PreviewDoc::default(), None, cx);
+        });
+        self.pending_text = Some(String::new());
+        let mode = if self.mode.is_split() {
+            self.mode
+        } else {
+            self.last_split
+        };
+        self.set_mode(mode, window, cx);
+    }
+
+    /// The path that relative links of the text start from: the document
+    /// path, or a file in the workspace folder for an untitled document.
+    fn parse_path(&self) -> PathBuf {
+        match (self.path(), &self.root) {
+            (Some(path), _) => path.to_path_buf(),
+            (None, Some(root)) => root.join(strings::UNTITLED_FILE_NAME),
+            (None, None) => PathBuf::from(strings::UNTITLED_FILE_NAME),
+        }
+    }
+
+    /// Save the document (⌘S, TDD §5.4). A clean document is not written
+    /// (F-11). An untitled document asks for a path (Save As). If another
+    /// app changed the file, an alert asks: Overwrite, Reload or Cancel.
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        if document.path().is_none() {
+            return self.save_as(window, cx);
+        }
+        if self.save_task.is_some() || !document.is_dirty() {
+            return;
+        }
+        if let Some(job) = document.save_job(None) {
+            self.run_save(job, window, cx);
+        }
+    }
+
+    /// Save the document to a path from the macOS save panel (⌘⇧S). The
+    /// byte form (BOM, line endings) stays. The panel asks before it
+    /// replaces a file.
+    pub fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.save_task.is_some() || self.is_read_only() {
+            return;
+        }
+        let path = self.parse_path();
+        let dir = path.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+        let name = match self.path() {
+            Some(_) => self.name(),
+            None => strings::UNTITLED_FILE_NAME.into(),
+        };
+        let answer = cx.prompt_for_new_path(&dir, Some(&name));
+        self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let path = match answer.await {
+                Ok(Ok(path)) => path,
+                Ok(Err(err)) => {
+                    tracing::error!("cannot show the save panel: {err:#}");
+                    None
+                }
+                Err(_) => None,
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.save_task = None;
+                let job = path.and_then(|path| this.document.as_ref()?.save_job(Some(path)));
+                if let Some(job) = job {
+                    this.run_save(job, window, cx);
+                }
+            });
+        }));
+    }
+
+    /// A new document takes the place of the old one: close its save panel
+    /// or alert, but let a running write finish.
+    fn leave_save(&mut self) {
+        self.generation += 1;
+        if let Some(task) = self.save_task.take()
+            && std::mem::take(&mut self.writing)
+        {
+            task.detach();
+        }
+    }
+
+    /// Run `job` on the background executor, then record the result. For a
+    /// document that was replaced meanwhile, only a failure is shown.
+    fn run_save(&mut self, job: SaveJob, window: &mut Window, cx: &mut Context<Self>) {
+        let name = job
+            .path()
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let run = cx.background_spawn(async move { job.run() });
+        let generation = self.generation;
+        self.writing = true;
+        self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = run.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let replaced = this.generation != generation;
+                if !replaced {
+                    this.save_task = None;
+                    this.writing = false;
+                }
+                let detail = match result {
+                    Ok(SaveOutcome::Saved(saved)) => {
+                        if !replaced {
+                            this.saved(saved, cx);
+                        }
+                        return;
+                    }
+                    Ok(SaveOutcome::ChangedOnDisk(_)) if !replaced => {
+                        return this.ask_changed_on_disk(window, cx);
+                    }
+                    Ok(SaveOutcome::ChangedOnDisk(_)) => {
+                        strings::SAVE_SKIPPED_CHANGED_DETAIL.to_string()
+                    }
+                    Err(err) => {
+                        tracing::warn!("save {name:?}: {err}");
+                        if replaced {
+                            strings::save_lost_detail(&err.to_string())
+                        } else {
+                            strings::save_failed_detail(&err.to_string())
+                        }
+                    }
+                };
+                // The answer is not needed: there is only OK.
+                drop(window.prompt(
+                    PromptLevel::Critical,
+                    &strings::save_failed(&name),
+                    Some(&detail),
+                    &[strings::OK],
+                    cx,
+                ));
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Record a done save. After Save As the preview links start from the
+    /// new folder, and the window learns the new path.
+    fn saved(&mut self, saved: Saved, cx: &mut Context<Self>) {
+        let Some(document) = &mut self.document else {
+            return;
+        };
+        let old = document.path().map(Path::to_path_buf);
+        let new = saved.path.clone();
+        document.mark_saved(saved);
+        if old.as_deref() != Some(new.as_path()) {
+            self.parse_now(cx);
+            cx.emit(DocumentEvent::PathChanged { old, new });
+        }
+        cx.notify();
+    }
+
+    /// Another app changed the file: ask before it is overwritten (TDD
+    /// §5.4 step 2).
+    fn ask_changed_on_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answers = [
+            PromptButton::new(strings::OVERWRITE),
+            PromptButton::new(strings::RELOAD),
+            PromptButton::cancel(strings::CANCEL),
+        ];
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &strings::changed_on_disk(&self.name()),
+            Some(strings::CHANGED_ON_DISK_DETAIL),
+            &answers,
+            cx,
+        );
+        self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await.ok();
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.save_task = None;
+                match answer {
+                    // Overwrite with the latest text (the user may have
+                    // typed meanwhile).
+                    Some(0) => {
+                        let job = this.document.as_ref().and_then(|d| d.save_job(None));
+                        if let Some(job) = job {
+                            this.run_save(job.overwrite(), window, cx);
+                        }
+                    }
+                    Some(1) => {
+                        if let Some(path) = this.path().map(Path::to_path_buf) {
+                            this.open_file(path, None, cx);
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        }));
     }
 
     /// Go to `mode`. A split mode makes the editor if it does not exist,
@@ -421,7 +663,7 @@ impl DocumentView {
         };
         let options = EditorOptions::from_settings(cx);
         let text = self.pending_text.take();
-        let read_only = self.read_only;
+        let read_only = self.is_read_only();
         if text.is_none() && self.editor_options == Some(options) {
             return;
         }
@@ -444,7 +686,7 @@ impl DocumentView {
     fn make_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let options = EditorOptions::from_settings(cx);
         let text = self.pending_text.take().unwrap_or_default();
-        let read_only = self.read_only;
+        let read_only = self.is_read_only();
         // Plain text in M0: Markdown source colors (M-7, C-2) come in M1.
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
@@ -471,26 +713,43 @@ impl DocumentView {
         self.editor_scroll_y = 0.;
     }
 
-    /// The editor text changed: parse the new snapshot after the debounce
-    /// (E-4, TDD §6.3). Typing never waits for the parse.
+    /// The editor text changed: give the new snapshot to the document
+    /// (C-1), and parse it after the debounce (E-4, TDD §6.3). Typing never
+    /// waits for the parse.
     fn text_changed(&mut self, cx: &mut Context<Self>) {
-        let (Some(editor), Some(path)) = (&self.editor, self.path.clone()) else {
+        let (Some(editor), Some(document)) = (&self.editor, &mut self.document) else {
+            return;
+        };
+        // A rope clone is cheap (C-1).
+        document.set_text(editor.read(cx).text().clone());
+        self.parse_after_debounce(cx);
+    }
+
+    /// Parse the document text again, with no debounce (Save As changed
+    /// the folder of relative links).
+    fn parse_now(&mut self, cx: &mut Context<Self>) {
+        self.parse(Duration::ZERO, cx);
+    }
+
+    fn parse_after_debounce(&mut self, cx: &mut Context<Self>) {
+        self.parse(PARSE_DEBOUNCE, cx);
+    }
+
+    fn parse(&mut self, debounce: Duration, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else {
             return;
         };
         self.version += 1;
-        self.edited = true;
         let version = self.version;
-        // A rope clone is cheap (C-1).
-        let text = editor.read(cx).text().clone();
+        let text = document.text().clone();
+        let path = self.parse_path();
         let root = self.root.clone();
         // Dropping the old task cancels a parse that waits.
         self.parse_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(PARSE_DEBOUNCE).await;
+            cx.background_executor().timer(debounce).await;
             let doc = cx
                 .background_spawn(async move {
-                    let text = text.to_string();
-                    debug_assert!(!text.contains('\r'), "the editor text has a \\r (C-7)");
-                    parse_preview(&text, version, &path, root.as_deref())
+                    parse_preview(&text.to_string(), version, &path, root.as_deref())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -509,7 +768,7 @@ impl DocumentView {
     /// Paste guard (C-7, TDD §7.1): text with `"\r"` goes in with `"\n"`
     /// line endings, as one undo step. Other text pastes as usual.
     fn paste_guard(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
+        if self.is_read_only() {
             return;
         }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
@@ -733,7 +992,7 @@ impl DocumentView {
                 Editor::new(editor)
                     .h_full()
                     .appearance(false)
-                    .readonly(self.read_only),
+                    .readonly(self.is_read_only()),
             )
     }
 }

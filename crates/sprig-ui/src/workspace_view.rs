@@ -18,7 +18,8 @@ use sprig_workspace::Workspace;
 
 use crate::{
     actions::{
-        CycleViewMode, OpenFolder, OpenFolderPaths, OpenSettings, SwapSplitSides, ToggleSidebar,
+        CycleViewMode, NewFile, OpenFolder, OpenFolderPaths, OpenSettings, Save, SaveAs,
+        SwapSplitSides, ToggleSidebar,
     },
     document_view::{DocumentEvent, DocumentView, ViewMode},
     file_tree::{FileTreeEvent, FileTreeView},
@@ -61,6 +62,9 @@ pub struct WorkspaceView {
     document: Option<Entity<DocumentView>>,
     sidebar_visible: bool,
     sidebar_panel: SidebarPanel,
+    /// The "edited" mark of the window (the dot in the close button), as
+    /// last set.
+    window_edited: bool,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -89,6 +93,7 @@ impl WorkspaceView {
             document: None,
             sidebar_visible: true,
             sidebar_panel: SidebarPanel::default(),
+            window_edited: false,
             focus_handle,
             _subscriptions: vec![activation, appearance],
         };
@@ -155,8 +160,19 @@ impl WorkspaceView {
         event: &DocumentEvent,
         cx: &mut Context<Self>,
     ) {
-        let DocumentEvent::OpenFile { path, anchor } = event;
-        self.open_file(path.clone(), anchor.clone(), cx);
+        match event {
+            DocumentEvent::OpenFile { path, anchor } => {
+                self.open_file(path.clone(), anchor.clone(), cx);
+            }
+            DocumentEvent::PathChanged { old, new } => {
+                if let Some(workspace) = &self.workspace {
+                    workspace.update(cx, |ws, cx| {
+                        ws.state_mut().rename_open_file(old.as_deref(), new.clone());
+                        cx.notify();
+                    });
+                }
+            }
+        }
     }
 
     /// Open the file at `path` in the content area and scroll to the heading
@@ -170,20 +186,43 @@ impl WorkspaceView {
                 cx.notify();
             });
         }
-        let document = match &self.document {
-            Some(document) => document.clone(),
-            None => {
-                let root = self.root.clone();
-                let document = cx.new(|cx| DocumentView::new(root, cx));
-                cx.subscribe(&document, Self::on_document_event).detach();
-                // Mode, cursor and "edited" show in the title and status bar.
-                cx.observe(&document, |_, _, cx| cx.notify()).detach();
-                self.document = Some(document.clone());
-                document
-            }
-        };
+        let document = self.document_view(cx);
         document.update(cx, |document, cx| document.open_file(path, anchor, cx));
         cx.notify();
+    }
+
+    /// The document view; made on first use.
+    fn document_view(&mut self, cx: &mut Context<Self>) -> Entity<DocumentView> {
+        if let Some(document) = &self.document {
+            return document.clone();
+        }
+        let root = self.root.clone();
+        let document = cx.new(|cx| DocumentView::new(root, cx));
+        cx.subscribe(&document, Self::on_document_event).detach();
+        // Mode, cursor and dirty state show in the title and status bar.
+        cx.observe(&document, |_, _, cx| cx.notify()).detach();
+        self.document = Some(document.clone());
+        document
+    }
+
+    /// ⌘N: a new untitled document. M0 has no tabs, so it takes the place
+    /// of the open document (tabs: M1-02; unsaved-changes guard: M1-03).
+    fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
+        let document = self.document_view(cx);
+        document.update(cx, |document, cx| document.new_untitled(window, cx));
+        cx.notify();
+    }
+
+    fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(document) = &self.document {
+            document.update(cx, |document, cx| document.save(window, cx));
+        }
+    }
+
+    fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(document) = &self.document {
+            document.update(cx, |document, cx| document.save_as(window, cx));
+        }
     }
 
     fn cycle_view_mode(&mut self, _: &CycleViewMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -262,6 +301,23 @@ impl WorkspaceView {
         )
     }
 
+    /// The title bar Save button, while the document has unsaved changes
+    /// (PRD §4.1).
+    fn render_save_button(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let document = self.document.as_ref()?;
+        if !document.read(cx).is_dirty() {
+            return None;
+        }
+        Some(
+            div().debug_selector(|| "save-button".into()).child(
+                Button::new("save")
+                    .ghost()
+                    .label(strings::SAVE_BUTTON)
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(Save), cx)),
+            ),
+        )
+    }
+
     fn render_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let breadcrumb = self
             .root
@@ -274,7 +330,12 @@ impl WorkspaceView {
                 .justify_between()
                 .pr(px(layout::BAR_PADDING_X))
                 .child(div().id("breadcrumb").children(breadcrumb))
-                .children(self.render_mode_switch(cx)),
+                .child(
+                    h_flex()
+                        .gap(px(layout::BAR_GAP))
+                        .children(self.render_save_button(cx))
+                        .children(self.render_mode_switch(cx)),
+                ),
         )
     }
 
@@ -372,7 +433,7 @@ impl WorkspaceView {
         let cursor = document
             .and_then(|document| document.cursor_position(cx))
             .map(|pos| strings::cursor_position(pos.line as usize + 1, pos.character as usize + 1));
-        let edited = document.is_some_and(DocumentView::is_edited);
+        let dirty = document.is_some_and(DocumentView::is_dirty);
         StatusBar::new()
             .h(px(layout::STATUS_BAR_HEIGHT))
             .px(px(layout::BAR_PADDING_X))
@@ -387,12 +448,12 @@ impl WorkspaceView {
                     .when_some(cursor, |bar, cursor| {
                         bar.child(div().id("cursor-position").child(cursor))
                     })
-                    .when(edited, |bar| {
+                    .when(dirty, |bar| {
                         bar.child(
                             div()
-                                .id("edited")
-                                .debug_selector(|| "edited".into())
-                                .child(strings::NOT_SAVED),
+                                .id("unsaved")
+                                .debug_selector(|| "unsaved".into())
+                                .child(strings::UNSAVED_CHANGES),
                         )
                     }),
             )
@@ -412,7 +473,16 @@ pub fn workspace_name(root: &Path) -> String {
 }
 
 impl Render for WorkspaceView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The dot in the close button of the window (macOS).
+        let dirty = self
+            .document
+            .as_ref()
+            .is_some_and(|document| document.read(cx).is_dirty());
+        if dirty != self.window_edited {
+            self.window_edited = dirty;
+            window.set_window_edited(dirty);
+        }
         let theme = cx.theme();
         v_flex()
             .id("workspace")
@@ -422,6 +492,11 @@ impl Render for WorkspaceView {
             .when(self.document.is_some(), |this| {
                 this.on_action(cx.listener(Self::cycle_view_mode))
                     .on_action(cx.listener(Self::swap_split_sides))
+                    .on_action(cx.listener(Self::save))
+                    .on_action(cx.listener(Self::save_as))
+            })
+            .when(self.root.is_some(), |this| {
+                this.on_action(cx.listener(Self::new_file))
             })
             .on_drop(cx.listener(Self::drop_paths))
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))

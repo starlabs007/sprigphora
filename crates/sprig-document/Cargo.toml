@@ -9,9 +9,14 @@ repository.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+ropey.workspace = true
+chardetng.workspace = true
+encoding_rs.workspace = true
+xxhash-rust.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+proptest.workspace = true
 
 [lints]
 workspace = true

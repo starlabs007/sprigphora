@@ -4,25 +4,31 @@
 use std::path::{Path, PathBuf};
 
 use gpui::SharedString;
-use sprig_document::{LoadError, ReadOnlyReason};
+use sprig_document::{Document, ReadOnlyReason};
 
 use super::PreviewDoc;
 use crate::strings;
 
-/// A file, loaded for the preview.
+/// A file, loaded for the preview and the editor.
 #[derive(Debug)]
 pub struct LoadedFile {
     /// The file.
     pub path: PathBuf,
-    /// The text, with `"\n"` line endings only (C-7). `None` if the file
-    /// cannot be shown.
-    pub text: Option<String>,
-    /// Whether the text must not be edited (C-5, F-10).
-    pub read_only: bool,
-    /// The preview model. Empty if the file cannot be shown.
+    /// The document, with `"\n"` line endings only (C-7). `None` if the
+    /// file cannot be read.
+    pub document: Option<Document>,
+    /// The preview model. Empty if the file cannot be read.
     pub doc: PreviewDoc,
     /// A notice for the user: the file is read-only, or cannot be opened.
     pub notice: Option<SharedString>,
+}
+
+/// The notice of a read-only document (C-5, F-10).
+pub fn read_only_notice(reason: ReadOnlyReason) -> SharedString {
+    match reason {
+        ReadOnlyReason::MixedLineEndings => strings::READ_ONLY_MIXED_LINE_ENDINGS.into(),
+        ReadOnlyReason::Encoding(name) => strings::read_only_encoding(name).into(),
+    }
 }
 
 /// Read, decode and parse the file at `path`. Blocks on file I/O: call it
@@ -32,34 +38,22 @@ pub struct LoadedFile {
 /// `version` is the document version for the parse (TDD §6.3).
 pub fn load_file(path: PathBuf, root: Option<&Path>, version: u64) -> LoadedFile {
     match sprig_document::load(&path) {
-        Ok(decoded) => {
-            let doc = parse_preview(&decoded.text, version, &path, root);
-            let reason = decoded.read_only();
-            let notice = reason.map(|reason| match reason {
-                ReadOnlyReason::MixedLineEndings => strings::READ_ONLY_MIXED_LINE_ENDINGS.into(),
-            });
+        Ok(document) => {
+            let doc = parse_preview(&document.text().to_string(), version, &path, root);
             LoadedFile {
                 path,
-                read_only: reason.is_some(),
-                text: Some(decoded.text),
+                notice: document.read_only().map(read_only_notice),
+                document: Some(document),
                 doc,
-                notice,
             }
         }
         Err(err) => {
-            let notice = match &err {
-                LoadError::NotUtf8 => SharedString::from(strings::READ_ONLY_ENCODING),
-                LoadError::Io(_) => {
-                    tracing::warn!("open {path:?}: {err}");
-                    strings::file_open_failed(&err.to_string()).into()
-                }
-            };
+            tracing::warn!("open {path:?}: {err}");
             LoadedFile {
                 path,
-                text: None,
-                read_only: true,
+                document: None,
                 doc: PreviewDoc::default(),
-                notice: Some(notice),
+                notice: Some(strings::file_open_failed(&err.to_string()).into()),
             }
         }
     }

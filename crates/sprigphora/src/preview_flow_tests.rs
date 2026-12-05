@@ -385,9 +385,15 @@ fn read_only_notices(cx: &mut TestAppContext) {
     flow.open_file("latin1.md", cx);
     assert_eq!(
         notice(&flow, cx).as_deref(),
-        Some(strings::READ_ONLY_ENCODING)
+        Some(strings::read_only_encoding("windows-1252").as_str())
     );
-    assert_eq!(items(&flow, cx), 0);
+    // F-10: the decoded text shows, read-only.
+    assert_eq!(items(&flow, cx), 1);
+    let read_only = cx.read(|cx| {
+        let document = flow.view.read(cx).document().unwrap();
+        document.read(cx).is_read_only()
+    });
+    assert!(read_only);
 
     flow.open_file("missing.md", cx);
     assert!(notice(&flow, cx).is_some_and(|n| n.starts_with("Cannot open")));

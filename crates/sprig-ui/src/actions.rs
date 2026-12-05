@@ -41,6 +41,12 @@ sprig_actions!(
     OpenFolder,
     /// Close the active window.
     CloseWindow,
+    /// Make a new untitled document (⌘N). Its first save asks for a path.
+    NewFile,
+    /// Save the document (⌘S, F-4). Nothing happens if it is clean.
+    Save,
+    /// Save the document to a new path (⌘⇧S, F-4).
+    SaveAs,
     /// Show or hide the left sidebar.
     ToggleSidebar,
     /// Go to the next view mode: Read, Split vertical, Split horizontal

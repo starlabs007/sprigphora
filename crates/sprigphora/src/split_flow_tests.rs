@@ -326,7 +326,7 @@ fn typing_updates_the_preview_after_the_debounce(cx: &mut TestAppContext) {
 
     // Type; the preview waits for 100 ms of no edits (E-4).
     flow.visual(cx).simulate_input("\nAdded");
-    assert!(cx.read(|cx| document.read(cx).is_edited()));
+    assert!(cx.read(|cx| document.read(cx).is_dirty()));
     cx.executor().advance_clock(PARSE_DEBOUNCE / 2);
     cx.run_until_parked();
     // A new edit before the debounce ends drops the waiting parse.
@@ -372,7 +372,7 @@ fn read_only_file_has_a_read_only_editor(cx: &mut TestAppContext) {
     flow.keys("cmd-v", cx);
     assert_eq!(flow.editor_text(cx), "a\nb\nc\n");
     let document = flow.document(cx);
-    assert!(!cx.read(|cx| document.read(cx).is_edited()));
+    assert!(!cx.read(|cx| document.read(cx).is_dirty()));
 }
 
 #[gpui::test]

@@ -28,3 +28,16 @@ screenshot tests use them.
 
 Golden images of the screenshot tests (TDD §13.5). Run the tests with
 `SPRIG_UPDATE_GOLDEN=1` to write new ones, and review them in the PR.
+
+## `roundtrip/`
+
+The F-11 round-trip corpus (issue #46, TDD §13.3). Each file must load and
+save back to the same bytes: LF, CRLF, BOM, no final newline, trailing
+spaces, tabs, unaligned tables, mixed list markers, NFD Unicode, very long
+lines, an empty file. The files in `read-only/` (mixed line endings,
+Latin-1) must open read-only and never save. Tests:
+`crates/sprig-document/tests/f11.rs`.
+
+The bytes matter: `.gitattributes` marks the folder `-text`, so git does not
+change the line endings. Edit these files only with a tool that keeps the
+bytes, and add a file for each new case.
