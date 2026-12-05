@@ -1,9 +1,11 @@
 //! Tabs of a workspace (T-1, T-2, TDD §8.1): the open tabs, the active tab
-//! and the stack of closed tabs. Pure data: the views of each tab live in
-//! the UI crate, which finds them by [`TabId`].
+//! and the stack of closed tabs. No views: those of each tab live in the UI
+//! crate, which finds them by [`TabId`].
 
 use std::{
     collections::{HashMap, VecDeque},
+    fs,
+    os::unix::fs::MetadataExt as _,
     path::{Component, Path, PathBuf},
 };
 
@@ -13,6 +15,17 @@ pub const MAX_CLOSED_TABS: usize = 10;
 /// The highest tab number that ⌘1–⌘9 go to. The last number goes to the
 /// last tab, as in Safari, Chrome and VS Code (#47 Q1).
 pub const MAX_TAB_NUMBER: usize = 9;
+
+/// Whether two paths lead to one file: the same path, or the same file on
+/// disk (other letter case on a case-insensitive volume, or a symlink).
+/// Reads file metadata.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (fs::metadata(a), fs::metadata(b)),
+            (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino()
+        )
+}
 
 /// Id of a tab, unique in one [`WorkspaceState`]. It stays the same when
 /// the tab moves or its file gets a new path (Save As).
@@ -65,9 +78,13 @@ impl WorkspaceState {
 
     /// The tab that shows the file at `path`, if one does.
     pub fn find_path(&self, path: &Path) -> Option<&Tab> {
-        self.tabs
-            .iter()
-            .find(|tab| tab.path.as_deref() == Some(path))
+        let shows = |same: fn(&Path, &Path) -> bool| {
+            self.tabs
+                .iter()
+                .find(|tab| tab.path.as_deref().is_some_and(|p| same(p, path)))
+        };
+        // The same path first: two tabs can show one file (see Save As).
+        shows(|a, b| a == b).or_else(|| shows(same_file))
     }
 
     /// Open the file at `path`. If a tab shows it already, that tab becomes
@@ -213,8 +230,8 @@ pub fn tab_details(paths: &[Option<&Path>]) -> Vec<Option<String>> {
             .map(|&ix| folder_names(paths[ix].and_then(Path::parent)))
             .collect();
         let deepest = folders.iter().map(Vec::len).max().unwrap_or(0);
-        // The fewest folder names that make all details different. Two tabs
-        // never show the same path, so `deepest` names always do.
+        // The fewest folder names that make all details different. If two
+        // tabs show the same path (see Save As), all names show.
         let count = (1..=deepest)
             .find(|&count| {
                 let mut seen: Vec<&[String]> = folders.iter().map(|f| last(f, count)).collect();

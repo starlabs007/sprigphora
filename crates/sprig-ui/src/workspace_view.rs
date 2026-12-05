@@ -20,7 +20,7 @@ use gpui_component::{
     v_flex,
 };
 
-use sprig_workspace::{ClosedTabs, TabId, Workspace, WorkspaceState, tab_details};
+use sprig_workspace::{ClosedTabs, TabId, Workspace, WorkspaceState, same_file, tab_details};
 
 use crate::{
     actions::{
@@ -256,16 +256,25 @@ impl WorkspaceView {
             }
             // Save As: the user agreed to replace a file that another tab
             // shows (#46 Q3), so that tab closes. It does not go on the
-            // stack of closed tabs: its file has new content now.
+            // stack of closed tabs: its file has new content now. A tab that
+            // got unsaved changes during the write stays; its next save
+            // finds that the file changed.
             DocumentEvent::PathChanged { new, .. } => {
                 let Some(id) = self.tab_of(&document) else {
                     return;
                 };
+                // The paths of the tab state include tabs that still load.
                 let replaced: Vec<TabId> = self
-                    .documents
-                    .iter()
-                    .filter(|(other, d)| **other != id && d.read(cx).path() == Some(new.as_path()))
-                    .map(|(other, _)| *other)
+                    .state(cx)
+                    .into_iter()
+                    .flat_map(WorkspaceState::tabs)
+                    .filter(|tab| tab.id != id)
+                    .filter(|tab| tab.path.as_deref().is_some_and(|p| same_file(p, new)))
+                    .map(|tab| tab.id)
+                    .filter(|other| {
+                        let document = self.documents.get(other);
+                        !document.is_some_and(|d| d.read(cx).is_dirty())
+                    })
                     .collect();
                 self.update_state(cx, |state| {
                     for other in &replaced {
@@ -329,8 +338,10 @@ impl WorkspaceView {
                 .values()
                 .filter(|document| document.entity_id() != asker)
                 .map(|document| document.read(cx))
-                .find(|document| document.path() == Some(path))
+                .filter(|document| document.path().is_some_and(|p| same_file(p, path)))
                 .map(DocumentView::is_dirty)
+                // Dirty if one of the tabs of that file is.
+                .reduce(|a, b| a || b)
         })
     }
 
@@ -381,10 +392,14 @@ impl WorkspaceView {
             self.close_blocked = Some(id);
             return;
         }
-        let document = document.read(cx);
-        let closed = document.path().map(|path| ClosedTab {
-            path: path.to_path_buf(),
-            view: document.view_state(cx),
+        // The path of the tab state: the document may still be loading.
+        let path = self
+            .state(cx)
+            .and_then(|state| state.tabs().iter().find(|tab| tab.id == id))
+            .and_then(|tab| tab.path.clone());
+        let closed = path.map(|path| ClosedTab {
+            path,
+            view: document.read(cx).view_state(cx),
         });
         self.update_state(cx, |state| state.close(id));
         self.documents.remove(&id);

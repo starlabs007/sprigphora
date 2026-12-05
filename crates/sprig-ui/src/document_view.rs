@@ -403,14 +403,19 @@ impl DocumentView {
             last_split: self.last_split,
             vertical: self.vertical,
             horizontal: self.horizontal,
-            preview_top: self.preview.read(cx).scroll_top(),
-            editor: self.editor.as_ref().map(|editor| {
-                let editor = editor.read(cx);
-                let range = editor.selected_range();
-                EditorView {
-                    selection: (range.start, range.end),
-                    scroll_y: editor.scroll_y_f64(),
-                }
+            // A pending value of a reopened tab is not in its pane yet.
+            preview_top: self
+                .pending_preview_top
+                .unwrap_or_else(|| self.preview.read(cx).scroll_top()),
+            editor: self.pending_editor_view.or_else(|| {
+                self.editor.as_ref().map(|editor| {
+                    let editor = editor.read(cx);
+                    let range = editor.selected_range();
+                    EditorView {
+                        selection: (range.start, range.end),
+                        scroll_y: editor.scroll_y_f64(),
+                    }
+                })
             }),
         }
     }

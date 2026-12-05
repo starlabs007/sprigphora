@@ -588,3 +588,76 @@ fn save_as_does_not_replace_a_dirty_tab(cx: &mut TestAppContext) {
     assert_eq!(flow.tabs(cx), ["a.md", "b.md"]);
     assert!(flow.dirty(cx));
 }
+
+#[gpui::test]
+fn save_as_finds_the_same_file_by_another_path(cx: &mut TestAppContext) {
+    let flow = open(&[("a.md", "a\n"), ("b.md", "b\n")], cx);
+    let link = flow.root.join("link.md");
+    std::os::unix::fs::symlink(flow.root.join("a.md"), &link).unwrap();
+    flow.open_file("a.md", cx);
+    flow.open_file("link.md", cx);
+    assert_eq!(flow.tabs(cx), ["a.md"]);
+    flow.open_file("b.md", cx);
+    flow.keys("cmd-1", cx);
+    flow.type_text("A", cx);
+    flow.keys("cmd-2", cx);
+    flow.keys("cmd-shift-s", cx);
+    cx.simulate_new_path_selection(|_| Some(link.clone()));
+    flow.draw(cx);
+    let (message, _) = cx.pending_prompt().expect("the alert shows");
+    assert_eq!(message, strings::replace_dirty_tab("link.md"));
+}
+
+#[gpui::test]
+fn close_during_a_load_keeps_the_restored_view(cx: &mut TestAppContext) {
+    let a = long_text("A");
+    let flow = open(&[("a.md", &a)], cx);
+    flow.open_file("a.md", cx);
+    flow.scroll_preview_to(20, cx);
+    let top = flow.preview_top(cx);
+    flow.keys("cmd-w", cx);
+    // Reopen and close again with no wait for the load: the executor does
+    // not run between these updates.
+    dispatch(&flow, Box::new(sprig_ui::actions::ReopenClosedTab), cx);
+    dispatch(&flow, Box::new(sprig_ui::actions::CloseTab), cx);
+    flow.draw(cx);
+    assert!(flow.tabs(cx).is_empty());
+    flow.keys("cmd-shift-t", cx);
+    assert_eq!(flow.preview_top(cx), top);
+}
+
+/// Draw a frame and run `action`, with no run of background tasks.
+fn dispatch(flow: &Flow, action: Box<dyn gpui::Action>, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        flow.handle
+            .update(cx, |_, window, cx| window.render_frame(cx))
+            .unwrap()
+    });
+    cx.update(|cx| {
+        flow.handle
+            .update(cx, |_, window, cx| window.dispatch_action(action, cx))
+            .unwrap()
+    });
+}
+
+#[gpui::test]
+fn a_reopened_read_tab_syncs_a_new_editor_to_the_preview(cx: &mut TestAppContext) {
+    let a = long_text("A");
+    let flow = open(&[("a.md", &a)], cx);
+    flow.open_file("a.md", cx);
+    // Split, then back to Read.
+    for _ in 0..3 {
+        flow.keys("cmd-e", cx);
+    }
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+    flow.keys("cmd-w", cx);
+    flow.keys("cmd-shift-t", cx);
+    flow.scroll_preview_to(40, cx);
+    flow.keys("cmd-e", cx);
+    flow.draw(cx);
+    let document = flow.document(cx);
+    let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+    let scroll = cx.read(|cx| editor.read(cx).scroll_y_f64());
+    assert!(scroll < 0., "editor scroll {scroll}");
+    assert_eq!(flow.preview_top(cx), 40);
+}
