@@ -12,6 +12,8 @@ gpui.workspace = true
 gpui-base.workspace = true
 gpui-component.workspace = true
 gpui-kit.workspace = true
+sprig-settings.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

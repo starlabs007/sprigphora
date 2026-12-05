@@ -6,7 +6,9 @@
 
 pub mod actions;
 pub mod layout;
+pub mod settings;
 pub mod strings;
 mod workspace_view;
 
+pub use settings::{SettingsProblem, SettingsStore};
 pub use workspace_view::{SidebarPanel, WorkspaceView, workspace_name};
