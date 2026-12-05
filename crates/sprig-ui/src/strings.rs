@@ -154,11 +154,15 @@ pub const VIEW_MODE_READ: &str = "Read";
 pub const VIEW_MODE_SPLIT_VERTICAL: &str = "Split vertical";
 /// Status bar: view mode horizontal split (E-2a).
 pub const VIEW_MODE_SPLIT_HORIZONTAL: &str = "Split horizontal";
+/// Status bar: view mode Source (E-1a).
+pub const VIEW_MODE_SOURCE: &str = "Source";
 
 /// Title bar mode switch: Read mode (E-1).
 pub const MODE_SWITCH_READ: &str = "Read";
 /// Title bar mode switch: a split mode (E-2, E-2a).
 pub const MODE_SWITCH_SPLIT: &str = "Split";
+/// Title bar mode switch: Source mode (E-1a).
+pub const MODE_SWITCH_SOURCE: &str = "Source";
 
 /// Status bar: the document has changes that are not saved (F-4).
 pub const UNSAVED_CHANGES: &str = "Unsaved changes";

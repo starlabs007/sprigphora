@@ -20,6 +20,8 @@ use gpui_component::{
     v_flex,
 };
 
+use gpui_kit::assets::IconName;
+use sprig_settings::ModeSwitch;
 use sprig_workspace::{ClosedTabs, TabId, Workspace, WorkspaceState, same_file, tab_details};
 
 use crate::{
@@ -504,37 +506,58 @@ impl WorkspaceView {
         }
     }
 
-    /// The mode switch of the title bar (Read | Split), once a file is open.
+    /// The mode switch of the title bar (Read | Split | Source), once a file
+    /// is open. The `ui.mode_switch` setting says if the buttons show the
+    /// mode name, or show it in a tooltip only.
     fn render_mode_switch(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let document = self.active_document.clone()?;
-        let mode = document.read(cx).mode();
+        let (mode, last_split) = {
+            let document = document.read(cx);
+            (document.mode(), document.last_split())
+        };
+        // The Split icon shows the direction that Split goes to.
+        let split_icon = match last_split {
+            ViewMode::SplitHorizontal => icons::MODE_SPLIT_HORIZONTAL,
+            _ => icons::MODE_SPLIT_VERTICAL,
+        };
+        let labels =
+            SettingsStore::global(cx).settings().ui.mode_switch == ModeSwitch::IconsAndLabels;
         let read = document.clone();
+        let source = document.clone();
         Some(
             h_flex()
                 .id("mode-switch")
                 .gap(px(layout::BAR_GAP))
-                .child(
-                    div().debug_selector(|| "mode-read".into()).child(
-                        Button::new("mode-read")
-                            .ghost()
-                            .label(strings::MODE_SWITCH_READ)
-                            .selected(mode == ViewMode::Read)
-                            .on_click(move |_, window, cx| {
-                                read.update(cx, |doc, cx| doc.set_mode(ViewMode::Read, window, cx));
-                            }),
-                    ),
-                )
-                .child(
-                    div().debug_selector(|| "mode-split".into()).child(
-                        Button::new("mode-split")
-                            .ghost()
-                            .label(strings::MODE_SWITCH_SPLIT)
-                            .selected(mode.is_split())
-                            .on_click(move |_, window, cx| {
-                                document.update(cx, |doc, cx| doc.show_split(window, cx));
-                            }),
-                    ),
-                ),
+                .child(mode_button(
+                    "mode-read",
+                    icons::MODE_READ,
+                    strings::MODE_SWITCH_READ,
+                    mode == ViewMode::Read,
+                    labels,
+                    move |window, cx| {
+                        read.update(cx, |doc, cx| doc.set_mode(ViewMode::Read, window, cx));
+                    },
+                ))
+                .child(mode_button(
+                    "mode-split",
+                    split_icon,
+                    strings::MODE_SWITCH_SPLIT,
+                    mode.is_split(),
+                    labels,
+                    move |window, cx| {
+                        document.update(cx, |doc, cx| doc.show_split(window, cx));
+                    },
+                ))
+                .child(mode_button(
+                    "mode-source",
+                    icons::MODE_SOURCE,
+                    strings::MODE_SWITCH_SOURCE,
+                    mode == ViewMode::Source,
+                    labels,
+                    move |window, cx| {
+                        source.update(cx, |doc, cx| doc.set_mode(ViewMode::Source, window, cx));
+                    },
+                )),
         )
     }
 
@@ -1004,4 +1027,27 @@ impl Render for WorkspaceView {
             )
             .child(self.render_status_bar(cx))
     }
+}
+
+/// A button of the title bar mode switch. With `label`, it shows the mode
+/// name; else the name is in its tooltip. `id` is also its debug selector.
+fn mode_button(
+    id: &'static str,
+    icon: IconName,
+    name: &'static str,
+    selected: bool,
+    label: bool,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let button = Button::new(id)
+        .ghost()
+        .icon(icon)
+        .selected(selected)
+        .on_click(move |_, window, cx| on_click(window, cx));
+    let button = if label {
+        button.label(name)
+    } else {
+        button.tooltip(name)
+    };
+    div().debug_selector(move || id.into()).child(button)
 }

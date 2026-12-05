@@ -1,7 +1,7 @@
-//! UI flows of the split modes (issue #27, TDD §13.2 flows 6 and 7): mode
-//! cycle ⌘E, swap ⌥⌘E, divider drag and reset, the preview update after an
-//! edit (E-4), the Paste guard (C-7), scroll sync (E-3), and no write to
-//! disk (F-11).
+//! UI flows of the split modes (issue #27, TDD §13.2 flows 6 and 7) and
+//! Source mode (issue #63, E-1a): mode cycle ⌘E, swap ⌥⌘E, divider drag and
+//! reset, the preview update after an edit (E-4), the Paste guard (C-7),
+//! scroll sync (E-3), and no write to disk (F-11).
 
 use std::{
     fs,
@@ -281,9 +281,22 @@ fn mode_cycle_swap_and_divider(cx: &mut TestAppContext) {
     let divider = flow.divider(cx);
     assert!(divider.size.width > divider.size.height);
 
+    // ⌘E: Source, the editor only (E-1a). ⌥⌘E does nothing there.
+    flow.keys("cmd-e", cx);
+    assert_eq!(flow.mode(cx), ViewMode::Source);
+    assert!(flow.visual(cx).debug_bounds("split-divider").is_none());
+    assert!(flow.visual(cx).debug_bounds("editor-pane").is_some());
+    flow.keys("alt-cmd-e", cx);
+    assert_eq!(flow.mode(cx), ViewMode::Source);
+    assert_eq!(
+        cx.read(|cx| document.read(cx).horizontal_layout()),
+        SplitLayout::HORIZONTAL
+    );
+
     // ⌘E: back to Read; the editor is kept with its text (TDD §9.3).
     flow.keys("cmd-e", cx);
     assert_eq!(flow.mode(cx), ViewMode::Read);
+    assert!(flow.visual(cx).debug_bounds("editor-pane").is_none());
     assert!(flow.visual(cx).debug_bounds("split-divider").is_none());
     let kept = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
     assert_eq!(kept, editor);
@@ -312,6 +325,37 @@ fn title_bar_switch(cx: &mut TestAppContext) {
     // "Split" goes back to the last split mode.
     click("mode-split", cx);
     assert_eq!(flow.mode(cx), ViewMode::SplitHorizontal);
+    click("mode-source", cx);
+    assert_eq!(flow.mode(cx), ViewMode::Source);
+    // "Split" from Source goes to the last split mode.
+    click("mode-split", cx);
+    assert_eq!(flow.mode(cx), ViewMode::SplitHorizontal);
+    click("mode-source", cx);
+    click("mode-read", cx);
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+}
+
+#[gpui::test]
+fn mode_switch_labels_follow_the_setting(cx: &mut TestAppContext) {
+    let width = |settings: &str, cx: &mut TestAppContext| {
+        let flow = open_with_settings("# Hi\n", settings, cx);
+        let mut visual = flow.visual(cx);
+        ["mode-read", "mode-split", "mode-source"].map(|selector| {
+            visual
+                .debug_bounds(selector)
+                .expect("the switch shows")
+                .size
+                .width
+        })
+    };
+    // Default: icons only, so the buttons are the same small size.
+    let icons = width("{}", cx);
+    assert_eq!(icons[0], icons[1]);
+    assert_eq!(icons[1], icons[2]);
+    let labels = width(r#"{"ui": {"mode_switch": "icons_and_labels"}}"#, cx);
+    for (icon, label) in icons.iter().zip(&labels) {
+        assert!(label > icon, "{icons:?} {labels:?}");
+    }
 }
 
 #[gpui::test]
@@ -458,6 +502,272 @@ fn modes_edits_and_scrolls_never_write(cx: &mut TestAppContext) {
     flow.draw(cx);
     flow.keys("alt-cmd-e cmd-e", cx);
     flow.keys("cmd-e", cx);
+    assert_eq!(flow.mode(cx), ViewMode::Source);
+    flow.visual(cx).simulate_input(" more");
+    cx.executor().advance_clock(PARSE_DEBOUNCE);
+    flow.draw(cx);
+    flow.keys("cmd-e", cx);
     assert_eq!(flow.mode(cx), ViewMode::Read);
     assert_eq!(disk_state(&flow.root), before);
+}
+
+#[gpui::test]
+fn source_mode_does_not_update_the_preview(cx: &mut TestAppContext) {
+    let flow = open("# Title\n\nFirst paragraph.\n", cx);
+    let document = flow.document(cx);
+    document.update_in(&mut flow.visual(cx), |document, window, cx| {
+        document.set_mode(ViewMode::Source, window, cx)
+    });
+    flow.draw(cx);
+    flow.cursor_to_end(cx);
+    let before = flow.preview_items(cx);
+    let words = |cx: &TestAppContext| cx.read(|cx| document.read(cx).word_count(cx));
+    assert_eq!(words(cx), Some(3));
+
+    flow.visual(cx).simulate_input("\nTwo more");
+    cx.executor().advance_clock(PARSE_DEBOUNCE);
+    flow.draw(cx);
+    assert_eq!(flow.preview_items(cx), before, "the preview waits");
+    // The status bar word count still follows the text.
+    assert_eq!(words(cx), Some(5));
+
+    // The preview shows the text when it shows again.
+    flow.keys("cmd-e", cx);
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+    let after = flow.preview_items(cx);
+    assert_eq!(after.len(), 3, "{after:?}");
+    assert!(after[2].contains("Two more"), "{after:?}");
+    assert_eq!(words(cx), Some(5));
+}
+
+#[gpui::test]
+fn source_and_read_keep_the_top_line(cx: &mut TestAppContext) {
+    // Scroll sync off: switching modes still keeps the place.
+    let flow = open_with_settings(&long_text(), r#"{"editor": {"scroll_sync": false}}"#, cx);
+    let document = flow.document(cx);
+    let preview = flow.preview(cx);
+    let anchor =
+        |name: &str, cx: &TestAppContext| cx.read(|cx| preview.read(cx).document().anchors[name]);
+    let line_of = |item: usize, cx: &TestAppContext| {
+        cx.read(|cx| preview.read(cx).document().items[item].lines.start)
+    };
+    let set_mode = |mode: ViewMode, cx: &mut TestAppContext| {
+        document.update_in(&mut flow.visual(cx), |document, window, cx| {
+            document.set_mode(mode, window, cx)
+        });
+        flow.draw(cx);
+        flow.draw(cx);
+    };
+
+    // Read → Source: the editor starts at the preview's top line.
+    let part_20 = anchor("part-20", cx);
+    preview.update(cx, |preview, cx| preview.scroll_to_item(part_20, cx));
+    flow.draw(cx);
+    set_mode(ViewMode::Source, cx);
+    let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+    let top_line = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            let editor = editor.read(cx);
+            let line_height = f64::from(f32::from(editor.line_height().unwrap()));
+            let row = (-editor.scroll_y_f64() / line_height).round() as usize;
+            editor.display_map().display_row_to_buffer_line(row) as u32
+        })
+    };
+    assert_eq!(top_line(cx), line_of(part_20, cx));
+
+    // Source → Read: the preview starts at the editor's top line.
+    let part_40 = anchor("part-40", cx);
+    let line = line_of(part_40, cx);
+    editor.update(cx, |editor, cx| {
+        let line_height = f64::from(f32::from(editor.line_height().unwrap()));
+        let row = editor
+            .display_map()
+            .buffer_line_to_display_row(line as usize);
+        editor.set_scroll_y_f64(-(row as f64 * line_height), cx);
+    });
+    flow.draw(cx);
+    set_mode(ViewMode::Read, cx);
+    let top = cx.read(|cx| preview.read(cx).scroll_top());
+    assert_eq!(top.item_ix, part_40);
+    assert!(top.offset_in_item.abs() < px(1.), "{top:?}");
+}
+
+#[gpui::test]
+fn read_to_split_keeps_the_top_line_with_scroll_sync_off(cx: &mut TestAppContext) {
+    let flow = open_with_settings(
+        &long_text().replace("\n\n", &format!("\n\n{}\n\n", "wrap ".repeat(40))),
+        r#"{"editor": {"scroll_sync": false}}"#,
+        cx,
+    );
+    let document = flow.document(cx);
+    let preview = flow.preview(cx);
+    let set_mode = |mode: ViewMode, cx: &mut TestAppContext| {
+        document.update_in(&mut flow.visual(cx), |document, window, cx| {
+            document.set_mode(mode, window, cx)
+        });
+        flow.draw(cx);
+        flow.draw(cx);
+    };
+
+    // The first split makes the editor; the next ones use the kept editor,
+    // also after it had the full width of Source mode.
+    for (name, mode) in [
+        ("part-20", ViewMode::SplitVertical),
+        ("part-40", ViewMode::SplitVertical),
+        ("part-10", ViewMode::Source),
+        ("part-30", ViewMode::SplitVertical),
+    ] {
+        let item = cx.read(|cx| preview.read(cx).document().anchors[name]);
+        preview.update(cx, |preview, cx| preview.scroll_to_item(item, cx));
+        flow.draw(cx);
+        set_mode(mode, cx);
+        let line = cx.read(|cx| preview.read(cx).document().items[item].lines.start);
+        let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+        let top_line = cx.read(|cx| {
+            let editor = editor.read(cx);
+            let line_height = f64::from(f32::from(editor.line_height().unwrap()));
+            let row = (-editor.scroll_y_f64() / line_height).round() as usize;
+            editor.display_map().display_row_to_buffer_line(row) as u32
+        });
+        assert_eq!(top_line, line, "{name}");
+        set_mode(ViewMode::Read, cx);
+    }
+}
+
+#[gpui::test]
+fn mode_cycles_do_not_move_the_place(cx: &mut TestAppContext) {
+    // Long lines, so that each width wraps them differently.
+    let text = long_text().replace("\n\n", &format!("\n\n{}\n\n", "wrap ".repeat(40)));
+    for sync in [false, true] {
+        let flow = open_with_settings(
+            &text,
+            &format!(r#"{{"editor": {{"scroll_sync": {sync}}}}}"#),
+            cx,
+        );
+        let document = flow.document(cx);
+        let preview = flow.preview(cx);
+        // Start in the middle of a long paragraph.
+        let item = cx.read(|cx| preview.read(cx).document().anchors["part-20"]) + 1;
+        preview.update(cx, |preview, cx| preview.scroll_to_fraction(item, 0.5, cx));
+        flow.draw(cx);
+        let preview_line = |cx: &TestAppContext| {
+            cx.read(|cx| {
+                let preview = preview.read(cx);
+                let (item, fraction) = preview.scroll_fraction().unwrap();
+                preview
+                    .document()
+                    .line_at_item_fraction(item, fraction)
+                    .unwrap()
+            })
+        };
+        let editor_line = |cx: &TestAppContext| {
+            cx.read(|cx| {
+                let editor = document.read(cx).editor().unwrap().read(cx);
+                let line_height = f64::from(f32::from(editor.line_height().unwrap()));
+                let top = -editor.scroll_y_f64() / line_height;
+                let display = editor.display_map();
+                let line = display.display_row_to_buffer_line(top as usize);
+                let rows = display.buffer_line_to_display_row_range(line).unwrap();
+                line as f64 + (top - rows.start as f64) / rows.len() as f64
+            })
+        };
+        let start = preview_line(cx);
+        for step in 0..16 {
+            flow.keys("cmd-e", cx);
+            flow.draw(cx);
+            flow.draw(cx);
+            cx.executor().advance_clock(SCROLL_DRIVER_HOLD);
+            flow.draw(cx);
+            let mode = flow.mode(cx);
+            let mut lines = Vec::new();
+            if mode.shows_preview() {
+                lines.push(preview_line(cx));
+            }
+            if mode.shows_editor() {
+                lines.push(editor_line(cx));
+            }
+            for line in lines {
+                assert!(
+                    (line - start).abs() < 0.5,
+                    "sync={sync} step {step} {mode:?}: {line}, start {start}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn with_scroll_sync_off_the_pane_scrolled_last_decides(cx: &mut TestAppContext) {
+    let flow = open_with_settings(&long_text(), r#"{"editor": {"scroll_sync": false}}"#, cx);
+    let document = flow.document(cx);
+    let preview = flow.preview(cx);
+    let item =
+        |name: &str, cx: &TestAppContext| cx.read(|cx| preview.read(cx).document().anchors[name]);
+    let line = |name: &str, cx: &TestAppContext| {
+        let item = item(name, cx);
+        cx.read(|cx| preview.read(cx).document().items[item].lines.start)
+    };
+    let set_mode = |mode: ViewMode, cx: &mut TestAppContext| {
+        document.update_in(&mut flow.visual(cx), |document, window, cx| {
+            document.set_mode(mode, window, cx)
+        });
+        flow.draw(cx);
+        flow.draw(cx);
+    };
+    let scroll_preview = |name: &str, cx: &mut TestAppContext| {
+        let item = item(name, cx);
+        preview.update(cx, |preview, cx| preview.scroll_to_item(item, cx));
+        flow.draw(cx);
+        flow.draw(cx);
+    };
+    let scroll_editor = |name: &str, cx: &mut TestAppContext| {
+        let line = line(name, cx) as usize;
+        let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+        editor.update(cx, |editor, cx| {
+            let line_height = f64::from(f32::from(editor.line_height().unwrap()));
+            let row = editor.display_map().buffer_line_to_display_row(line);
+            editor.set_scroll_y_f64(-(row as f64 * line_height), cx);
+        });
+        flow.draw(cx);
+        flow.draw(cx);
+    };
+    let editor_line = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            let editor = document.read(cx).editor().unwrap().read(cx);
+            let line_height = f64::from(f32::from(editor.line_height().unwrap()));
+            let row = (-editor.scroll_y_f64() / line_height).round() as usize;
+            editor.display_map().display_row_to_buffer_line(row) as u32
+        })
+    };
+    let preview_item = |cx: &TestAppContext| cx.read(|cx| preview.read(cx).scroll_top().item_ix);
+
+    // The first time, the editor takes the place of the preview.
+    scroll_preview("part-10", cx);
+    set_mode(ViewMode::SplitVertical, cx);
+    assert_eq!(editor_line(cx), line("part-10", cx));
+
+    // A scroll in Read after the editor was hidden: the editor follows.
+    set_mode(ViewMode::Read, cx);
+    scroll_preview("part-30", cx);
+    set_mode(ViewMode::SplitVertical, cx);
+    assert_eq!(editor_line(cx), line("part-30", cx));
+
+    // Only the preview scrolls in the split. Source shows the editor's own
+    // line, and Read brings the preview back to where it was.
+    scroll_preview("part-40", cx);
+    set_mode(ViewMode::Source, cx);
+    assert_eq!(editor_line(cx), line("part-30", cx));
+    set_mode(ViewMode::Read, cx);
+    assert_eq!(preview_item(cx), item("part-40", cx));
+
+    // No scroll in Read: the editor returns to its own line.
+    set_mode(ViewMode::SplitVertical, cx);
+    assert_eq!(editor_line(cx), line("part-30", cx));
+    assert_eq!(preview_item(cx), item("part-40", cx));
+
+    // A scroll in Source: the preview follows the editor.
+    set_mode(ViewMode::Source, cx);
+    scroll_editor("part-20", cx);
+    set_mode(ViewMode::Read, cx);
+    assert_eq!(preview_item(cx), item("part-20", cx));
 }

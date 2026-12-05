@@ -156,7 +156,7 @@ fn char_column(text: &str, line: usize, byte_column: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Appearance, DEFAULT_EDITOR_FONT_SIZE};
+    use crate::{Appearance, DEFAULT_EDITOR_FONT_SIZE, ModeSwitch};
 
     fn invalid_at(text: &str) -> (usize, usize, String) {
         match parse(text) {
@@ -204,6 +204,25 @@ mod tests {
         assert!(!loaded.editor.soft_wrap);
         assert_eq!(loaded.editor.font_size, DEFAULT_EDITOR_FONT_SIZE);
         assert_eq!(loaded.ui, Settings::default().ui);
+    }
+
+    #[test]
+    fn mode_switch_values() {
+        let parse_switch = |value: &str| {
+            parse(&format!(r#"{{ "ui": {{ "mode_switch": {value} }} }}"#))
+                .map(|loaded| loaded.settings.ui.mode_switch)
+        };
+        assert_eq!(Settings::default().ui.mode_switch, ModeSwitch::Icons);
+        assert_eq!(
+            parse_switch(r#""icons_and_labels""#).unwrap(),
+            ModeSwitch::IconsAndLabels
+        );
+        assert_eq!(parse_switch(r#""icons""#).unwrap(), ModeSwitch::Icons);
+        let err = parse_switch(r#""labels""#).unwrap_err();
+        assert!(
+            matches!(err, SettingsError::Invalid { line: 1, .. }),
+            "{err:?}"
+        );
     }
 
     #[test]

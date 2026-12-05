@@ -14,6 +14,10 @@ pub const SYSTEM_FONT: &str = "system";
 /// Default appearance (A-2): follow macOS.
 pub const DEFAULT_APPEARANCE: Appearance = Appearance::System;
 
+/// Default look of the title bar mode switch: icons only, the mode name
+/// in the tooltip (owner decision on #63).
+pub const DEFAULT_MODE_SWITCH: ModeSwitch = ModeSwitch::Icons;
+
 /// Default UI font: the system font.
 pub const DEFAULT_UI_FONT_FAMILY: &str = SYSTEM_FONT;
 /// Default UI font size in points: the macOS default for app text.
@@ -85,7 +89,23 @@ impl Default for Appearance {
     }
 }
 
-/// UI font settings.
+/// How the title bar mode switch (Read, Split, Source) shows its buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModeSwitch {
+    /// An icon only; the mode name is in the tooltip.
+    Icons,
+    /// An icon and the mode name.
+    IconsAndLabels,
+}
+
+impl Default for ModeSwitch {
+    fn default() -> Self {
+        DEFAULT_MODE_SWITCH
+    }
+}
+
+/// Settings of the app UI: font and title bar.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
@@ -95,6 +115,8 @@ pub struct UiSettings {
     /// Font size in points.
     #[serde(deserialize_with = "font_size")]
     pub font_size: f32,
+    /// How the title bar mode switch shows its buttons.
+    pub mode_switch: ModeSwitch,
 }
 
 impl Default for UiSettings {
@@ -102,6 +124,7 @@ impl Default for UiSettings {
         Self {
             font_family: DEFAULT_UI_FONT_FAMILY.into(),
             font_size: DEFAULT_UI_FONT_SIZE,
+            mode_switch: DEFAULT_MODE_SWITCH,
         }
     }
 }

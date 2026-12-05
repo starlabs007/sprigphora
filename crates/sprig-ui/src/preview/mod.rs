@@ -236,6 +236,18 @@ impl PreviewView {
         cx.notify();
     }
 
+    /// [`Self::scroll_to_fraction`] to give the view its place after a mode
+    /// change. Not a user scroll: it sends no [`PreviewEvent::Scrolled`].
+    pub(crate) fn place_at_fraction(
+        &mut self,
+        item_ix: usize,
+        fraction: f32,
+        cx: &mut Context<Self>,
+    ) {
+        self.scroll_to_fraction(item_ix, fraction, cx);
+        self.last_scroll_top = self.list.logical_scroll_top();
+    }
+
     /// Scroll so that the item at `item_ix` is at the top.
     pub fn scroll_to_item(&mut self, item_ix: usize, cx: &mut Context<Self>) {
         self.list.scroll_to(ListOffset {

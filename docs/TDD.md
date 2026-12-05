@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.15 (Tabs in M1, §8.1, §9.3) |
+| Status | Draft v0.16 (Source mode, §9.3) |
 | Date | 2026-12-05 |
-| Based on | `docs/PRD.md` v0.8 |
+| Based on | `docs/PRD.md` v0.9 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -693,23 +693,22 @@ Implementation (M0, issue #27), in `DocumentView`:
   move it with the fake clock.
 - Setting `editor.scroll_sync` (default `true`) turns sync off (E-3).
 - Entering a split from Read mode scrolls the editor to the preview
-  position once the editor has a layout.
+  position after the layout of the editor, also with scroll sync off.
 
-### 9.3 View modes and splits (E-1 to E-2c)
+### 9.3 View modes and splits (E-1 to E-2c, E-1a)
 
-`DocumentView` holds the mode (`Read`, `SplitV`, `SplitH`), the split
+`DocumentView` holds the mode (`Read`, `SplitV`, `SplitH`, `Source`), the split
 fraction (default 0.5 for `SplitV`, preview 0.3 for `SplitH`), and the side
 order. The divider is a drag handle with a minimum size per side;
 double-click resets. All of this state goes into the session file (F-9).
-The editor `Input` is created when a split mode is first used, and kept
+The editor `Input` is created when a split mode or Source mode is first used, and kept
 while the tab is open.
 
 Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
 
-- ⌘E cycles Read → Split vertical → Split horizontal → Read. ⌥⌘E swaps
-  the sides (nothing in Read mode). Both are View menu items, enabled when
-  a file is open. The title bar switch has Read and Split; Split goes to
-  the last split mode.
+- ⌘E cycles the modes (Source mode below). ⌥⌘E swaps the sides (nothing
+  in Read mode). Both are View menu items, enabled when a file is open.
+  In the title bar switch, Split goes to the last split mode.
 - Each direction has its own `SplitLayout` (editor fraction, side order).
   The fraction is of the two panes without the divider (flex grow), so the
   minimum size (`MIN_PANE_WIDTH`, `MIN_PANE_HEIGHT`) is the same on both
@@ -717,6 +716,25 @@ Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
   is in memory only (session restore F-9 is M1).
 - The divider is a gpui drag (`on_drag` + `on_drag_move` on the split); its
   center follows the mouse.
+- Source mode (E-1a, M1-16, issue #63): the editor fills the pane; no
+  divider. ⌘E cycles Read → Split vertical → Split horizontal → Source →
+  Read. ⌥⌘E does nothing in Source mode. The title bar switch has Read,
+  Split and Source, each as a Lucide icon, with the mode name in a tooltip
+  or as a label (`ui.mode_switch`, §12.2): `glasses`,
+  `columns-2` or `rows-2` (the direction that Split goes to), and
+  `code-xml` (`sprig_ui::assets::icons`).
+- In Source mode the background parse still runs (the status bar word
+  count needs it), but its result waits in `pending_doc` and does not go
+  to the preview. When the preview shows again, it gets that result.
+- Switching modes keeps the place, also with scroll sync off. Each pane
+  that stays keeps its top source line, and a pane that did not show takes
+  the line of the other. The lines are read before the switch and set after
+  the next layout (`Place`), because a new width wraps the lines
+  differently.
+- With scroll sync off, a hidden pane remembers its place (`Remembered`)
+  and returns to it, unless the user scrolled the other pane after it was
+  hidden: the pane scrolled last decides. Memory is per tab, and a new
+  load of the file clears it.
 - Each tab has its own `DocumentView` (M1-02, §8.1). A new tab starts in
   Read mode (the default mode setting is K-2, M1-13). Reload of a changed
   file gives the editor the new text with `set_value` (no `Change` event,
@@ -1005,6 +1023,7 @@ pub struct TokenStyle {
   | --- | --- |
   | `appearance` | `"system"` (`"light"`, `"dark"`, `"system"`) |
   | `ui.font_family`, `ui.font_size` | `"system"` (the macOS system font), 13 |
+  | `ui.mode_switch` | `"icons"` (`"icons"`: the mode name is in the tooltip; `"icons_and_labels"`). Title bar mode switch, §9.3. |
   | `editor.font_family`, `editor.font_size` | `"SF Mono"`, 14 |
   | `editor.soft_wrap`, `editor.line_numbers` | `true`, `true` |
   | `editor.scroll_sync` | `true` (E-3: split mode scroll sync) |
