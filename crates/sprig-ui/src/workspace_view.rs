@@ -1,27 +1,34 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use gpui::{
-    App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, ElementId, Entity, ExternalPaths, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Selectable as _, TitleBar,
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, TitleBar,
     breadcrumb::{Breadcrumb, BreadcrumbItem},
     button::{Button, ButtonVariants as _},
     h_flex,
     status_bar::StatusBar,
+    tooltip::Tooltip,
     v_flex,
 };
 
-use sprig_workspace::Workspace;
+use sprig_workspace::{ClosedTabs, TabId, Workspace, WorkspaceState, tab_details};
 
 use crate::{
     actions::{
-        CycleViewMode, NewFile, OpenFolder, OpenFolderPaths, OpenSettings, Save, SaveAs,
-        SwapSplitSides, ToggleSidebar,
+        ActivateTab, CloseTab, CycleViewMode, NewFile, NextTab, OpenFolder, OpenFolderPaths,
+        OpenSettings, PreviousTab, ReopenClosedTab, Save, SaveAs, SwapSplitSides, ToggleSidebar,
     },
-    document_view::{DocumentEvent, DocumentView, ViewMode},
+    assets::icons,
+    document_view::{DocumentEvent, DocumentView, OtherTabCheck, ViewMode, ViewState},
     file_tree::{FileTreeEvent, FileTreeView},
     layout,
     preview::PreviewView,
@@ -50,16 +57,34 @@ impl SidebarPanel {
     }
 }
 
+/// A tab that the user closed, for ⌘⇧T (T-1).
+struct ClosedTab {
+    path: PathBuf,
+    view: ViewState,
+}
+
 /// The root view of a workspace window (PRD §6): title bar, left sidebar,
-/// content area and status bar. A window has at most one workspace folder
-/// (W-1). With no folder it shows the empty state with an "Open Folder"
-/// button.
+/// content area with the tab bar, and status bar. A window has at most one
+/// workspace folder (W-1). With no folder it shows the empty state with an
+/// "Open Folder" button.
 pub struct WorkspaceView {
     root: Option<PathBuf>,
     workspace: Option<Entity<Workspace>>,
     file_tree: Option<Entity<FileTreeView>>,
-    /// The open document (preview and editor), once a file is open.
-    document: Option<Entity<DocumentView>>,
+    /// The document of each open tab. The tab order and the active tab are
+    /// in the [`WorkspaceState`] of the workspace.
+    documents: HashMap<TabId, Entity<DocumentView>>,
+    /// The document of the active tab.
+    active_document: Option<Entity<DocumentView>>,
+    closed_tabs: ClosedTabs<ClosedTab>,
+    tab_scroll: ScrollHandle,
+    /// ⌘W did not close this tab: it has unsaved changes. The status bar
+    /// says why while the tab is active and dirty.
+    close_blocked: Option<TabId>,
+    /// The next frame focuses the active document (a tab became active).
+    focus_active: bool,
+    /// The next frame scrolls the tab bar to the active tab.
+    reveal_active: bool,
     sidebar_visible: bool,
     sidebar_panel: SidebarPanel,
     /// The "edited" mark of the window (the dot in the close button), as
@@ -90,7 +115,13 @@ impl WorkspaceView {
             root: None,
             workspace: None,
             file_tree: None,
-            document: None,
+            documents: HashMap::new(),
+            active_document: None,
+            closed_tabs: ClosedTabs::default(),
+            tab_scroll: ScrollHandle::new(),
+            close_blocked: None,
+            focus_active: false,
+            reveal_active: false,
             sidebar_visible: true,
             sidebar_panel: SidebarPanel::default(),
             window_edited: false,
@@ -132,14 +163,73 @@ impl WorkspaceView {
         self.file_tree.as_ref()
     }
 
-    /// The open document, once a file is open.
+    /// The document of the active tab, if a tab is open.
     pub fn document(&self) -> Option<&Entity<DocumentView>> {
-        self.document.as_ref()
+        self.active_document.as_ref()
     }
 
-    /// The preview of the open file, once a file is open.
+    /// The documents of all tabs, in tab bar order.
+    pub fn tab_documents(&self, cx: &App) -> Vec<Entity<DocumentView>> {
+        self.state(cx)
+            .map(|state| {
+                state
+                    .tabs()
+                    .iter()
+                    .filter_map(|tab| self.documents.get(&tab.id).cloned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The index of the active tab, if a tab is open.
+    pub fn active_tab_index(&self, cx: &App) -> Option<usize> {
+        self.state(cx)?.active_index()
+    }
+
+    /// The number of closed tabs that ⌘⇧T can open again.
+    pub fn closed_tab_count(&self) -> usize {
+        self.closed_tabs.len()
+    }
+
+    /// Whether ⌘W last failed to close the active tab, because it has
+    /// unsaved changes (the status bar says so).
+    pub fn close_blocked(&self, cx: &App) -> bool {
+        let active = self.state(cx).and_then(WorkspaceState::active_tab);
+        active.is_some_and(|tab| Some(tab.id) == self.close_blocked)
+            && self
+                .active_document
+                .as_ref()
+                .is_some_and(|d| d.read(cx).is_dirty())
+    }
+
+    /// The preview of the active tab, if a tab is open.
     pub fn preview(&self, cx: &App) -> Option<Entity<PreviewView>> {
-        Some(self.document.as_ref()?.read(cx).preview().clone())
+        Some(self.active_document.as_ref()?.read(cx).preview().clone())
+    }
+
+    fn state<'a>(&self, cx: &'a App) -> Option<&'a WorkspaceState> {
+        Some(self.workspace.as_ref()?.read(cx).state())
+    }
+
+    fn update_state<R>(
+        &self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut WorkspaceState) -> R,
+    ) -> Option<R> {
+        let workspace = self.workspace.clone()?;
+        Some(workspace.update(cx, |workspace, cx| {
+            let result = f(workspace.state_mut());
+            cx.notify();
+            result
+        }))
+    }
+
+    /// The tab of `document`.
+    fn tab_of(&self, document: &Entity<DocumentView>) -> Option<TabId> {
+        self.documents
+            .iter()
+            .find(|(_, d)| *d == document)
+            .map(|(id, _)| *id)
     }
 
     /// A file was opened in the tree.
@@ -153,86 +243,218 @@ impl WorkspaceView {
         self.open_file(path.clone(), None, cx);
     }
 
-    /// A link in the preview opens another file (M-6).
     fn on_document_event(
         &mut self,
-        _: Entity<DocumentView>,
+        document: Entity<DocumentView>,
         event: &DocumentEvent,
         cx: &mut Context<Self>,
     ) {
         match event {
+            // A link in the preview opens another file (M-6).
             DocumentEvent::OpenFile { path, anchor } => {
                 self.open_file(path.clone(), anchor.clone(), cx);
             }
-            DocumentEvent::PathChanged { old, new } => {
-                if let Some(workspace) = &self.workspace {
-                    workspace.update(cx, |ws, cx| {
-                        ws.state_mut().rename_open_file(old.as_deref(), new.clone());
-                        cx.notify();
-                    });
+            // Save As: the user agreed to replace a file that another tab
+            // shows (#46 Q3), so that tab closes. It does not go on the
+            // stack of closed tabs: its file has new content now.
+            DocumentEvent::PathChanged { new, .. } => {
+                let Some(id) = self.tab_of(&document) else {
+                    return;
+                };
+                let replaced: Vec<TabId> = self
+                    .documents
+                    .iter()
+                    .filter(|(other, d)| **other != id && d.read(cx).path() == Some(new.as_path()))
+                    .map(|(other, _)| *other)
+                    .collect();
+                self.update_state(cx, |state| {
+                    for other in &replaced {
+                        state.close(*other);
+                    }
+                    state.set_path(id, new.clone());
+                });
+                for other in replaced {
+                    self.documents.remove(&other);
                 }
+                self.tab_changed(false, cx);
             }
         }
     }
 
-    /// Open the file at `path` in the content area and scroll to the heading
-    /// `anchor` if one is given. M0 has no tabs: the file takes the place of
-    /// the open one, in the same view mode. The file loads on the
-    /// background executor; it is only read (F-11).
+    /// Open the file at `path` and scroll to the heading `anchor` if one is
+    /// given. If a tab shows the file, that tab becomes active; else the
+    /// file opens in a new tab after the active tab (T-1). The file loads
+    /// on the background executor; it is only read (F-11).
     pub fn open_file(&mut self, path: PathBuf, anchor: Option<String>, cx: &mut Context<Self>) {
-        if let Some(workspace) = &self.workspace {
-            workspace.update(cx, |ws, cx| {
-                ws.state_mut().open_file(path.clone());
-                cx.notify();
-            });
+        let Some((id, new)) = self.update_state(cx, |state| state.open_file(path.clone())) else {
+            return;
+        };
+        if new {
+            let document = self.make_document(id, cx);
+            document.update(cx, |document, cx| document.open_file(path, anchor, cx));
+        } else if let Some(anchor) = anchor
+            && let Some(document) = self.documents.get(&id)
+        {
+            let preview = document.read(cx).preview().clone();
+            preview.update(cx, |preview, cx| preview.scroll_to_anchor(&anchor, cx));
         }
-        let document = self.document_view(cx);
-        document.update(cx, |document, cx| document.open_file(path, anchor, cx));
-        cx.notify();
+        self.tab_changed(false, cx);
     }
 
-    /// The document view; made on first use.
-    fn document_view(&mut self, cx: &mut Context<Self>) -> Entity<DocumentView> {
-        if let Some(document) = &self.document {
-            return document.clone();
-        }
+    /// Make the document of a new tab.
+    fn make_document(&mut self, id: TabId, cx: &mut Context<Self>) -> Entity<DocumentView> {
         let root = self.root.clone();
-        let document = cx.new(|cx| DocumentView::new(root, cx));
+        let check = self.other_tab_check(cx);
+        let document = cx.new(|cx| {
+            let mut document = DocumentView::new(root, cx);
+            document.set_other_tab_check(check);
+            document
+        });
         cx.subscribe(&document, Self::on_document_event).detach();
-        // Mode, cursor and dirty state show in the title and status bar.
+        // Mode, cursor and dirty state show in the tab bar, the title bar
+        // and the status bar.
         cx.observe(&document, |_, _, cx| cx.notify()).detach();
-        self.document = Some(document.clone());
+        self.documents.insert(id, document.clone());
         document
     }
 
-    /// ⌘N: a new untitled document. M0 has no tabs, so it takes the place
-    /// of the open document (tabs: M1-02; unsaved-changes guard: M1-03).
-    fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
-        let document = self.document_view(cx);
-        document.update(cx, |document, cx| document.new_untitled(window, cx));
+    /// For Save As: whether a tab other than the asking one shows a file,
+    /// and if so, whether it has unsaved changes.
+    fn other_tab_check(&self, cx: &Context<Self>) -> OtherTabCheck {
+        let this = cx.entity().downgrade();
+        Rc::new(move |path, asker, cx| {
+            let this = this.upgrade()?;
+            this.read(cx)
+                .documents
+                .values()
+                .filter(|document| document.entity_id() != asker)
+                .map(|document| document.read(cx))
+                .find(|document| document.path() == Some(path))
+                .map(DocumentView::is_dirty)
+        })
+    }
+
+    /// The active tab or the tabs changed: show the active document, scroll
+    /// the tab bar to it, and focus it if `focus`.
+    fn tab_changed(&mut self, focus: bool, cx: &mut Context<Self>) {
+        let active = self
+            .state(cx)
+            .and_then(WorkspaceState::active_tab)
+            .map(|tab| tab.id);
+        self.active_document = active.and_then(|id| self.documents.get(&id).cloned());
+        if self.close_blocked != active {
+            self.close_blocked = None;
+        }
+        self.reveal_active = true;
+        self.focus_active |= focus;
         cx.notify();
     }
 
+    /// ⌘N: a new untitled document in a new tab.
+    fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.update_state(cx, |state| state.insert(None)) else {
+            return;
+        };
+        let document = self.make_document(id, cx);
+        document.update(cx, |document, cx| document.new_untitled(window, cx));
+        self.tab_changed(true, cx);
+    }
+
+    /// ⌘W: close the active tab.
+    fn close_tab(&mut self, _: &CloseTab, _: &mut Window, cx: &mut Context<Self>) {
+        let active = self.state(cx).and_then(WorkspaceState::active_tab);
+        if let Some(id) = active.map(|tab| tab.id) {
+            self.close_tab_id(id, cx);
+        }
+    }
+
+    /// Close the tab `id`. A tab with unsaved changes stays open and
+    /// becomes active, and the status bar says why (the unsaved-changes
+    /// guard F-6 comes in M1-03).
+    pub fn close_tab_id(&mut self, id: TabId, cx: &mut Context<Self>) {
+        let Some(document) = self.documents.get(&id).cloned() else {
+            return;
+        };
+        if document.read(cx).is_dirty() {
+            self.update_state(cx, |state| state.activate(id));
+            self.tab_changed(true, cx);
+            self.close_blocked = Some(id);
+            return;
+        }
+        let document = document.read(cx);
+        let closed = document.path().map(|path| ClosedTab {
+            path: path.to_path_buf(),
+            view: document.view_state(cx),
+        });
+        self.update_state(cx, |state| state.close(id));
+        self.documents.remove(&id);
+        if let Some(closed) = closed {
+            self.closed_tabs.push(closed);
+        }
+        self.tab_changed(true, cx);
+    }
+
+    /// ⌘⇧T: open the last closed tab again, with its mode, split layout,
+    /// cursor and scroll.
+    fn reopen_closed_tab(&mut self, _: &ReopenClosedTab, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(closed) = self.closed_tabs.pop() else {
+            return;
+        };
+        let path = closed.path.clone();
+        let Some((id, new)) = self.update_state(cx, |state| state.open_file(path)) else {
+            return;
+        };
+        if new {
+            let document = self.make_document(id, cx);
+            document.update(cx, |document, cx| {
+                document.restore_view(closed.view, cx);
+                document.open_file(closed.path, None, cx);
+            });
+        }
+        self.tab_changed(true, cx);
+    }
+
+    fn next_tab(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.update_state(cx, WorkspaceState::activate_next);
+        self.tab_changed(true, cx);
+    }
+
+    fn previous_tab(&mut self, _: &PreviousTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.update_state(cx, WorkspaceState::activate_previous);
+        self.tab_changed(true, cx);
+    }
+
+    fn activate_tab(&mut self, action: &ActivateTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.update_state(cx, |state| state.activate_number(action.number));
+        self.tab_changed(true, cx);
+    }
+
+    /// Make the tab `id` active (a click on the tab).
+    pub fn activate_tab_id(&mut self, id: TabId, cx: &mut Context<Self>) {
+        self.update_state(cx, |state| state.activate(id));
+        self.tab_changed(true, cx);
+    }
+
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(document) = &self.document {
+        if let Some(document) = &self.active_document {
             document.update(cx, |document, cx| document.save(window, cx));
         }
     }
 
     fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(document) = &self.document {
+        if let Some(document) = &self.active_document {
             document.update(cx, |document, cx| document.save_as(window, cx));
         }
     }
 
     fn cycle_view_mode(&mut self, _: &CycleViewMode, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(document) = &self.document {
+        if let Some(document) = &self.active_document {
             document.update(cx, |document, cx| document.cycle_mode(window, cx));
         }
     }
 
     fn swap_split_sides(&mut self, _: &SwapSplitSides, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(document) = &self.document {
+        if let Some(document) = &self.active_document {
             document.update(cx, |document, cx| document.swap_sides(cx));
         }
     }
@@ -269,7 +491,7 @@ impl WorkspaceView {
 
     /// The mode switch of the title bar (Read | Split), once a file is open.
     fn render_mode_switch(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let document = self.document.clone()?;
+        let document = self.active_document.clone()?;
         let mode = document.read(cx).mode();
         let read = document.clone();
         Some(
@@ -304,7 +526,7 @@ impl WorkspaceView {
     /// The title bar Save button, while the document has unsaved changes
     /// (PRD §4.1).
     fn render_save_button(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let document = self.document.as_ref()?;
+        let document = self.active_document.as_ref()?;
         if !document.read(cx).is_dirty() {
             return None;
         }
@@ -318,20 +540,57 @@ impl WorkspaceView {
         )
     }
 
+    /// The parts of the title bar breadcrumb: workspace › folders › file of
+    /// the active tab (PRD §4.1, §6). A file outside the workspace shows
+    /// its name only.
+    pub fn breadcrumb_parts(&self, cx: &App) -> Vec<String> {
+        let Some(root) = self.root.as_deref() else {
+            return Vec::new();
+        };
+        let mut parts = vec![workspace_name(root)];
+        if let Some(document) = &self.active_document {
+            let document = document.read(cx);
+            match document.path().map(|path| path.strip_prefix(root)) {
+                Some(Ok(relative)) => parts.extend(
+                    relative
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned()),
+                ),
+                _ => parts.push(document.name()),
+            }
+        }
+        parts
+    }
+
+    fn breadcrumb(&self, cx: &App) -> Option<Breadcrumb> {
+        self.root.as_ref()?;
+        Some(
+            self.breadcrumb_parts(cx)
+                .into_iter()
+                .fold(Breadcrumb::new(), |crumbs, part| {
+                    crumbs.child(BreadcrumbItem::new(part))
+                }),
+        )
+    }
+
     fn render_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let breadcrumb = self
-            .root
-            .as_deref()
-            .map(|root| Breadcrumb::new().child(BreadcrumbItem::new(workspace_name(root))));
         TitleBar::new().child(
             h_flex()
                 .id("title-bar-content")
                 .flex_1()
+                .min_w_0()
                 .justify_between()
                 .pr(px(layout::BAR_PADDING_X))
-                .child(div().id("breadcrumb").children(breadcrumb))
+                .child(
+                    div()
+                        .id("breadcrumb")
+                        .min_w_0()
+                        .overflow_hidden()
+                        .children(self.breadcrumb(cx)),
+                )
                 .child(
                     h_flex()
+                        .flex_none()
                         .gap(px(layout::BAR_GAP))
                         .children(self.render_save_button(cx))
                         .children(self.render_mode_switch(cx)),
@@ -373,11 +632,165 @@ impl WorkspaceView {
             .child(switch)
     }
 
+    /// The tab bar (T-1): one tab for each open document, with its name, a
+    /// part of its folder path when two tabs have the same name, the dirty
+    /// dot and the close button. Tabs get narrower as more open, down to a
+    /// minimum width; then the bar scrolls (#47 Q3).
+    fn render_tab_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let state = self.state(cx)?;
+        if state.tabs().is_empty() {
+            return None;
+        }
+        let paths: Vec<Option<&Path>> = state.tabs().iter().map(|t| t.path.as_deref()).collect();
+        let details = tab_details(&paths);
+        let active = state.active_index();
+        let tabs: Vec<_> = state
+            .tabs()
+            .iter()
+            .zip(details)
+            .enumerate()
+            .filter_map(|(ix, (tab, detail))| {
+                let document = self.documents.get(&tab.id)?;
+                Some(self.render_tab(ix, tab.id, document, detail, active == Some(ix), cx))
+            })
+            .collect();
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .id("tab-bar")
+                .debug_selector(|| "tab-bar".into())
+                .flex_none()
+                .w_full()
+                .h(px(layout::TAB_BAR_HEIGHT))
+                .bg(theme.tab_bar)
+                .border_b_1()
+                .border_color(theme.border)
+                .overflow_x_scroll()
+                .track_scroll(&self.tab_scroll)
+                .children(tabs),
+        )
+    }
+
+    fn render_tab(
+        &self,
+        ix: usize,
+        id: TabId,
+        document: &Entity<DocumentView>,
+        detail: Option<String>,
+        active: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let doc = document.read(cx);
+        let dirty = doc.is_dirty();
+        let tooltip: Option<SharedString> = doc
+            .path()
+            .map(|path| path.to_string_lossy().into_owned().into());
+        let group = SharedString::from(format!("tab-{ix}"));
+        let label = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(layout::BAR_GAP))
+            .overflow_hidden()
+            .child(div().min_w_0().truncate().child(doc.name()))
+            .when_some(detail, |label, detail| {
+                label.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(detail),
+                )
+            });
+        // The dirty dot and the close button share one place. The close
+        // button shows on the active clean tab and on hover; on hover it
+        // takes the place of the dot.
+        let close = div()
+            .id(ElementId::NamedInteger("tab-close".into(), ix as u64))
+            .debug_selector(move || format!("tab-close-{ix}"))
+            .absolute()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .hover(|style| style.bg(theme.secondary_hover))
+            .child(Icon::new(icons::TAB_CLOSE).xsmall())
+            .tooltip(|window, cx| Tooltip::new(strings::CLOSE_TAB).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.close_tab_id(id, cx);
+            }))
+            .when(dirty || !active, |close| {
+                close
+                    .invisible()
+                    .group_hover(group.clone(), |style| style.visible())
+            });
+        let dot = dirty.then(|| {
+            div()
+                .debug_selector(move || format!("tab-dirty-{ix}"))
+                .absolute()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .group_hover(group.clone(), |style| style.invisible())
+                .child(
+                    div()
+                        .size(px(layout::TAB_DIRTY_DOT_SIZE))
+                        .rounded_full()
+                        .bg(theme.tab_active_foreground),
+                )
+        });
+        h_flex()
+            .id(ElementId::NamedInteger("tab".into(), ix as u64))
+            .debug_selector(move || format!("tab-{ix}"))
+            .group(group.clone())
+            // All tabs give up width at the same rate (1 is the CSS
+            // default), down to their minimum width.
+            .flex_shrink(1.)
+            .flex_basis(px(layout::TAB_MAX_WIDTH))
+            .min_w(px(layout::TAB_MIN_WIDTH))
+            .max_w(px(layout::TAB_MAX_WIDTH))
+            .h_full()
+            .px(px(layout::TAB_PADDING_X))
+            .gap(px(layout::BAR_GAP))
+            .border_r_1()
+            .border_color(theme.border)
+            .map(|tab| {
+                if active {
+                    tab.bg(theme.tab_active)
+                        .text_color(theme.tab_active_foreground)
+                } else {
+                    tab.bg(theme.tab).text_color(theme.tab_foreground)
+                }
+            })
+            .cursor_pointer()
+            .when_some(tooltip, |tab, path| {
+                tab.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.activate_tab_id(id, cx)))
+            .child(label)
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .size(px(layout::TAB_CLOSE_SIZE))
+                    .children(dot)
+                    .child(close),
+            )
+    }
+
     fn render_content(&self, cx: &Context<Self>) -> impl IntoElement {
-        let content = div().id("content").flex_1().min_w_0().h_full();
+        let content = v_flex().id("content").flex_1().min_w_0().h_full();
         if self.root.is_some() {
-            // Tabs come with M1.
-            return content.children(self.document.clone());
+            return content.children(self.render_tab_bar(cx)).child(
+                div()
+                    .id("document-area")
+                    .flex_1()
+                    .min_h_0()
+                    .children(self.active_document.clone()),
+            );
         }
         let muted = cx.theme().muted_foreground;
         content.child(
@@ -426,14 +839,22 @@ impl WorkspaceView {
         )
     }
 
+    /// The status bar for the active tab (PRD §6): view mode, cursor, word
+    /// count, unsaved state; line endings and encoding on the right.
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let document = self.document.as_ref().map(|document| document.read(cx));
+        let document = self.active_document.as_ref().map(|d| d.read(cx));
         let mode = document.map_or(ViewMode::Read, DocumentView::mode);
         let cursor = document
             .and_then(|document| document.cursor_position(cx))
             .map(|pos| strings::cursor_position(pos.line as usize + 1, pos.character as usize + 1));
+        let words = document
+            .and_then(|document| document.word_count(cx))
+            .map(strings::word_count);
+        let line_ending = document.and_then(DocumentView::line_ending_label);
+        let encoding = document.and_then(DocumentView::encoding_label);
         let dirty = document.is_some_and(DocumentView::is_dirty);
+        let blocked = self.close_blocked(cx);
         StatusBar::new()
             .h(px(layout::STATUS_BAR_HEIGHT))
             .px(px(layout::BAR_PADDING_X))
@@ -448,6 +869,14 @@ impl WorkspaceView {
                     .when_some(cursor, |bar, cursor| {
                         bar.child(div().id("cursor-position").child(cursor))
                     })
+                    .when_some(words, |bar, words| {
+                        bar.child(
+                            div()
+                                .id("word-count")
+                                .debug_selector(|| "word-count".into())
+                                .child(words),
+                        )
+                    })
                     .when(dirty, |bar| {
                         bar.child(
                             div()
@@ -455,11 +884,28 @@ impl WorkspaceView {
                                 .debug_selector(|| "unsaved".into())
                                 .child(strings::UNSAVED_CHANGES),
                         )
+                    })
+                    .when(blocked, |bar| {
+                        bar.child(
+                            div()
+                                .id("close-blocked")
+                                .debug_selector(|| "close-blocked".into())
+                                .text_color(theme.warning)
+                                .child(strings::CLOSE_TAB_BLOCKED),
+                        )
                     }),
             )
-            .when_some(self.render_settings_status(cx), |bar, status| {
-                bar.right(status)
-            })
+            .right(
+                h_flex()
+                    .gap(px(layout::STATUS_ITEM_GAP))
+                    .children(self.render_settings_status(cx))
+                    .when_some(line_ending, |bar, line_ending| {
+                        bar.child(div().id("line-ending").child(line_ending))
+                    })
+                    .when_some(encoding, |bar, encoding| {
+                        bar.child(div().id("encoding").child(encoding))
+                    }),
+            )
     }
 }
 
@@ -474,11 +920,30 @@ pub fn workspace_name(root: &Path) -> String {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The dot in the close button of the window (macOS).
-        let dirty = self
-            .document
-            .as_ref()
-            .is_some_and(|document| document.read(cx).is_dirty());
+        // A tab that is not active any more does not draw. If it has the
+        // focus (a ⌘-click on a link in it), keys would reach no view, so
+        // the focus goes to the active tab. The last frame still has the
+        // old tab, so its focus can be seen here.
+        let active = self.active_document.as_ref().map(Entity::entity_id);
+        let focus_hidden = self.documents.values().any(|document| {
+            Some(document.entity_id()) != active
+                && document.focus_handle(cx).contains_focused(window, cx)
+        });
+        if std::mem::take(&mut self.focus_active) || focus_hidden {
+            match self.active_document.clone() {
+                Some(document) => document.update(cx, |d, cx| d.focus(window, cx)),
+                // No tab is left: keep the keys (⌘⇧T) in this window.
+                None => window.focus(&self.focus_handle, cx),
+            }
+        }
+        if std::mem::take(&mut self.reveal_active)
+            && let Some(ix) = self.active_tab_index(cx)
+        {
+            self.tab_scroll.scroll_to_item(ix);
+        }
+        // The dot in the close button of the window (macOS): some tab has
+        // unsaved changes.
+        let dirty = self.documents.values().any(|d| d.read(cx).is_dirty());
         if dirty != self.window_edited {
             self.window_edited = dirty;
             window.set_window_edited(dirty);
@@ -488,12 +953,19 @@ impl Render for WorkspaceView {
             .id("workspace")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::toggle_sidebar))
-            // Enabled only when a file is open (menu items too).
-            .when(self.document.is_some(), |this| {
+            // Enabled only when a tab is open (menu items too).
+            .when(self.active_document.is_some(), |this| {
                 this.on_action(cx.listener(Self::cycle_view_mode))
                     .on_action(cx.listener(Self::swap_split_sides))
                     .on_action(cx.listener(Self::save))
                     .on_action(cx.listener(Self::save_as))
+                    .on_action(cx.listener(Self::close_tab))
+                    .on_action(cx.listener(Self::next_tab))
+                    .on_action(cx.listener(Self::previous_tab))
+                    .on_action(cx.listener(Self::activate_tab))
+            })
+            .when(!self.closed_tabs.is_empty(), |this| {
+                this.on_action(cx.listener(Self::reopen_closed_tab))
             })
             .when(self.root.is_some(), |this| {
                 this.on_action(cx.listener(Self::new_file))

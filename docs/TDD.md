@@ -2,8 +2,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.14 (Document model and save in M1, §5.2 to §5.4, §7.1, §13.3) |
-| Date | 2026-12-04 |
+| Status | Draft v0.15 (Tabs in M1, §8.1, §9.3) |
+| Date | 2026-12-05 |
 | Based on | `docs/PRD.md` v0.8 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
@@ -519,6 +519,31 @@ One workspace per window in v1.0 (W-1). Data:
 v1.1 (W-2, W-3): a window holds `Vec<Workspace>`. Keep tab and pane state
 in a `WorkspaceState` struct now, so v1.1 only adds the list.
 
+Tabs (T-1, T-2; M1-02, issue #47):
+
+- `sprig-workspace/src/tabs.rs` (no gpui): `WorkspaceState` holds the tabs
+  (`TabId`, path; `None` = untitled) and the active tab. A new tab opens
+  after the active tab; a file that a tab shows only activates that tab.
+  Closing the active tab activates the tab on its right, else on its left.
+  ⌘9 (`MAX_TAB_NUMBER`) goes to the last tab. `ClosedTabs` is the ⌘⇧T
+  stack, at most `MAX_CLOSED_TABS` (10) per window. `tab_details` gives the
+  fewest last folder names that tell tabs with the same file name apart.
+- `WorkspaceView` keeps one `DocumentView` per `TabId`, so mode, split
+  layouts, editor and scroll stay per tab (PRD §7.4). A closed tab keeps a
+  `ViewState` (mode, layouts, preview `ListOffset`, editor selection and
+  scroll) that ⌘⇧T gives back. Untitled tabs do not go on the stack.
+- Own tab bar (not gpui-component `TabBar`: its tabs do not shrink and have
+  no tooltip). Tabs shrink from `TAB_MAX_WIDTH` to `TAB_MIN_WIDTH`, then the
+  bar scrolls; the active tab is scrolled into view.
+- Until the unsaved-changes guard (F-6, M1-03), ⌘W does not close a dirty
+  tab, and the status bar says why.
+- Save As onto a file that another tab shows asks first; a yes closes that
+  tab after the write. A dirty other tab is not replaced.
+- A tab that stops drawing while it has the focus (a ⌘-click on a link
+  opens another tab) gives the focus to the active tab, so keys still work.
+- Word count (status bar): `MdDoc::word_count`, made with each parse on the
+  background executor. Code blocks, HTML and front matter do not count.
+
 ### 8.2 Watcher
 
 ```rust
@@ -692,9 +717,10 @@ Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
   is in memory only (session restore F-9 is M1).
 - The divider is a gpui drag (`on_drag` + `on_drag_move` on the split); its
   center follows the mouse.
-- M0 has no tabs: opening another file keeps the mode and the editor; the
-  editor gets the new text with `set_value` (no `Change` event, undo
-  history cleared). Edits of the old file are dropped.
+- Each tab has its own `DocumentView` (M1-02, §8.1). A new tab starts in
+  Read mode (the default mode setting is K-2, M1-13). Reload of a changed
+  file gives the editor the new text with `set_value` (no `Change` event,
+  undo history cleared).
 - Preview update (E-4, §6.3): each `Change` takes a rope clone, waits
   `PARSE_DEBOUNCE` (100 ms), parses on the background executor and drops
   a result with an old version. The list is updated with `splice`: items

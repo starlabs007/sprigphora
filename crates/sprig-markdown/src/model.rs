@@ -240,7 +240,36 @@ pub struct HeadingRef {
     pub range: Range<usize>,
 }
 
+impl MdDoc {
+    /// The number of words in the rendered text (status bar, PRD §6): text
+    /// and code spans of all blocks. Not counted: markup, front matter,
+    /// code blocks, HTML and the alt text of images. A word is a run of
+    /// characters between white space.
+    pub fn word_count(&self) -> usize {
+        let mut text = String::new();
+        self.blocks.iter().map(|b| b.word_count(&mut text)).sum()
+    }
+}
+
 impl Block {
+    /// Words of this block and its children; `buf` is scratch space.
+    fn word_count(&self, buf: &mut String) -> usize {
+        if matches!(self.kind, BlockKind::Code { .. } | BlockKind::Html) {
+            return 0;
+        }
+        // All inlines of the block as one text, so `**a**b` is one word.
+        buf.clear();
+        for inline in &self.inlines {
+            inline.plain_text(buf);
+        }
+        buf.split_whitespace().count()
+            + self
+                .children
+                .iter()
+                .map(|c| c.word_count(buf))
+                .sum::<usize>()
+    }
+
     /// This block and all blocks under it, parents first.
     pub fn walk(&self) -> Vec<&Block> {
         let mut out = vec![self];

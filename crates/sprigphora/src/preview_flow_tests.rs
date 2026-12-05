@@ -325,7 +325,14 @@ fn a_new_version_keeps_the_scroll_anchor(cx: &mut TestAppContext) {
         text("New paragraph.\n\nAnother one.\n\n"),
     )
     .unwrap();
-    flow.open_file("parts.md", cx);
+    // Load it again into the same document, as Reload does (the file
+    // watcher is M1-09). Opening it from the tree only activates its tab.
+    let document = cx
+        .read(|cx| flow.view.read(cx).document().cloned())
+        .unwrap();
+    let path = flow.root.join("parts.md");
+    document.update(cx, |document, cx| document.open_file(path, None, cx));
+    flow.draw(cx);
     assert_eq!(flow.top_item(cx), part_20 + 2);
 
     // Another file starts at the top.

@@ -47,9 +47,11 @@ pub mod icons {
     pub const COLLAPSED: IconName = IconName::ChevronRight;
     /// Image placeholder.
     pub const IMAGE: IconName = IconName::ImageOff;
+    /// Close button of a tab (T-1).
+    pub const TAB_CLOSE: IconName = IconName::Close;
 
     /// All of them, for the test.
-    pub const ALL: [IconName; 10] = [
+    pub const ALL: [IconName; 11] = [
         ALERT_NOTE,
         ALERT_TIP,
         ALERT_IMPORTANT,
@@ -60,6 +62,7 @@ pub mod icons {
         EXPANDED,
         COLLAPSED,
         IMAGE,
+        TAB_CLOSE,
     ];
 }
 

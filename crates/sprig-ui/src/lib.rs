@@ -16,9 +16,10 @@ pub mod theme;
 mod workspace_view;
 
 pub use assets::SprigAssets;
-pub use document_view::{DocumentEvent, DocumentView, SplitLayout, ViewMode};
+pub use document_view::{DocumentEvent, DocumentView, SplitLayout, ViewMode, ViewState};
 pub use file_tree::{FileTreeEvent, FileTreeView};
 pub use preview::{PreviewEvent, PreviewView};
 pub use settings::{SettingsProblem, SettingsStore};
+pub use sprig_workspace::{MAX_CLOSED_TABS, MAX_TAB_NUMBER, TabId};
 pub use theme::ThemeStore;
 pub use workspace_view::{SidebarPanel, WorkspaceView, workspace_name};

@@ -41,6 +41,9 @@ pub struct PreviewDoc {
     pub anchors: HashMap<String, usize>,
     /// Footnote label → index of the item that holds its definition.
     pub footnotes: HashMap<String, usize>,
+    /// Words in the rendered text, for the status bar (PRD §6). Made with
+    /// the parse, on the background executor.
+    pub word_count: usize,
 }
 
 /// One item of the preview list: the front matter or one top-level block.
@@ -269,6 +272,7 @@ impl PreviewDoc {
             items,
             anchors,
             footnotes,
+            word_count: doc.word_count(),
         }
     }
 

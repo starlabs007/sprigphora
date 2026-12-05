@@ -46,7 +46,10 @@ const FIXTURE_FILE: &str = "read-mode.md";
 
 /// The files of `fixtures/preview/` that the workspace gets. Only these, so
 /// that other files in the folder cannot change the file tree in the image.
-const FIXTURE_FILES: [&str; 3] = [FIXTURE_FILE, "other.md", "images/sprig.png"];
+const FIXTURE_FILES: [&str; 3] = [FIXTURE_FILE, SECOND_TAB_FILE, "images/sprig.png"];
+
+/// The file of the inactive tab in the images.
+const SECOND_TAB_FILE: &str = "other.md";
 
 /// Name of the workspace folder: the title bar shows it.
 const WORKSPACE_NAME: &str = "preview";
@@ -124,9 +127,11 @@ fn capture(
     // headless platform).
     cx.run_until_parked();
     cx.update(|cx| ThemeStore::system_appearance_changed(appearance, cx));
+    // Two tabs (T-1): the fixture is the active one.
     cx.update(|cx| {
         view.update(cx, |view, cx| {
-            view.open_file(root.join(FIXTURE_FILE), None, cx)
+            view.open_file(root.join(SECOND_TAB_FILE), None, cx);
+            view.open_file(root.join(FIXTURE_FILE), None, cx);
         })
     });
     settle(cx, handle)?;
