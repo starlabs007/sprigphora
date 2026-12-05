@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.17 (large-file settings, §11.4, §12.2) |
+| Status | Draft v0.18 (sprig-highlight and keystroke cost, §7.2) |
 | Date | 2026-12-05 |
 | Based on | `docs/PRD.md` v0.9 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -453,12 +453,39 @@ Notes from S-01:
 - Overlapping captures merge field by field; later patterns win. Put
   general patterns first and syntax markers last.
 
-To do in M1 (not covered by S-01):
+M1 (issue #49): `sprig-highlight` (no gpui) holds the block parse
+(`BlockParser`, tree-sitter directly, with an optional time budget; the
+result `BlockTree` is `Send`), the queries (`crates/sprig-highlight/queries/`,
+capture names `md.` + an `MdToken` key), the lazy inline pass with its
+cache (`Highlighter::tokens`, block tokens only for large files), the
+merge (`resolve`) and the search for fences and front matter
+(`embedded`). A capture of the inline grammar is cut at the block
+continuations, so `> ` and list indents never get an inline style; the `>`
+on later lines of a quote is a `block_continuation` with `>`.
 
-- **First parse off the UI thread.** A full parse takes 200 ms at 1 MB
-  (P-3). Show the text first; apply styles when the background parse ends.
-  Keep a sync time budget per edit (about 2 ms) with a background reparse
-  above a size limit, for slower Macs and large files (§11.4).
+**Keystroke cost (measured in #49).** In tree-sitter-md, an edit builds
+again every child of the parent node (document or section). So the cost
+of a keystroke grows with the number of blocks between two headings.
+`cargo bench -p sprig-highlight --bench highlight`, 1 MB, typing in a
+paragraph in the middle:
+
+| Text | First keystroke | First after a warm parse | p50 | p95 |
+| --- | --- | --- | --- | --- |
+| Normal (TDD, PRD, README: headings) | 40 ms | 2.6 ms | 0.05 ms | 0.12 ms |
+| Dense (fixture corpus, almost no headings) | 103 ms | 41 ms | 17 ms | 32 ms |
+
+S-01 typed in a text with headings, and its p50/p95 left out the first
+keystroke (max 84 ms), so it did not show this. A grammar fork (or a parse
+in pieces) is not done in v1.0. Instead (owner decision on #49, option A):
+
+- **First parse off the UI thread.** A full parse takes 170–220 ms at 1 MB
+  (P-3). Show the text first; apply styles when the background parse
+  ends. Then parse once more with no edit, also in the background (a
+  "warm" parse): it makes the first keystroke 2.6 ms instead of 40 ms.
+- **Time budget per edit on the UI thread** (about 2 ms, measured p95
+  2.2 ms). When it is over, keep the old styles and parse the newest text
+  in the background (older edits are dropped). Typing never waits (M-9,
+  P-2); in a dense file the colors come up to about 50 ms late at 1 MB.
 - Theme change: rebuild or re-read the style table, then repaint.
 - Fold ranges: none in v1.0 (E-11 is P2).
 

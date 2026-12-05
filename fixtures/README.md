@@ -41,3 +41,9 @@ Latin-1) must open read-only and never save. Tests:
 The bytes matter: `.gitattributes` marks the folder `-text`, so git does not
 change the line endings. Edit these files only with a tool that keeps the
 bytes, and add a file for each new case.
+
+## `highlight/`
+
+Input for `sprig-highlight` (issue #49). `all-tokens.md` has every
+Markdown source token (`MdToken`): a test checks this, and its token runs
+are an `insta` snapshot in `crates/sprig-highlight/tests/tokens.rs`.
