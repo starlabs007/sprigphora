@@ -302,7 +302,8 @@ fn update_api_changes_only_loaded_folders() {
 #[test]
 fn walk_lists_all_files_except_git() {
     let dir = fixture();
-    let files = walk_files(&fs::canonicalize(dir.path()).unwrap());
+    let mut files = walk_files(&fs::canonicalize(dir.path()).unwrap());
+    files.sort();
     let files: Vec<String> = files
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
@@ -311,9 +312,9 @@ fn walk_lists_all_files_except_git() {
         files,
         [
             ".hidden.md",
-            "a2.md",
-            "a10.md",
             "B.md",
+            "a10.md",
+            "a2.md",
             "docs/guide.md",
             "docs/sub/deep.md",
             "notes.md",
@@ -328,6 +329,12 @@ fn filter_matches_file_names_without_case() {
     let found = |q: &str| filter_files(&files, q);
     assert_eq!(found("DEEP"), [PathBuf::from("docs/sub/deep.md")]);
     assert_eq!(found(" a1 "), [PathBuf::from("a10.md")]);
+    // Results are in Finder order.
+    assert_eq!(found("A"), ["a2.md", "a10.md"].map(PathBuf::from));
+    assert_eq!(
+        found(".md")[..3],
+        [".hidden.md", "a2.md", "a10.md"].map(PathBuf::from)
+    );
     // Names only, not folder names.
     assert!(found("docs").is_empty());
     assert!(found("").is_empty());

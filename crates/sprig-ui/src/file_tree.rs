@@ -52,6 +52,8 @@ struct Filter {
     /// Matching files, relative to the root. Empty until the walk is done.
     results: Vec<PathBuf>,
     selected: Option<usize>,
+    /// A match for this query runs now.
+    matching: bool,
 }
 
 /// The file tree view of one workspace.
@@ -69,8 +71,9 @@ pub struct FileTreeView {
     focus_handle: FocusHandle,
     filter_input: Entity<InputState>,
     filter: Option<Filter>,
-    /// All files of the workspace, from the last walk. Cleared when the
-    /// filter is cleared, so that the next filter sees new files.
+    /// All files of the workspace, from the last walk. Each new filter
+    /// matches this list at once and walks again in the background, so
+    /// that it sees new files (no watcher in M0).
     files: Option<Arc<Vec<PathBuf>>>,
     walk_task: Option<Task<()>>,
     match_task: Option<Task<()>>,
@@ -375,9 +378,8 @@ impl FileTreeView {
 
     fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
         if query.is_empty() {
+            // A running walk goes on: its list is kept for the next filter.
             self.filter = None;
-            self.files = None;
-            self.walk_task = None;
             self.match_task = None;
             cx.notify();
             return;
@@ -385,17 +387,19 @@ impl FileTreeView {
         if self.filter.as_ref().is_some_and(|f| f.query == query) {
             return;
         }
+        let new_filter = self.filter.is_none();
         let results = self.filter.take().map(|f| f.results).unwrap_or_default();
         self.filter = Some(Filter {
             query,
             results,
             selected: None,
+            matching: false,
         });
-        match &self.files {
-            Some(_) => self.start_match(cx),
-            None if self.walk_task.is_none() => self.start_walk(cx),
-            None => {} // The walk starts the match when it is done.
+        if new_filter && self.walk_task.is_none() {
+            self.start_walk(cx);
         }
+        // Without a list, the walk starts the match when it is done.
+        self.start_match(cx);
         cx.notify();
     }
 
@@ -406,10 +410,9 @@ impl FileTreeView {
             let files = walk.await;
             let _ = this.update(cx, |this, cx| {
                 this.walk_task = None;
-                if this.filter.is_some() {
-                    this.files = Some(Arc::new(files));
-                    this.start_match(cx);
-                }
+                this.files = Some(Arc::new(files));
+                this.start_match(cx);
+                cx.notify();
             });
         }));
     }
@@ -417,9 +420,10 @@ impl FileTreeView {
     /// Match the current query on the background executor. A new query
     /// drops the old task.
     fn start_match(&mut self, cx: &mut Context<Self>) {
-        let (Some(files), Some(filter)) = (self.files.clone(), &self.filter) else {
+        let (Some(files), Some(filter)) = (self.files.clone(), self.filter.as_mut()) else {
             return;
         };
+        filter.matching = true;
         let query = filter.query.clone();
         let matched = cx.background_spawn({
             let query = query.clone();
@@ -429,6 +433,7 @@ impl FileTreeView {
             let results = matched.await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(filter) = this.filter.as_mut().filter(|f| f.query == query) {
+                    filter.matching = false;
                     filter.selected = (!results.is_empty()).then_some(0);
                     filter.results = results;
                     this.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -436,6 +441,19 @@ impl FileTreeView {
                 }
             });
         }));
+    }
+
+    /// The text that shows in place of the filter results when there are
+    /// none: "Searching…" while the walk or the match runs, else "No
+    /// matching files".
+    pub fn filter_status(&self) -> Option<&'static str> {
+        let filter = self.filter.as_ref().filter(|f| f.results.is_empty())?;
+        let searching = filter.matching || self.walk_task.is_some() && self.files.is_none();
+        Some(if searching {
+            strings::FILTER_SEARCHING
+        } else {
+            strings::FILTER_NO_MATCHES
+        })
     }
 
     fn render_tree_rows(
@@ -565,7 +583,16 @@ impl Render for FileTreeView {
                     .track_focus(&self.focus_handle)
                     .flex_1()
                     .min_h_0()
-                    .child(list.track_scroll(&self.scroll).size_full()),
+                    .map(|area| match self.filter_status() {
+                        Some(status) => area.child(
+                            div()
+                                .id("file-filter-status")
+                                .px(px(layout::BAR_PADDING_X))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(status),
+                        ),
+                        None => area.child(list.track_scroll(&self.scroll).size_full()),
+                    }),
             )
     }
 }

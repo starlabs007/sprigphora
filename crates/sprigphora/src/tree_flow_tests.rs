@@ -262,3 +262,34 @@ fn tree_update_keeps_expansion_and_selection(cx: &mut TestAppContext) {
     );
     assert_eq!(flow.selected(cx).as_deref(), Some("a10.md"));
 }
+
+#[gpui::test]
+fn filter_typed_key_by_key_finds_new_files(cx: &mut TestAppContext) {
+    let dir = fixture();
+    let flow = open(&dir, cx);
+    let status = |cx: &TestAppContext| cx.read(|cx| flow.tree.read(cx).filter_status());
+    let results =
+        |cx: &TestAppContext| cx.read(|cx| flow.tree.read(cx).filter_results().map(<[_]>::to_vec));
+
+    // Key by key, as a person types. (The test runs all tasks after each
+    // key, so "Searching…" does not show here.)
+    flow.focus_filter(cx);
+    flow.keys("d e", cx);
+    assert_eq!(status(cx), None);
+    assert_eq!(results(cx), Some(vec![PathBuf::from("docs/sub/deep.md")]));
+
+    flow.keys("x", cx);
+    assert_eq!(status(cx), Some(sprig_ui::strings::FILTER_NO_MATCHES));
+
+    // A new filter walks again and sees new files.
+    flow.keys("cmd-a backspace", cx);
+    fs::write(dir.path().join("docs/delta.md"), "").unwrap();
+    flow.keys("d e", cx);
+    assert_eq!(
+        results(cx),
+        Some(vec![
+            PathBuf::from("docs/delta.md"),
+            PathBuf::from("docs/sub/deep.md")
+        ])
+    );
+}

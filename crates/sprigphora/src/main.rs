@@ -20,7 +20,8 @@ fn main() {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "start");
     let folders: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
 
-    let application = gpui_kit::application();
+    // The icon files of gpui-component (file tree, clear button).
+    let application = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     application.on_reopen(app::reopen);
     application.run(move |cx| {
         app::init(cx);

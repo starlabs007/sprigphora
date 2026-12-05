@@ -102,6 +102,10 @@ pub const PANEL_FILES: &str = "Files";
 
 /// File tree: hint text in the empty filter field.
 pub const FILTER_PLACEHOLDER: &str = "Filter files";
+/// File tree: the filter looks for files now.
+pub const FILTER_SEARCHING: &str = "Searching…";
+/// File tree: no file name matches the filter.
+pub const FILTER_NO_MATCHES: &str = "No matching files";
 
 /// Status bar: view mode Read (E-1).
 pub const VIEW_MODE_READ: &str = "Read";
