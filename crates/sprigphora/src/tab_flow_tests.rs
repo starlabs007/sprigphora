@@ -645,8 +645,8 @@ fn a_reopened_read_tab_syncs_a_new_editor_to_the_preview(cx: &mut TestAppContext
     let a = long_text("A");
     let flow = open(&[("a.md", &a)], cx);
     flow.open_file("a.md", cx);
-    // Split, then back to Read.
-    for _ in 0..3 {
+    // Split, Source, then back to Read.
+    for _ in 0..4 {
         flow.keys("cmd-e", cx);
     }
     assert_eq!(flow.mode(cx), ViewMode::Read);

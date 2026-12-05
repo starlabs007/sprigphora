@@ -2,8 +2,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.8 |
-| Date | 2026-12-03 |
+| Status | Draft v0.9 (Source mode, E-1a) |
+| Date | 2026-12-05 |
 | License | MIT (public, free, open source) |
 | Platform | macOS 13 Ventura or later (Apple silicon and Intel) |
 | Stack | Rust, gpui, gpui-component |
@@ -155,7 +155,7 @@ rendering, performance, tests) is in [TDD.md](TDD.md).
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│ ● ● ●  [≡]  repo › docs › guide.md            [Read|Split|Live] [⎇ main] │  title bar
+│ ● ● ●  [≡]  repo › docs › guide.md     [Read|Split|Source|Live] [⎇ main] │  title bar
 ├───────────────┬──────────────────────────────────────────────┬─────┬─────┤
 │ WORKSPACES    │ guide.md ●  │ README.md │ todo.md │          │     │     │  tabs
 │ ▸ notes       ├──────────────────────────────────────────────┤ mini│ out │
@@ -228,12 +228,13 @@ ready as soon as possible.
 ### 7.4 Editing and view modes
 
 Sprigphora has these view modes for a Markdown document: Read, Split
-vertical and Split horizontal in v1.0, and Live in v1.1. The user switches
+vertical, Split horizontal and Source in v1.0, and Live in v1.1. The user switches
 with the title bar control or shortcuts. The choice is per tab, and a default is in settings.
 
 | ID | Requirement | P |
 | --- | --- | --- |
 | E-1 | **Read mode**: rendered preview only, full width (Markforge viewer). | P0 |
+| E-1a | **Source mode**: source editor only, full width, no preview. The preview does not update while the tab is in Source mode. | P0 |
 | E-2 | **Vertical split** (left/right): source editor and rendered preview side by side. Default: editor left, preview right, 50% each. | P0 |
 | E-2a | **Horizontal split** (top/bottom): preview and source editor stacked. Default: preview on top at 30% of the height, editor below at 70%. | P0 |
 | E-2b | In both splits, the user drags the divider to change the sizes. Keep a minimum size for each side. Double-click the divider to reset to the default. | P0 |
@@ -396,7 +397,7 @@ Default shortcuts (draft):
 | Open file / Add workspace folder | ⌘O / ⌘⇧O |
 | Quick Open / Command palette (v1.1) | ⌘P / ⌘⇧P |
 | Toggle sidebar | ⌘B |
-| Cycle view mode (Read / Split vertical / Split horizontal; Live from v1.1) | ⌘E |
+| Cycle view mode (Read / Split vertical / Split horizontal / Source; Live from v1.1) | ⌘E |
 | Swap split sides | ⌥⌘E |
 | Toggle scroll sync | View menu |
 | Toggle outline / minimap (v1.1) | ⌥⌘O / ⌥⌘M |

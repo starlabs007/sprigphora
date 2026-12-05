@@ -1,7 +1,8 @@
-//! The open document: Read mode and the split modes (E-1 to E-4, TDD §9.3).
+//! The open document: Read mode, the split modes and Source mode (E-1 to
+//! E-4, TDD §9.3).
 //!
 //! [`DocumentView`] holds the preview, and the source editor once a split
-//! mode is first used. It loads the file, parses each edit on the
+//! mode or Source mode is first used. It loads the file, parses each edit on the
 //! background executor (E-4, TDD §6.3) and keeps the two panes in step when
 //! one scrolls (E-3, TDD §9.2). It holds the [`Document`] (TDD §5.2) and
 //! writes it to disk only when the user saves (F-4, F-11): ⌘S, ⌘⇧S or the
@@ -49,7 +50,8 @@ pub const DEFAULT_VERTICAL_EDITOR_FRACTION: f32 = 0.5;
 /// the editor has the other 70 %.
 pub const DEFAULT_HORIZONTAL_PREVIEW_FRACTION: f32 = 0.3;
 
-/// How a document shows (E-1 to E-2a). Live mode (E-5) comes in v1.1.
+/// How a document shows (E-1 to E-2a, E-1a). Live mode (E-5) comes in
+/// v1.1.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ViewMode {
     /// The preview only (E-1).
@@ -59,6 +61,8 @@ pub enum ViewMode {
     SplitVertical,
     /// Editor and preview one above the other (E-2a).
     SplitHorizontal,
+    /// The editor only, full width, no preview (E-1a).
+    Source,
 }
 
 impl ViewMode {
@@ -67,13 +71,24 @@ impl ViewMode {
         match self {
             ViewMode::Read => ViewMode::SplitVertical,
             ViewMode::SplitVertical => ViewMode::SplitHorizontal,
-            ViewMode::SplitHorizontal => ViewMode::Read,
+            ViewMode::SplitHorizontal => ViewMode::Source,
+            ViewMode::Source => ViewMode::Read,
         }
     }
 
-    /// Whether the editor shows.
+    /// Whether the editor and the preview show together.
     pub fn is_split(self) -> bool {
+        matches!(self, ViewMode::SplitVertical | ViewMode::SplitHorizontal)
+    }
+
+    /// Whether the editor shows.
+    pub fn shows_editor(self) -> bool {
         self != ViewMode::Read
+    }
+
+    /// Whether the preview shows.
+    pub fn shows_preview(self) -> bool {
+        self != ViewMode::Source
     }
 
     /// The name of the mode in the status bar.
@@ -82,6 +97,7 @@ impl ViewMode {
             ViewMode::Read => strings::VIEW_MODE_READ,
             ViewMode::SplitVertical => strings::VIEW_MODE_SPLIT_VERTICAL,
             ViewMode::SplitHorizontal => strings::VIEW_MODE_SPLIT_HORIZONTAL,
+            ViewMode::Source => strings::VIEW_MODE_SOURCE,
         }
     }
 }
@@ -204,7 +220,7 @@ pub struct DocumentView {
     document: Option<Document>,
     preview: Entity<PreviewView>,
     /// The source editor (C-1: the one live text buffer). Made when a split
-    /// mode is first used, kept while the document is open.
+    /// mode or Source mode is first used, kept while the document is open.
     editor: Option<Entity<EditorState>>,
     /// Text of a newly loaded file that the editor does not have yet. The
     /// next frame puts it in the editor (that needs the window).
@@ -220,6 +236,10 @@ pub struct DocumentView {
     last_split: ViewMode,
     vertical: SplitLayout,
     horizontal: SplitLayout,
+    /// A parse result that the preview does not have yet: in Source mode
+    /// the preview is not updated (E-1a). It goes to the preview when the
+    /// preview shows again.
+    pending_doc: Option<PreviewDoc>,
     load_task: Option<Task<()>>,
     /// The running save, save panel or alert. ⌘S does nothing meanwhile.
     save_task: Option<Task<()>>,
@@ -279,6 +299,7 @@ impl DocumentView {
             last_split: ViewMode::SplitVertical,
             vertical: SplitLayout::VERTICAL,
             horizontal: SplitLayout::HORIZONTAL,
+            pending_doc: None,
             load_task: None,
             save_task: None,
             writing: false,
@@ -321,7 +342,7 @@ impl DocumentView {
         &self.preview
     }
 
-    /// The source editor, once a split mode was used.
+    /// The source editor, once a split mode or Source mode was used.
     pub fn editor(&self) -> Option<&Entity<EditorState>> {
         self.editor.as_ref()
     }
@@ -329,6 +350,12 @@ impl DocumentView {
     /// The view mode.
     pub fn mode(&self) -> ViewMode {
         self.mode
+    }
+
+    /// The split mode that the title bar switch "Split" goes to: the mode
+    /// now if it is a split, else the last one.
+    pub fn last_split(&self) -> ViewMode {
+        self.last_split
     }
 
     /// The layout of the vertical split.
@@ -362,14 +389,17 @@ impl DocumentView {
     /// The cursor position (0-based line and UTF-16 column), while the
     /// editor shows.
     pub fn cursor_position(&self, cx: &App) -> Option<Position> {
-        let editor = self.editor.as_ref().filter(|_| self.mode.is_split())?;
+        let editor = self.editor.as_ref().filter(|_| self.mode.shows_editor())?;
         Some(editor.read(cx).cursor_position())
     }
 
     /// The number of words in the rendered text, from the last parse.
     pub fn word_count(&self, cx: &App) -> Option<usize> {
         self.document.as_ref()?;
-        Some(self.preview.read(cx).document().word_count)
+        Some(match &self.pending_doc {
+            Some(doc) => doc.word_count,
+            None => self.preview.read(cx).document().word_count,
+        })
     }
 
     /// The line endings of the file, as the status bar shows them.
@@ -432,11 +462,11 @@ impl DocumentView {
         cx.notify();
     }
 
-    /// Focus the editor in a split mode, else the preview (a tab became
+    /// Focus the editor if it shows, else the preview (a tab became
     /// active).
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         match &self.editor {
-            Some(editor) if self.mode.is_split() => {
+            Some(editor) if self.mode.shows_editor() => {
                 editor.update(cx, |editor, cx| editor.focus(window, cx))
             }
             _ => window.focus(&self.preview.focus_handle(cx), cx),
@@ -452,6 +482,7 @@ impl DocumentView {
         self.version += 1;
         let version = self.version;
         self.parse_task = None;
+        self.pending_doc = None;
         self.leave_save();
         let root = self.root.clone();
         let load = cx.background_spawn(async move { load_file(path, root.as_deref(), version) });
@@ -476,6 +507,7 @@ impl DocumentView {
         });
         // Drop a parse of an edit made to the old file during the load.
         self.parse_task = None;
+        self.pending_doc = None;
         self.pending_text = Some(
             loaded
                 .document
@@ -489,12 +521,14 @@ impl DocumentView {
         cx.notify();
     }
 
-    /// Show a new untitled document (⌘N) in the last split mode, so the
-    /// user can type at once. Its first save asks for a path.
+    /// Show a new untitled document (⌘N) with the editor: in the mode now if
+    /// it shows the editor, else in the last split mode, so the user can
+    /// type at once. Its first save asks for a path.
     pub fn new_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.version += 1;
         self.load_task = None;
         self.parse_task = None;
+        self.pending_doc = None;
         self.leave_save();
         self.document = Some(Document::untitled());
         let path = self.parse_path();
@@ -502,7 +536,7 @@ impl DocumentView {
             preview.set_document(path, PreviewDoc::default(), None, cx);
         });
         self.pending_text = Some(String::new());
-        let mode = if self.mode.is_split() {
+        let mode = if self.mode.shows_editor() {
             self.mode
         } else {
             self.last_split
@@ -745,21 +779,26 @@ impl DocumentView {
         }));
     }
 
-    /// Go to `mode`. A split mode makes the editor if it does not exist,
-    /// and focuses it; Read mode focuses the preview. This never writes to
-    /// disk (F-11).
+    /// Go to `mode`. A mode with the editor makes the editor if it does not
+    /// exist, and focuses it; Read mode focuses the preview. The top source
+    /// line stays when the editor or the preview first shows. This never
+    /// writes to disk (F-11).
     pub fn set_mode(&mut self, mode: ViewMode, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.mode;
         if mode.is_split() {
             self.last_split = mode;
-            if self.mode == ViewMode::Read {
-                // The preview is where the user was reading.
-                self.sync_new_editor = true;
-            }
+        }
+        if mode.shows_editor() && !old.shows_editor() {
+            // The preview is where the user was reading.
+            self.sync_new_editor = true;
         }
         self.mode = mode;
+        if mode.shows_preview() && !old.shows_preview() {
+            self.show_preview_again(cx);
+        }
         self.prepare_editor(window, cx);
         match &self.editor {
-            Some(editor) if mode.is_split() => {
+            Some(editor) if mode.shows_editor() => {
                 editor.update(cx, |editor, cx| editor.focus(window, cx))
             }
             _ => window.focus(&self.preview.focus_handle(cx), cx),
@@ -772,6 +811,18 @@ impl DocumentView {
         self.set_mode(self.mode.next(), window, cx);
     }
 
+    /// The preview shows again after Source mode: give it the last parse,
+    /// and scroll it to the top line of the editor.
+    fn show_preview_again(&mut self, cx: &mut Context<Self>) {
+        if let Some(doc) = self.pending_doc.take() {
+            self.preview
+                .update(cx, |preview, cx| preview.update_document(doc, cx));
+        }
+        // Not a user scroll of the preview: do not sync it back.
+        self.drive(Side::Editor, cx);
+        self.sync_preview_to_editor(cx);
+    }
+
     /// The title bar switch "Split": go to the last split mode.
     pub fn show_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.mode.is_split() {
@@ -779,7 +830,8 @@ impl DocumentView {
         }
     }
 
-    /// Swap the editor and the preview (⌥⌘E, E-2c). Nothing in Read mode.
+    /// Swap the editor and the preview (⌥⌘E, E-2c). Nothing in Read mode
+    /// and Source mode.
     /// Each pane keeps its size.
     pub fn swap_sides(&mut self, cx: &mut Context<Self>) {
         if let Some(layout) = self.layout_mut() {
@@ -825,16 +877,16 @@ impl DocumentView {
 
     fn layout_mut(&mut self) -> Option<&mut SplitLayout> {
         match self.mode {
-            ViewMode::Read => None,
+            ViewMode::Read | ViewMode::Source => None,
             ViewMode::SplitVertical => Some(&mut self.vertical),
             ViewMode::SplitHorizontal => Some(&mut self.horizontal),
         }
     }
 
-    /// Make the editor if a split mode shows and it does not exist, give it
+    /// Make the editor if the mode shows it and it does not exist, give it
     /// the text of a new file, and apply the editor settings.
     fn prepare_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.is_none() && self.mode.is_split() {
+        if self.editor.is_none() && self.mode.shows_editor() {
             self.make_editor(window, cx);
         }
         let Some(editor) = self.editor.clone() else {
@@ -960,8 +1012,14 @@ impl DocumentView {
                     return;
                 }
                 this.parse_task = None;
-                this.preview
-                    .update(cx, |preview, cx| preview.update_document(doc, cx));
+                if this.mode.shows_preview() {
+                    this.preview
+                        .update(cx, |preview, cx| preview.update_document(doc, cx));
+                } else {
+                    // Source mode: the status bar reads the word count here.
+                    this.pending_doc = Some(doc);
+                    cx.notify();
+                }
             });
         }));
         cx.notify();
@@ -1015,7 +1073,9 @@ impl DocumentView {
         if self.sync_new_editor && laid_out {
             self.sync_new_editor = false;
             self.editor_scroll_y = y;
-            if self.scroll_sync_on(cx) {
+            // Source mode has no scroll sync, but the editor starts at the
+            // line that the preview showed.
+            if self.scroll_sync_on(cx) || self.mode == ViewMode::Source {
                 self.drive(Side::Preview, cx);
                 self.sync_editor_to_preview(cx);
             }
@@ -1206,6 +1266,13 @@ impl Render for DocumentView {
             .id("document")
             .track_focus(&self.focus_handle)
             .size_full();
+        if let Some(editor) = self
+            .editor
+            .clone()
+            .filter(|_| self.mode == ViewMode::Source)
+        {
+            return root.child(self.render_editor(&editor, cx));
+        }
         let (Some(editor), Some(layout)) = (self.editor.clone(), self.layout_mut().copied()) else {
             return root.child(self.preview.clone());
         };

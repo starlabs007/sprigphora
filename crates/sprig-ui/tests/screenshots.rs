@@ -193,6 +193,18 @@ fn main() -> ExitCode {
             ViewMode::SplitVertical,
             SPLIT_WINDOW_HEIGHT,
         ),
+        (
+            "source-mode-light",
+            WindowAppearance::Light,
+            ViewMode::Source,
+            SPLIT_WINDOW_HEIGHT,
+        ),
+        (
+            "source-mode-dark",
+            WindowAppearance::Dark,
+            ViewMode::Source,
+            SPLIT_WINDOW_HEIGHT,
+        ),
     ] {
         let result = capture(&mut cx, &root, appearance, mode, height)
             .map_err(|err| format!("{name}: {err:#}"))

@@ -24,8 +24,10 @@ pub const NEW_FILE_TEXT: &str = "\
 /// comments. A test checks that this text gives exactly
 /// [`Settings::default`] and has all keys.
 pub fn default_settings_text() -> String {
-    let appearance =
-        serde_json::to_string(&Settings::default().appearance).expect("an enum value serializes");
+    let defaults = Settings::default();
+    let appearance = serde_json::to_string(&defaults.appearance).expect("an enum value serializes");
+    let mode_switch =
+        serde_json::to_string(&defaults.ui.mode_switch).expect("an enum value serializes");
     let font_min = FONT_SIZE_RANGE.start();
     let font_max = FONT_SIZE_RANGE.end();
     let width_min = CONTENT_WIDTH_RANGE.start();
@@ -47,7 +49,11 @@ pub fn default_settings_text() -> String {
   // The app: sidebar, title bar and status bar.
   "ui": {{
     "font_family": "{DEFAULT_UI_FONT_FAMILY}",
-    "font_size": {DEFAULT_UI_FONT_SIZE}
+    "font_size": {DEFAULT_UI_FONT_SIZE},
+    // The Read, Split and Source buttons in the title bar: "icons" (the
+    // mode name shows when the pointer is on a button), or
+    // "icons_and_labels".
+    "mode_switch": {mode_switch}
   }},
 
   // The Markdown source editor.

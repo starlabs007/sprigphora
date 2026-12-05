@@ -19,6 +19,11 @@ icon_assets!(
         SquareCheck,
         // Image placeholder (M-5).
         ImageOff,
+        // Title bar mode switch (E-1, E-2, E-2a, E-1a).
+        Glasses,
+        Columns2,
+        Rows2,
+        CodeXml,
     ]
 );
 
@@ -50,8 +55,17 @@ pub mod icons {
     /// Close button of a tab (T-1).
     pub const TAB_CLOSE: IconName = IconName::Close;
 
+    /// Mode switch: Read mode (E-1).
+    pub const MODE_READ: IconName = IconName::Glasses;
+    /// Mode switch: Split, when the last split is vertical (E-2).
+    pub const MODE_SPLIT_VERTICAL: IconName = IconName::Columns2;
+    /// Mode switch: Split, when the last split is horizontal (E-2a).
+    pub const MODE_SPLIT_HORIZONTAL: IconName = IconName::Rows2;
+    /// Mode switch: Source mode (E-1a).
+    pub const MODE_SOURCE: IconName = IconName::CodeXml;
+
     /// All of them, for the test.
-    pub const ALL: [IconName; 11] = [
+    pub const ALL: [IconName; 15] = [
         ALERT_NOTE,
         ALERT_TIP,
         ALERT_IMPORTANT,
@@ -63,6 +77,10 @@ pub mod icons {
         COLLAPSED,
         IMAGE,
         TAB_CLOSE,
+        MODE_READ,
+        MODE_SPLIT_VERTICAL,
+        MODE_SPLIT_HORIZONTAL,
+        MODE_SOURCE,
     ];
 }
 
