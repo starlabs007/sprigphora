@@ -17,6 +17,7 @@ repository = "https://github.com/starlabs007/sprigphora"
 
 # Workspace crates.
 sprig-ui = { path = "crates/sprig-ui" }
+sprig-workspace = { path = "crates/sprig-workspace" }
 
 # UI. Pin exact versions and update them together (TDD §4, R-2).
 # Only sprig-ui and sprigphora may use these (TDD §3).
@@ -41,7 +42,11 @@ pulldown-cmark = { version = "=0.13.6", default-features = false }
 # Combining marks in heading anchors (M-6).
 unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
 
+# File walk for the tree filter (W-4). The file index (M1) uses it too.
+ignore = "0.4.35"
+
 # Tests and benchmarks (TDD §13.1, §11.5).
+tempfile = "3.27.0"
 insta = "1.49.0"
 proptest = "1.12.0"
 # No default features: no plots, no rayon (smaller dependency tree).

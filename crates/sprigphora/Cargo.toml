@@ -18,6 +18,8 @@ tracing-subscriber.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 # For `#[gpui::test]` (same crate as gpui-kit uses).
 gpui = { workspace = true, features = ["test-support"] }
+sprig-workspace.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

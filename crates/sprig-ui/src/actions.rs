@@ -51,6 +51,17 @@ sprig_actions!(
     Zoom,
     /// Open the project page in the browser.
     ShowHelp,
+    /// File tree (W-4): select the next row (↓).
+    SelectNext,
+    /// File tree: select the previous row (↑).
+    SelectPrevious,
+    /// File tree: expand the selected folder, or go to its first child (→).
+    ExpandSelected,
+    /// File tree: collapse the selected folder, or go to its parent (←).
+    CollapseSelected,
+    /// File tree: open the selected file, or expand or collapse the
+    /// selected folder (⏎).
+    OpenSelected,
 );
 
 /// Open these folders, each as a workspace (W-1). The app activates a

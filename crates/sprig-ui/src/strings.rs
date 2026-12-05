@@ -98,6 +98,9 @@ pub const DROP_FOLDER_TIP: &str = "Or drop a folder on this window.";
 /// Sidebar panel switch: the Files panel (file tree, M0-05).
 pub const PANEL_FILES: &str = "Files";
 
+/// File tree: hint text in the empty filter field.
+pub const FILTER_PLACEHOLDER: &str = "Filter files";
+
 /// Status bar: view mode Read (E-1).
 pub const VIEW_MODE_READ: &str = "Read";
 

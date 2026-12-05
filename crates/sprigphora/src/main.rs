@@ -6,6 +6,8 @@ mod app;
 mod keymap;
 mod logging;
 mod menus;
+#[cfg(test)]
+mod tree_flow_tests;
 
 use std::path::PathBuf;
 

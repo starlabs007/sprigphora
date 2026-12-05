@@ -4,9 +4,13 @@
 //! JSON file are K-4 (v1.1).
 
 use gpui_kit::{App, KeyBinding};
-use sprig_ui::actions::{
-    CloseWindow, CycleViewMode, Hide, HideOthers, Minimize, OpenFolder, OpenSettings, Quit,
-    ToggleFullScreen, ToggleSidebar,
+use sprig_ui::{
+    actions::{
+        CloseWindow, CollapseSelected, CycleViewMode, ExpandSelected, Hide, HideOthers, Minimize,
+        OpenFolder, OpenSelected, OpenSettings, Quit, SelectNext, SelectPrevious, ToggleFullScreen,
+        ToggleSidebar,
+    },
+    file_tree,
 };
 
 /// Bind the default keys.
@@ -24,5 +28,11 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("cmd-e", CycleViewMode, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-m", Minimize, None),
+        // File tree (W-4).
+        KeyBinding::new("up", SelectPrevious, Some(file_tree::KEY_CONTEXT)),
+        KeyBinding::new("down", SelectNext, Some(file_tree::KEY_CONTEXT)),
+        KeyBinding::new("left", CollapseSelected, Some(file_tree::KEY_CONTEXT)),
+        KeyBinding::new("right", ExpandSelected, Some(file_tree::KEY_CONTEXT)),
+        KeyBinding::new("enter", OpenSelected, Some(file_tree::KEY_CONTEXT)),
     ]);
 }
