@@ -8,14 +8,15 @@ use gpui_kit::{App, KeyBinding};
 use sprig_ui::{
     MAX_HEADING_LEVEL, MAX_TAB_NUMBER,
     actions::{
-        ActivateTab, CloseTab, CloseWindow, CollapseSelected, CycleViewMode, ExpandSelected, Hide,
-        HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFolder, OpenSelected, OpenSettings,
-        PreviousTab, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, Save, SaveAs,
-        SelectNext, SelectPrevious, SetHeading, SwapSplitSides, ToggleBold, ToggleBulletList,
-        ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote,
-        ToggleSidebar, ToggleTaskList,
+        ActivateTab, CloseFindBar, CloseTab, CloseWindow, CollapseSelected, CycleViewMode,
+        ExpandSelected, Find, FindAndReplace, FindNext, FindPrevious, Hide, HideOthers, InsertLink,
+        Minimize, NewFile, NextTab, OpenFolder, OpenSelected, OpenSettings, PreviousTab, Quit,
+        RefreshPreview, RemoveHeading, ReopenClosedTab, Save, SaveAs, SelectNext, SelectPrevious,
+        SetHeading, SwapSplitSides, ToggleBold, ToggleBulletList, ToggleFullScreen,
+        ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote, ToggleSidebar,
+        ToggleTaskList,
     },
-    file_tree,
+    file_tree, find_bar,
 };
 
 /// Bind the default keys.
@@ -48,6 +49,13 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("cmd-r", RefreshPreview, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-m", Minimize, None),
+        // Find and replace (E-8). ⌘F and ⌥⌘F use the selected text, so
+        // there is no Use Selection for Find (macOS ⌘E is Cycle View Mode).
+        KeyBinding::new("cmd-f", Find, None),
+        KeyBinding::new("alt-cmd-f", FindAndReplace, None),
+        KeyBinding::new("cmd-g", FindNext, None),
+        KeyBinding::new("cmd-shift-g", FindPrevious, None),
+        KeyBinding::new("escape", CloseFindBar, Some(find_bar::KEY_CONTEXT)),
         // File tree (W-4).
         KeyBinding::new("up", SelectPrevious, Some(file_tree::KEY_CONTEXT)),
         KeyBinding::new("down", SelectNext, Some(file_tree::KEY_CONTEXT)),

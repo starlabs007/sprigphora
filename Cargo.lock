@@ -6883,6 +6883,7 @@ dependencies = [
  "chardetng",
  "encoding_rs",
  "proptest",
+ "regex",
  "ropey",
  "tempfile",
  "thiserror 2.0.21",

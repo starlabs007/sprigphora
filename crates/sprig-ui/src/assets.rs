@@ -24,6 +24,10 @@ icon_assets!(
         Columns2,
         Rows2,
         CodeXml,
+        // Find bar options and replace all (E-8).
+        WholeWord,
+        Regex,
+        ReplaceAll,
     ]
 );
 
@@ -66,8 +70,29 @@ pub mod icons {
     /// Mode switch: Source mode (E-1a).
     pub const MODE_SOURCE: IconName = IconName::CodeXml;
 
+    /// Find bar: case option (E-8).
+    pub const FIND_CASE: IconName = IconName::CaseSensitive;
+    /// Find bar: whole word option.
+    pub const FIND_WHOLE_WORD: IconName = IconName::WholeWord;
+    /// Find bar: regex option.
+    pub const FIND_REGEX: IconName = IconName::Regex;
+    /// Find bar: previous match.
+    pub const FIND_PREVIOUS: IconName = IconName::ChevronUp;
+    /// Find bar: next match.
+    pub const FIND_NEXT: IconName = IconName::ChevronDown;
+    /// Find bar: the replace field is hidden (click shows it).
+    pub const FIND_REPLACE_HIDDEN: IconName = IconName::ChevronRight;
+    /// Find bar: the replace field shows (click hides it).
+    pub const FIND_REPLACE_SHOWN: IconName = IconName::ChevronDown;
+    /// Find bar: replace the current match.
+    pub const REPLACE_ONE: IconName = IconName::Replace;
+    /// Find bar: replace all matches.
+    pub const REPLACE_ALL: IconName = IconName::ReplaceAll;
+    /// Find bar: close.
+    pub const FIND_CLOSE: IconName = IconName::Close;
+
     /// All of them, for the test.
-    pub const ALL: [IconName; 16] = [
+    pub const ALL: [IconName; 26] = [
         ALERT_NOTE,
         ALERT_TIP,
         ALERT_IMPORTANT,
@@ -84,6 +109,16 @@ pub mod icons {
         MODE_SPLIT_VERTICAL,
         MODE_SPLIT_HORIZONTAL,
         MODE_SOURCE,
+        FIND_CASE,
+        FIND_WHOLE_WORD,
+        FIND_REGEX,
+        FIND_PREVIOUS,
+        FIND_NEXT,
+        FIND_REPLACE_HIDDEN,
+        FIND_REPLACE_SHOWN,
+        REPLACE_ONE,
+        REPLACE_ALL,
+        FIND_CLOSE,
     ];
 }
 

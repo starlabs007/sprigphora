@@ -57,6 +57,25 @@ pub const BAR_PADDING_X: f32 = 8.;
 /// Space between items in a bar.
 pub const BAR_GAP: f32 = 6.;
 
+/// Find bar (E-8): width of the find and replace fields. They shrink in a
+/// narrow pane.
+pub const FIND_FIELD_WIDTH: f32 = 240.;
+
+/// Find bar: space above and below its rows.
+pub const FIND_BAR_PADDING_Y: f32 = 4.;
+
+/// Find bar: width of the button that shows or hides the replace field
+/// (a small icon button).
+pub const FIND_TOGGLE_WIDTH: f32 = 24.;
+
+/// Find bar: indent of the replace row, so that the replace field lines up
+/// with the find field.
+pub const FIND_REPLACE_INDENT: f32 = FIND_TOGGLE_WIDTH + BAR_GAP;
+
+/// Find bar: minimum width of the count (`n/total`), so that the buttons
+/// after it do not move while the count changes.
+pub const FIND_STATUS_MIN_WIDTH: f32 = 72.;
+
 /// Space between the items of the status bar (view mode, cursor, edited).
 pub const STATUS_ITEM_GAP: f32 = 12.;
 

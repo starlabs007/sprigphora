@@ -13,6 +13,7 @@ ropey.workspace = true
 chardetng.workspace = true
 encoding_rs.workspace = true
 xxhash-rust.workspace = true
+regex.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

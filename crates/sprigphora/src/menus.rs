@@ -11,11 +11,12 @@ use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType};
 use sprig_ui::{
     MAX_HEADING_LEVEL,
     actions::{
-        About, CloseTab, CloseWindow, CycleViewMode, Hide, HideOthers, InsertLink, Minimize,
-        NewFile, NextTab, OpenFolder, OpenSettings, PreviousTab, Quit, RefreshPreview,
-        RemoveHeading, ReopenClosedTab, Save, SaveAs, SetHeading, ShowAll, ShowDefaultSettings,
-        ShowHelp, SwapSplitSides, ToggleBold, ToggleBulletList, ToggleFullScreen, ToggleInlineCode,
-        ToggleItalic, ToggleNumberedList, ToggleQuote, ToggleSidebar, ToggleTaskList, Zoom,
+        About, CloseTab, CloseWindow, CycleViewMode, Find, FindAndReplace, FindNext, FindPrevious,
+        Hide, HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFolder, OpenSettings,
+        PreviousTab, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, Save, SaveAs,
+        SetHeading, ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides, ToggleBold,
+        ToggleBulletList, ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList,
+        ToggleQuote, ToggleSidebar, ToggleTaskList, Zoom,
     },
     strings,
 };
@@ -58,6 +59,14 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::os_action(strings::MENU_COPY, Copy, OsAction::Copy),
             MenuItem::os_action(strings::MENU_PASTE, Paste, OsAction::Paste),
             MenuItem::os_action(strings::MENU_SELECT_ALL, SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            // Find and replace (E-8): enabled when a tab is open.
+            MenuItem::submenu(Menu::new(strings::MENU_FIND).items([
+                MenuItem::action(strings::MENU_FIND_ITEM, Find),
+                MenuItem::action(strings::MENU_FIND_AND_REPLACE, FindAndReplace),
+                MenuItem::action(strings::MENU_FIND_NEXT, FindNext),
+                MenuItem::action(strings::MENU_FIND_PREVIOUS, FindPrevious),
+            ])),
         ]),
         // The editor pane handles these (E-10): enabled when the editor
         // shows.

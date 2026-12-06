@@ -96,6 +96,16 @@ pub const MENU_COPY: &str = "Copy";
 pub const MENU_PASTE: &str = "Paste";
 /// Edit menu: Select All.
 pub const MENU_SELECT_ALL: &str = "Select All";
+/// Edit menu: Find submenu (E-8).
+pub const MENU_FIND: &str = "Find";
+/// Edit ▸ Find: show the find bar (⌘F).
+pub const MENU_FIND_ITEM: &str = "Find…";
+/// Edit ▸ Find: show the find bar with the replace field (⌥⌘F).
+pub const MENU_FIND_AND_REPLACE: &str = "Find and Replace…";
+/// Edit ▸ Find: go to the next match (⌘G).
+pub const MENU_FIND_NEXT: &str = "Find Next";
+/// Edit ▸ Find: go to the previous match (⌘⇧G).
+pub const MENU_FIND_PREVIOUS: &str = "Find Previous";
 
 /// View menu: Toggle Sidebar.
 pub const MENU_TOGGLE_SIDEBAR: &str = "Toggle Sidebar";
@@ -368,6 +378,47 @@ pub fn replace_dirty_tab(name: &str) -> String {
 /// Alert detail of [`replace_dirty_tab`].
 pub const REPLACE_DIRTY_TAB_DETAIL: &str =
     "Save or close that tab first. This document is not saved.";
+
+// Find bar (E-8).
+
+/// Find bar: placeholder of the find field.
+pub const FIND_PLACEHOLDER: &str = "Find";
+/// Find bar: placeholder of the replace field.
+pub const REPLACE_PLACEHOLDER: &str = "Replace";
+/// Find bar: tooltip of the case option.
+pub const FIND_MATCH_CASE: &str = "Match Case";
+/// Find bar: tooltip of the whole word option.
+pub const FIND_WHOLE_WORD: &str = "Match Whole Word";
+/// Find bar: tooltip of the regex option.
+pub const FIND_REGEX: &str = "Use Regular Expression";
+/// Find bar: tooltip of the previous match button.
+pub const FIND_PREVIOUS: &str = "Previous Match";
+/// Find bar: tooltip of the next match button.
+pub const FIND_NEXT: &str = "Next Match";
+/// Find bar: tooltip of the button that shows or hides the replace field.
+pub const FIND_TOGGLE_REPLACE: &str = "Show or Hide Replace";
+/// Find bar: replace the current match.
+pub const REPLACE_ONE: &str = "Replace";
+/// Find bar: replace all matches.
+pub const REPLACE_ALL: &str = "Replace All";
+/// Find bar: tooltip of the close button.
+pub const FIND_CLOSE: &str = "Close";
+/// Find bar: the query has no matches.
+pub const FIND_NO_RESULTS: &str = "No results";
+/// Find bar: the regular expression does not compile. The tooltip shows
+/// the details.
+pub const FIND_BAD_REGEX: &str = "Invalid regular expression";
+/// Find bar: tooltip of the disabled replace controls of a read-only file.
+pub const REPLACE_READ_ONLY: &str = "The file is read-only";
+
+/// Find bar: the current match and the number of matches, for example
+/// `2/5`. With no current match: `5` (#51).
+pub fn find_count(current: Option<usize>, total: usize) -> String {
+    match current {
+        Some(index) => format!("{}/{total}", index + 1),
+        None => total.to_string(),
+    }
+}
 
 #[cfg(test)]
 mod tests {
