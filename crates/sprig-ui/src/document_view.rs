@@ -1325,9 +1325,11 @@ impl DocumentView {
                 self.scroll_editor_to_line(line, cx);
             }
             self.placing_editor = true;
-            // Draw again, also if the scroll did not change.
-            cx.notify();
         }
+        // Draw again: the panes are hidden until now
+        // (`hidden_until_placed`). Also if nothing scrolled, as for a new
+        // file in Read mode (#69).
+        cx.notify();
     }
 
     /// An empty element after the panes: its prepaint comes after their
