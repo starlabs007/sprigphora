@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.16 (Source mode, §9.3) |
+| Status | Draft v0.21 (large files §11.4, parse budget §7.2) |
 | Date | 2026-12-05 |
 | Based on | `docs/PRD.md` v0.9 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -453,14 +453,75 @@ Notes from S-01:
 - Overlapping captures merge field by field; later patterns win. Put
   general patterns first and syntax markers last.
 
-To do in M1 (not covered by S-01):
+M1 (issue #49): `sprig-highlight` (no gpui) holds the block parse
+(`BlockParser`, tree-sitter directly, with an optional time budget; the
+result `BlockTree` is `Send`), the queries (`crates/sprig-highlight/queries/`,
+capture names `md.` + an `MdToken` key), the lazy inline pass with its
+cache (`Highlighter::tokens`, block tokens only for large files), the
+merge (`resolve`) and the search for fences and front matter
+(`embedded`). A capture of the inline grammar is cut at the block
+continuations, so `> ` and list indents never get an inline style; the `>`
+on later lines of a quote is a `block_continuation` with `>`.
 
-- **First parse off the UI thread.** A full parse takes 200 ms at 1 MB
-  (P-3). Show the text first; apply styles when the background parse ends.
-  Keep a sync time budget per edit (about 2 ms) with a background reparse
-  above a size limit, for slower Macs and large files (§11.4).
-- Theme change: rebuild or re-read the style table, then repaint.
+**Keystroke cost (measured in #49).** In tree-sitter-md, an edit builds
+again every child of the parent node (document or section). So the cost
+of a keystroke grows with the number of blocks between two headings.
+`cargo bench -p sprig-highlight --bench highlight`, 1 MB, typing in a
+paragraph in the middle:
+
+| Text | First keystroke | First after a warm parse | p50 | p95 |
+| --- | --- | --- | --- | --- |
+| Normal (TDD, PRD, README: headings) | 40 ms | 2.6 ms | 0.05 ms | 0.12 ms |
+| Dense (fixture corpus, almost no headings) | 103 ms | 41 ms | 17 ms | 32 ms |
+
+S-01 typed in a text with headings, and its p50/p95 left out the first
+keystroke (max 84 ms), so it did not show this. A grammar fork (or a parse
+in pieces) is not done in v1.0. Instead (owner decision on #49, option A):
+
+- **First parse off the UI thread.** A full parse takes 170–220 ms at 1 MB
+  (P-3). Show the text first; apply styles when the background parse
+  ends. Then parse once more with no edit, also in the background (a
+  "warm" parse): it makes the first keystroke 2.6 ms instead of 40 ms.
+- **Time budget per edit on the UI thread** (`UI_PARSE_BUDGET` =
+  1.5 ms in `sprig-highlight`, so the UI-thread time stays under 2 ms: the
+  parse checks the time only between its steps, and with a 2 ms budget the
+  measured p95 was 2.2 ms; with 1.5 ms it is 1.6 ms). When it is over, keep the old styles and parse the newest text
+  in the background (older edits are dropped). Typing never waits (M-9,
+  P-2); in a dense file the colors come up to about 50 ms late at 1 MB.
+- Theme change: `ThemeStore` keeps a `SharedTheme` handle; the highlighter
+  reads the token styles from it at each paint, and the theme change
+  redraws all windows. No new parse.
 - Fold ranges: none in v1.0 (E-11 is P2).
+
+The editor (`crates/sprig-ui/src/highlighter.rs`): `MdHighlighter` is the
+`InputHighlighter` of each editor, installed with
+`EditorState::set_highlighter_factory`. The editor language name stays
+empty, so gpui-component keeps its default editing rules (no auto pairs):
+colors do not change typing. `editor.markdown_highlighting` off installs a
+factory that gives no highlighter (plain text in one color); a change of
+the setting installs the other factory. Front matter: the gpui-component
+highlighter for YAML or TOML, with the code styles of the editor's own
+resolver (theme `highlight.syntax`), laid over the front matter token.
+The styles go to the editor ordered and covering the painted range (gaps
+get the default style).
+
+Parse flow in `MdHighlighter` (`UI_PARSE_BUDGET` = 1.5 ms):
+
+- First text, or a change with no edit: parse all of it in the background,
+  then the warm parse. Until then the text has no styles.
+- An edit: the painting tree gets the edit and the new text
+  (`BlockTree::edit`): nodes after the edit move with it, so only the
+  styles near the edit can be wrong until the parse ends. Then the UI
+  thread parses within the budget; over it, the background goes on from
+  that tree.
+- An edit while a background parse runs: kept in a queue. When the parse
+  ends, its tree gets the queued edits, then the parse runs as after an
+  edit. Only one background parse runs at a time per editor; the editor
+  repaints when it ends.
+
+Known gaps (source colors only; the preview has them): GFM extended
+autolinks (`www.example.com`, M-2) and the backslash hard line break have
+no color, because tree-sitter-md has no node for them.
 
 ### 7.3 Code fences (M-8)
 
@@ -927,9 +988,46 @@ repos).
 
 ### 11.4 Large files (P-3)
 
-Over 5 MB: preview updates only on save or a manual command; git gutter
-off. Over 10 MB: also no Markdown inline styles; show a notice. Limits are
-settings.
+Two limits, settings in the `large_files` group (§12.2), in MB (1 MB =
+1,048,576 bytes), range 1–100. A file over a limit keeps all other
+features. The limits are independent.
+
+- Over `large_files.preview_on_save_mb` (default 5): the file opens in
+  Source mode (E-1a), with a notice in the status bar. The user can still
+  switch to Read or Split. Then the preview updates only on save or by
+  View ▸ Refresh Preview (⌘R); ⌘R is enabled only in this state. Git
+  gutter off.
+- Over `large_files.plain_source_mb` (default 10): the editor shows block
+  styles only, no inline styles; the notice says so. With
+  `editor.markdown_highlighting` off, this limit does nothing.
+
+How it works (M1-04):
+
+- The limits compare the size of the text in bytes (with `"\n"` line
+  endings, C-7), not the file on disk. They apply to the text as it is now:
+  an edit that takes the text over or under a limit changes the behavior,
+  and so does a new setting.
+- Source mode on open applies to a file that opens in a new tab. A reopened
+  tab (⌘⇧T) keeps its own mode, and so does a reload. Opening a file does
+  not move the focus (the file tree keeps it), as for other files.
+- In Source mode the preview does not update after an edit, as for other
+  files (E-1a). For a large file, the parse after an edit does not run at
+  all: the preview and the word count keep the last parse until a save or
+  ⌘R. A save with no change runs no parse.
+- The status bar notice (`large-file`) names the limits that apply: the
+  preview limit, the plain source limit, or both.
+- The editor highlighter checks `plain_source_mb` at each paint, against
+  the size of its tree's text: the block parse still runs, only the inline
+  pass stops.
+- The git gutter does not exist yet (M1). When it comes, it must be off
+  over `preview_on_save_mb`.
+
+Measured in #49 (release build, M-class Mac,
+`crates/sprig-ui/examples/preview_timing.rs`): the preview parse after
+each edit takes about 17 ms per MB for normal text and 55 ms per MB for
+the dense fixture corpus, so at 5 MB 90–340 ms. The first preview frame
+blocks the UI thread (all blocks are measured): 55–70 ms at 5 MB for
+normal text, 0.4–0.8 s for dense text (#67).
 
 ### 11.5 Measure
 
@@ -987,8 +1085,8 @@ pub struct TokenStyle {
   `comment.doc` for `comment_doc`. Our files use the names it reads; a test
   reads our files back through gpui-component to check every key. Without
   its `tree-sitter` feature (M0), gpui-component has a stub highlight style
-  that does not read the `editor.*` and status keys; the editor (M1) turns
-  the feature on.
+  that does not read the `editor.*` and status keys. M1-04 (#49) turns
+  the feature on (with the YAML and TOML grammars, for front matter).
 - Apply: `ThemeStore` (a gpui global in `sprig-ui`) holds Default Light and
   Default Dark. It puts both into the gpui-component theme global as its
   light and dark configs, calls `Theme::change` for the active mode (which
@@ -1027,8 +1125,10 @@ pub struct TokenStyle {
   | `editor.font_family`, `editor.font_size` | `"SF Mono"`, 14 |
   | `editor.soft_wrap`, `editor.line_numbers` | `true`, `true` |
   | `editor.scroll_sync` | `true` (E-3: split mode scroll sync) |
+  | `editor.markdown_highlighting` | `true` (M-7). `false`: plain text in one color, in all modes. |
   | `preview.font_family`, `preview.font_size` | `"system"`, 16 |
   | `preview.content_width` | 10000, the largest value (points): the content fills the pane. A smaller value makes a centered column. |
+  | `large_files.preview_on_save_mb`, `large_files.plain_source_mb` | 5, 10 (MB, range 1–100). §11.4. |
 
 - Apply: `SettingsStore` (a gpui global in `sprig-ui`) holds the last good
   settings and the current problem. It puts the UI font into the

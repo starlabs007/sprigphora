@@ -10,8 +10,8 @@ use sprig_ui::{
     actions::{
         ActivateTab, CloseTab, CloseWindow, CollapseSelected, CycleViewMode, ExpandSelected, Hide,
         HideOthers, Minimize, NewFile, NextTab, OpenFolder, OpenSelected, OpenSettings,
-        PreviousTab, Quit, ReopenClosedTab, Save, SaveAs, SelectNext, SelectPrevious,
-        SwapSplitSides, ToggleFullScreen, ToggleSidebar,
+        PreviousTab, Quit, RefreshPreview, ReopenClosedTab, Save, SaveAs, SelectNext,
+        SelectPrevious, SwapSplitSides, ToggleFullScreen, ToggleSidebar,
     },
     file_tree,
 };
@@ -43,6 +43,7 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("cmd-e", CycleViewMode, None),
         KeyBinding::new("alt-cmd-e", SwapSplitSides, None),
+        KeyBinding::new("cmd-r", RefreshPreview, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-m", Minimize, None),
         // File tree (W-4).

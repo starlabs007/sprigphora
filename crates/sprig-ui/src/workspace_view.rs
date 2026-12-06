@@ -27,7 +27,8 @@ use sprig_workspace::{ClosedTabs, TabId, Workspace, WorkspaceState, same_file, t
 use crate::{
     actions::{
         ActivateTab, CloseTab, CycleViewMode, NewFile, NextTab, OpenFolder, OpenFolderPaths,
-        OpenSettings, PreviousTab, ReopenClosedTab, Save, SaveAs, SwapSplitSides, ToggleSidebar,
+        OpenSettings, PreviousTab, RefreshPreview, ReopenClosedTab, Save, SaveAs, SwapSplitSides,
+        ToggleSidebar,
     },
     assets::icons,
     document_view::{DocumentEvent, DocumentView, OtherTabCheck, ViewMode, ViewState},
@@ -470,6 +471,12 @@ impl WorkspaceView {
         }
     }
 
+    fn refresh_preview(&mut self, _: &RefreshPreview, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(document) = &self.active_document {
+            document.update(cx, |document, cx| document.refresh_preview(cx));
+        }
+    }
+
     fn swap_split_sides(&mut self, _: &SwapSplitSides, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(document) = &self.active_document {
             document.update(cx, |document, cx| document.swap_sides(cx));
@@ -892,6 +899,7 @@ impl WorkspaceView {
         let line_ending = document.and_then(DocumentView::line_ending_label);
         let encoding = document.and_then(DocumentView::encoding_label);
         let dirty = document.is_some_and(DocumentView::is_dirty);
+        let large_file = document.and_then(|document| document.large_file_notice(cx));
         let blocked = self.close_blocked(cx);
         StatusBar::new()
             .h(px(layout::STATUS_BAR_HEIGHT))
@@ -921,6 +929,14 @@ impl WorkspaceView {
                                 .id("unsaved")
                                 .debug_selector(|| "unsaved".into())
                                 .child(strings::UNSAVED_CHANGES),
+                        )
+                    })
+                    .when_some(large_file, |bar, notice| {
+                        bar.child(
+                            div()
+                                .id("large-file")
+                                .debug_selector(|| "large-file".into())
+                                .child(notice),
                         )
                     })
                     .when(blocked, |bar| {
@@ -986,6 +1002,10 @@ impl Render for WorkspaceView {
             self.window_edited = dirty;
             window.set_window_edited(dirty);
         }
+        let preview_on_save = self
+            .active_document
+            .as_ref()
+            .is_some_and(|d| d.read(cx).preview_on_save(cx));
         let theme = cx.theme();
         v_flex()
             .id("workspace")
@@ -1001,6 +1021,10 @@ impl Render for WorkspaceView {
                     .on_action(cx.listener(Self::next_tab))
                     .on_action(cx.listener(Self::previous_tab))
                     .on_action(cx.listener(Self::activate_tab))
+            })
+            // ⌘R only for a large file (TDD §11.4).
+            .when(preview_on_save, |this| {
+                this.on_action(cx.listener(Self::refresh_preview))
             })
             .when(!self.closed_tabs.is_empty(), |this| {
                 this.on_action(cx.listener(Self::reopen_closed_tab))

@@ -1,8 +1,8 @@
 //! UI flows of the split modes (issue #27, TDD §13.2 flows 6 and 7) and
 //! Source mode (issue #63, E-1a): mode cycle ⌘E, swap ⌥⌘E, divider drag and
 //! reset, the preview update after an edit (E-4), the Paste guard (C-7),
-//! scroll sync (E-3), no write to disk (F-11), and a new tab that shows its
-//! content (#69).
+//! scroll sync (E-3), no write to disk (F-11), large files (TDD §11.4),
+//! and a new tab that shows its content (#69).
 
 use std::{
     fs,
@@ -795,5 +795,163 @@ fn a_new_tab_in_read_mode_draws_its_content(cx: &mut TestAppContext) {
     assert!(
         flow.visual(cx).debug_bounds("preview-block-0").is_some(),
         "the content shows without a mouse move"
+    );
+}
+
+/// The Markdown source fixture with every token (issue #49).
+fn all_tokens_text() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/highlight/all-tokens.md");
+    fs::read_to_string(path).unwrap()
+}
+
+#[gpui::test]
+fn highlighting_never_changes_the_text(cx: &mut TestAppContext) {
+    // F-11 (issue #49): coloring the source, and turning the colors off and
+    // on, changes no byte of the editor text and of the disk.
+    let text = all_tokens_text();
+    let flow = open(&text, cx);
+    let before = disk_state(&flow.root);
+    flow.keys("cmd-e", cx);
+    assert!(flow.mode(cx).is_split());
+    flow.draw(cx);
+    let settings = flow._dirs[1].path().join("settings.json");
+    for value in [false, true] {
+        fs::write(
+            &settings,
+            format!(r#"{{"editor": {{"markdown_highlighting": {value}}}}}"#),
+        )
+        .unwrap();
+        let mut vcx = flow.visual(cx);
+        vcx.deactivate_window();
+        vcx.update(|window, _| window.activate_window());
+        flow.draw(cx);
+        let on = cx.read(|cx| {
+            sprig_ui::SettingsStore::global(cx)
+                .settings()
+                .editor
+                .markdown_highlighting
+        });
+        assert_eq!(on, value);
+    }
+    assert_eq!(flow.editor_text(cx).as_bytes(), text.as_bytes());
+    let document = flow.document(cx);
+    assert!(!cx.read(|cx| document.read(cx).is_dirty()));
+    assert_eq!(disk_state(&flow.root), before);
+}
+
+/// Settings with both large-file limits at 1 MB (TDD §11.4).
+const LARGE_FILE_SETTINGS: &str =
+    r#"{"large_files": {"preview_on_save_mb": 1, "plain_source_mb": 1}}"#;
+
+/// A text a little over 1 MB, ending with a line break.
+fn large_text() -> String {
+    let unit = "# Title\n\nSome *text* here.\n\n";
+    let mb = usize::try_from(sprig_settings::BYTES_PER_MB).unwrap();
+    unit.repeat(mb / unit.len() + 1)
+}
+
+impl Flow {
+    fn word_count(&self, cx: &TestAppContext) -> Option<usize> {
+        let document = self.document(cx);
+        cx.read(|cx| document.read(cx).word_count(cx))
+    }
+
+    fn preview_stale(&self, cx: &TestAppContext) -> bool {
+        let document = self.document(cx);
+        cx.read(|cx| document.read(cx).is_preview_stale())
+    }
+
+    fn large_file_notice(&self, cx: &TestAppContext) -> Option<&'static str> {
+        let document = self.document(cx);
+        cx.read(|cx| document.read(cx).large_file_notice(cx))
+    }
+
+    /// Type `text` at the end, and wait longer than the parse debounce.
+    fn type_at_end(&self, text: &str, cx: &mut TestAppContext) {
+        let document = self.document(cx);
+        document.update_in(&mut self.visual(cx), |document, window, cx| {
+            document.focus(window, cx)
+        });
+        self.cursor_to_end(cx);
+        self.visual(cx).simulate_input(text);
+        cx.executor().advance_clock(PARSE_DEBOUNCE * 2);
+        self.draw(cx);
+    }
+}
+
+#[gpui::test]
+fn a_large_file_opens_in_source_mode_and_updates_the_preview_on_save(cx: &mut TestAppContext) {
+    // TDD §11.4, issue #49.
+    let text = large_text();
+    let flow = open_with_settings(&text, LARGE_FILE_SETTINGS, cx);
+    assert_eq!(flow.mode(cx), ViewMode::Source);
+    assert_eq!(
+        flow.large_file_notice(cx),
+        Some(sprig_ui::strings::LARGE_FILE_BOTH)
+    );
+    assert!(flow.visual(cx).debug_bounds("large-file").is_some());
+    let words = flow.word_count(cx).unwrap();
+
+    // An edit does not update the preview.
+    flow.type_at_end("More words", cx);
+    assert!(flow.preview_stale(cx));
+    assert_eq!(flow.word_count(cx), Some(words));
+
+    // ⌘R does.
+    flow.keys("cmd-r", cx);
+    assert!(!flow.preview_stale(cx));
+    assert_eq!(flow.word_count(cx), Some(words + 2));
+
+    // And so does a save.
+    flow.type_at_end(" again", cx);
+    assert!(flow.preview_stale(cx));
+    flow.keys("cmd-s", cx);
+    assert!(!flow.preview_stale(cx));
+    assert_eq!(flow.word_count(cx), Some(words + 3));
+    let saved = fs::read_to_string(flow.root.join("doc.md")).unwrap();
+    assert!(saved.ends_with("More words again"));
+
+    // The user can still go to Read mode; the preview has the saved text.
+    flow.keys("cmd-e", cx);
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+    let items = flow.preview_items(cx);
+    assert!(items.last().unwrap().contains("More words again"));
+}
+
+#[gpui::test]
+fn a_small_file_has_no_large_file_notice(cx: &mut TestAppContext) {
+    let flow = open_with_settings("# Title\n\nText.\n", LARGE_FILE_SETTINGS, cx);
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+    assert_eq!(flow.large_file_notice(cx), None);
+    assert!(flow.visual(cx).debug_bounds("large-file").is_none());
+    // The preview updates after each edit, as usual.
+    flow.keys("cmd-e", cx);
+    flow.type_at_end("\nMore", cx);
+    assert!(!flow.preview_stale(cx));
+    assert_eq!(flow.word_count(cx), Some(3));
+}
+
+#[gpui::test]
+fn without_highlighting_the_plain_source_limit_does_nothing(cx: &mut TestAppContext) {
+    let settings = r#"{
+        "editor": {"markdown_highlighting": false},
+        "large_files": {"preview_on_save_mb": 1, "plain_source_mb": 1}
+    }"#;
+    let flow = open_with_settings(&large_text(), settings, cx);
+    assert_eq!(
+        flow.large_file_notice(cx),
+        Some(sprig_ui::strings::LARGE_FILE_PREVIEW_ON_SAVE)
+    );
+}
+
+#[gpui::test]
+fn a_file_over_the_plain_source_limit_only(cx: &mut TestAppContext) {
+    let settings = r#"{"large_files": {"preview_on_save_mb": 5, "plain_source_mb": 1}}"#;
+    let flow = open_with_settings(&large_text(), settings, cx);
+    // Under the preview limit: Read mode, preview after each edit.
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+    assert_eq!(
+        flow.large_file_notice(cx),
+        Some(sprig_ui::strings::LARGE_FILE_PLAIN_SOURCE)
     );
 }

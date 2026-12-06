@@ -21,6 +21,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div, px,
     relative,
 };
+use gpui_base::input::InputHighlighterFactory;
 use gpui_component::{
     ActiveTheme as _, h_flex,
     input::{Editor, EditorState, InputEvent, Paste, Position},
@@ -28,12 +29,14 @@ use gpui_component::{
 };
 
 use sprig_document::{Document, LineEnding, ReadOnlyReason, SaveJob, SaveOutcome, Saved};
+use sprig_settings::LargeFileSettings;
 
 use crate::{
-    layout,
+    highlighter, layout,
     preview::{Item, LoadedFile, PreviewDoc, PreviewEvent, PreviewView, load_file, parse_preview},
     settings::SettingsStore,
     strings,
+    theme::ThemeStore,
 };
 
 /// Time from the last edit to the parse of the new text (E-4, TDD §6.3).
@@ -200,15 +203,35 @@ impl Render for DraggedDivider {
 struct EditorOptions {
     soft_wrap: bool,
     line_numbers: bool,
+    markdown_highlighting: bool,
+    large_files: LargeFileSettings,
 }
 
 impl EditorOptions {
     fn from_settings(cx: &App) -> Self {
-        let editor = &SettingsStore::global(cx).settings().editor;
+        let settings = SettingsStore::global(cx).settings();
         Self {
-            soft_wrap: editor.soft_wrap,
-            line_numbers: editor.line_numbers,
+            soft_wrap: settings.editor.soft_wrap,
+            line_numbers: settings.editor.line_numbers,
+            markdown_highlighting: settings.editor.markdown_highlighting,
+            large_files: settings.large_files,
         }
+    }
+
+    /// The highlighter factory for these options (M-7, TDD §11.4).
+    fn highlighter_factory(self, cx: &App) -> InputHighlighterFactory {
+        if self.markdown_highlighting {
+            highlighter::factory(ThemeStore::global(cx).shared(), self.large_files)
+        } else {
+            highlighter::no_factory()
+        }
+    }
+
+    /// Whether a change from `old` to these options needs a new
+    /// highlighter.
+    fn new_highlighter(self, old: Self) -> bool {
+        old.markdown_highlighting != self.markdown_highlighting
+            || old.large_files.plain_source_mb != self.large_files.plain_source_mb
     }
 }
 
@@ -272,6 +295,9 @@ pub struct DocumentView {
     generation: u64,
     /// The waiting or running parse of the last edit. A new edit drops it.
     parse_task: Option<Task<()>>,
+    /// A large file has edits that the preview does not show: its preview
+    /// updates only on save or ⌘R (TDD §11.4).
+    preview_stale: bool,
     scroll_driver: Option<Side>,
     scroll_driver_task: Option<Task<()>>,
     /// The editor scroll position at the last check, to see when it scrolls.
@@ -310,8 +336,14 @@ impl DocumentView {
         let subscriptions = vec![
             cx.subscribe(&preview, Self::on_preview_event),
             // Editor settings (soft wrap, line numbers) apply on the next
-            // frame.
-            cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
+            // frame. A stale preview of a file that is no longer over the
+            // preview-on-save limit is parsed.
+            cx.observe_global::<SettingsStore>(|this, cx| {
+                if this.preview_stale && !this.preview_on_save(cx) {
+                    this.parse_now(cx);
+                }
+                cx.notify();
+            }),
         ];
         Self {
             root,
@@ -331,6 +363,7 @@ impl DocumentView {
             writing: false,
             generation: 0,
             parse_task: None,
+            preview_stale: false,
             scroll_driver: None,
             scroll_driver_task: None,
             editor_scroll_y: 0.,
@@ -430,6 +463,53 @@ impl DocumentView {
         })
     }
 
+    /// The size of the text in bytes, once a document is loaded.
+    fn text_bytes(&self) -> Option<u64> {
+        Some(self.document.as_ref()?.text().len() as u64)
+    }
+
+    /// Whether the document is over `large_files.preview_on_save_mb`: the
+    /// preview updates only on save or ⌘R (TDD §11.4).
+    pub fn preview_on_save(&self, cx: &App) -> bool {
+        let limits = &SettingsStore::global(cx).settings().large_files;
+        self.text_bytes()
+            .is_some_and(|bytes| limits.preview_on_save(bytes))
+    }
+
+    /// Whether the editor shows block styles only: the document is over
+    /// `large_files.plain_source_mb`, and Markdown highlighting is on.
+    pub fn plain_source(&self, cx: &App) -> bool {
+        let settings = SettingsStore::global(cx).settings();
+        settings.editor.markdown_highlighting
+            && self
+                .text_bytes()
+                .is_some_and(|bytes| settings.large_files.plain_source(bytes))
+    }
+
+    /// The large-file notice of the status bar, if the document is over a
+    /// limit (TDD §11.4).
+    pub fn large_file_notice(&self, cx: &App) -> Option<&'static str> {
+        match (self.preview_on_save(cx), self.plain_source(cx)) {
+            (true, true) => Some(strings::LARGE_FILE_BOTH),
+            (true, false) => Some(strings::LARGE_FILE_PREVIEW_ON_SAVE),
+            (false, true) => Some(strings::LARGE_FILE_PLAIN_SOURCE),
+            (false, false) => None,
+        }
+    }
+
+    /// Whether a large file has edits that the preview does not show yet.
+    pub fn is_preview_stale(&self) -> bool {
+        self.preview_stale
+    }
+
+    /// Parse the text and show it in the preview (⌘R, TDD §11.4). Only for
+    /// a large file or a stale preview: other files update after each edit.
+    pub fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+        if self.preview_on_save(cx) || self.preview_stale {
+            self.parse_now(cx);
+        }
+    }
+
     /// The line endings of the file, as the status bar shows them.
     pub fn line_ending_label(&self) -> Option<&'static str> {
         Some(match self.document.as_ref()?.format().line_ending {
@@ -525,6 +605,9 @@ impl DocumentView {
 
     fn show_file(&mut self, loaded: LoadedFile, anchor: Option<String>, cx: &mut Context<Self>) {
         let top = self.pending_preview_top.take();
+        // A reopened tab keeps its mode, and so does a reload.
+        let reopened = top.is_some() || self.pending_editor_view.is_some();
+        let reload = self.path() == Some(loaded.path.as_path());
         self.preview.update(cx, |preview, cx| {
             preview.set_document(loaded.path.clone(), loaded.doc, loaded.notice, cx);
             if let Some(anchor) = anchor {
@@ -544,6 +627,12 @@ impl DocumentView {
                 .unwrap_or_default(),
         );
         self.document = loaded.document;
+        self.preview_stale = false;
+        // A large file opens in Source mode (TDD §11.4): the preview of a
+        // large file is slow to show (#67), and it updates only on save.
+        if self.preview_on_save(cx) && !reopened && !reload && self.mode != ViewMode::Source {
+            self.mode = ViewMode::Source;
+        }
         // The editor follows the preview. A reopened tab brings its own
         // editor scroll.
         self.pending_place = self.pending_editor_view.is_none().then(Place::default);
@@ -560,6 +649,7 @@ impl DocumentView {
         self.parse_task = None;
         self.pending_doc = None;
         self.leave_save();
+        self.preview_stale = false;
         self.document = Some(Document::untitled());
         let path = self.parse_path();
         self.preview.update(cx, |preview, cx| {
@@ -763,8 +853,13 @@ impl DocumentView {
         let old = document.path().map(Path::to_path_buf);
         let new = saved.path.clone();
         document.mark_saved(saved);
-        if old.as_deref() != Some(new.as_path()) {
+        let moved = old.as_deref() != Some(new.as_path());
+        // Save As changed the folder of relative links. A large file gets
+        // its preview on save (TDD §11.4).
+        if moved || self.preview_stale {
             self.parse_now(cx);
+        }
+        if moved {
             cx.emit(DocumentEvent::PathChanged { old, new });
         }
         cx.notify();
@@ -978,8 +1073,15 @@ impl DocumentView {
             return;
         }
         let set_options = self.editor_options != Some(options);
+        let set_highlighting = self
+            .editor_options
+            .is_some_and(|old| options.new_highlighter(old));
+        let factory = set_highlighting.then(|| options.highlighter_factory(cx));
         let text_set = text.is_some();
         editor.update(cx, |editor, cx| {
+            if let Some(factory) = factory {
+                editor.set_highlighter_factory(factory, cx);
+            }
             if let Some(text) = text {
                 // No `Change` event, and the undo history is cleared.
                 editor.set_value(text, window, cx);
@@ -1017,12 +1119,14 @@ impl DocumentView {
         let options = EditorOptions::from_settings(cx);
         let text = self.pending_text.take().unwrap_or_default();
         let read_only = self.is_read_only();
-        // Plain text in M0: Markdown source colors (M-7, C-2) come in M1.
+        let factory = options.highlighter_factory(cx);
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
+                .language(highlighter::EDITOR_LANGUAGE)
                 .line_number(options.line_numbers)
                 .soft_wrap(options.soft_wrap)
                 .default_value(text);
+            editor.set_highlighter_factory(factory, cx);
             editor.set_readonly(read_only, cx);
             editor
         });
@@ -1055,7 +1159,15 @@ impl DocumentView {
         };
         // A rope clone is cheap (C-1).
         document.set_text(editor.read(cx).text().clone());
-        self.parse_after_debounce(cx);
+        if self.preview_on_save(cx) {
+            // A large file: the preview updates on save or ⌘R (TDD §11.4).
+            // Drop a parse that waits: it has an old text.
+            self.parse_task = None;
+            self.preview_stale = true;
+            cx.notify();
+        } else {
+            self.parse_after_debounce(cx);
+        }
     }
 
     /// Parse the document text again, with no debounce (Save As changed
@@ -1073,6 +1185,7 @@ impl DocumentView {
             return;
         };
         self.version += 1;
+        self.preview_stale = false;
         let version = self.version;
         let text = document.text().clone();
         let path = self.parse_path();
