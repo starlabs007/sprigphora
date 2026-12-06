@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.9 (Source mode, E-1a) |
+| Status | Draft v0.10 (F-3 in v1.0, M-8 label and copy button) |
 | Date | 2026-12-05 |
 | License | MIT (public, free, open source) |
 | Platform | macOS 13 Ventura or later (Apple silicon and Intel) |
@@ -189,7 +189,7 @@ ready as soon as possible.
 | --- | --- | --- |
 | F-1 | Open a file with ⌘O, drag and drop, Finder "Open With", or the command line. | P0 |
 | F-2 | Register as an editor for `.md`, `.markdown`, `.mdown`, `.mkd`, `.txt`. | P0 |
-| F-3 | Open any other text file as plain text with syntax highlighting by extension. | v1.1 |
+| F-3 | Open any other text file with syntax highlighting by language (extension or file name; no match: plain text). These files open in Source mode only, with line numbers. `.txt` is plain text. A binary file does not open: a notice offers to open it with the default app. | P0 |
 | F-4 | Save (⌘S), Save As (⌘⇧S). Write the file atomically (temp file + rename). | P0 |
 | F-5 | Live reload when an open file changes on disk. If the buffer is dirty, ask the user. | P0 |
 | F-6 | Unsaved-changes guard on close tab, close window, quit and reload. | P0 |
@@ -262,7 +262,7 @@ with the title bar control or shortcuts. The choice is per tab, and a default is
 | M-5 | Images: show local and remote images in preview. Relative paths resolve from the document folder. Remote images load by default; a setting blocks them. | P0 |
 | M-6 | Links: ⌘-click opens a relative `.md` link in a tab, a heading anchor in place, and a URL in the browser. | P0 |
 | M-7 | **Source highlighting**: color each Markdown element in the source: heading markers and text by level, emphasis, strong, strikethrough, inline code, links (text, URL, title separate), images, lists and task markers, quotes, tables (pipes, header), HTML, footnotes, and dim syntax markers. Quality target: as good as Moeka. | P0 |
-| M-8 | Code fences: highlight by language in source and preview. Support at least 40 common languages. | P0 |
+| M-8 | Code fences: highlight by language in source and preview. Support at least 40 common languages. In the preview, a code block shows its language name and a copy button. | P0 |
 | M-9 | Highlighting is incremental (only changed region) and never blocks typing. | P0 |
 | M-10 | Front matter: a YAML (`---`) or TOML (`+++`) block at the start of the file. The source editor highlights it as YAML/TOML. The preview shows it as a dim, collapsible block, not as normal text. | P0 |
 
@@ -459,7 +459,7 @@ The architecture, the crate layout and the design rules are in
 | Milestone | Content |
 | --- | --- |
 | M0 Foundation | Repo setup, CI, app shell in the Markforge style: window, title bar, one workspace, file tree, Read and Split modes, settings, built-in light/dark. Spikes: inline Markdown styles (M-7) in gpui-component `Input`, and the other spikes in TDD §16. |
-| M1 Editor core | Tabs, Quick Open, Markdown source highlighting (M-7), code fence highlighting, find/replace, live reload, session restore, no-passive-edit tests (F-11). |
+| M1 Editor core | Tabs, Quick Open, Markdown source highlighting (M-7), code fence highlighting, syntax highlighting of other text files (F-3), find/replace, live reload, session restore, no-passive-edit tests (F-11). |
 | M2 Search | Workspace search. |
 | M3 Git read | Status, badges, gutter marks, side-by-side and inline source diff. |
 | M4 Git write | Stage/unstage, discard, commit, branches, fetch/pull/push. |
