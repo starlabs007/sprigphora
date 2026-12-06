@@ -1,7 +1,8 @@
 //! UI flows of the split modes (issue #27, TDD §13.2 flows 6 and 7) and
 //! Source mode (issue #63, E-1a): mode cycle ⌘E, swap ⌥⌘E, divider drag and
 //! reset, the preview update after an edit (E-4), the Paste guard (C-7),
-//! scroll sync (E-3), and no write to disk (F-11).
+//! scroll sync (E-3), no write to disk (F-11), and a new tab that shows its
+//! content (#69).
 
 use std::{
     fs,
@@ -62,6 +63,14 @@ fn open(text: &str, cx: &mut TestAppContext) -> Flow {
 
 /// As [`open`], with `settings` as the text of the settings file.
 fn open_with_settings(text: &str, settings: &str, cx: &mut TestAppContext) -> Flow {
+    let flow = open_without_frame(text, settings, cx);
+    flow.draw(cx);
+    flow
+}
+
+/// As [`open_with_settings`], but no frame is drawn yet: the file loads
+/// when the executor runs.
+fn open_without_frame(text: &str, settings: &str, cx: &mut TestAppContext) -> Flow {
     let dir = tempfile::tempdir().unwrap();
     let support = tempfile::tempdir().unwrap();
     let settings_path = support.path().join("settings.json");
@@ -80,14 +89,12 @@ fn open_with_settings(text: &str, settings: &str, cx: &mut TestAppContext) -> Fl
     let root = fs::canonicalize(dir.path()).unwrap();
     let path = root.join("doc.md");
     view.update(cx, |view, cx| view.open_file(path, None, cx));
-    let flow = Flow {
+    Flow {
         _dirs: [dir, support],
         handle,
         view,
         root,
-    };
-    flow.draw(cx);
-    flow
+    }
 }
 
 impl Flow {
@@ -770,4 +777,23 @@ fn with_scroll_sync_off_the_pane_scrolled_last_decides(cx: &mut TestAppContext) 
     scroll_editor("part-20", cx);
     set_mode(ViewMode::Read, cx);
     assert_eq!(preview_item(cx), item("part-20", cx));
+}
+
+#[gpui::test]
+fn a_new_tab_in_read_mode_draws_its_content(cx: &mut TestAppContext) {
+    // #69: the content of a new tab is hidden until the panes have their
+    // place. When the place is set, the document must ask for a new frame,
+    // also in Read mode where nothing scrolls. Else the content stays
+    // hidden until something else redraws the window (a mouse move).
+    let flow = open_without_frame("# Title\n\nText.\n", "{}", cx);
+    // The executor loads the file and draws the frames that the app asks
+    // for; nothing else draws.
+    cx.run_until_parked();
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+    // A hidden element does not paint its children, so their debug bounds
+    // are only there once the content shows.
+    assert!(
+        flow.visual(cx).debug_bounds("preview-block-0").is_some(),
+        "the content shows without a mouse move"
+    );
 }
