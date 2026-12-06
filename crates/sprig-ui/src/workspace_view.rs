@@ -965,6 +965,7 @@ impl WorkspaceView {
             div().debug_selector(|| "save-button".into()).child(
                 Button::new("save")
                     .ghost()
+                    .icon(icons::SAVE)
                     .label(strings::SAVE_BUTTON)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(Save), cx)),
             ),
@@ -1347,6 +1348,8 @@ impl WorkspaceView {
                             div()
                                 .id("unsaved")
                                 .debug_selector(|| "unsaved".into())
+                                // A warning, as the settings warnings.
+                                .text_color(theme.warning)
                                 .child(strings::UNSAVED_CHANGES),
                         )
                     })

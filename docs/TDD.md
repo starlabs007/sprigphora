@@ -832,10 +832,14 @@ makes on a network volume (README).
    more events for the same change show no bar. Compare (source diff of
    disk vs. buffer, §9.5) is added in M3 (#54 Q1).
 6. If the file was deleted (or moved away): show "This file was deleted on
-   disk. Save creates it again." The tab name is struck through. Keep the
-   buffer. Save (⌘S and the title bar Save button, which shows for a
-   deleted file that is not read-only) creates the file again, also with
-   no unsaved changes. If
+   disk." with a Save button (not for a read-only document). The tab name
+   is struck through. Keep the buffer. Save (the bar's button, ⌘S, and the
+   title bar Save button, which also shows) creates the file again, also
+   with no unsaved changes.
+
+The bar messages and the status bar "Unsaved changes" use the theme
+`warning` color, as the settings warnings do. The Save buttons have the
+Lucide `save` icon. If
    the file comes back with the same bytes, the mark goes away.
 
 ## 9. Rendering
