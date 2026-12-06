@@ -26,6 +26,7 @@
 
 mod disk;
 mod document;
+pub mod find;
 mod format;
 
 pub use disk::{DiskCheck, DiskState, check_disk, hash, write_atomic};

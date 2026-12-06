@@ -97,6 +97,9 @@ tree-sitter-typescript = "0.23.2"
 ropey = "=2.0.0-beta.1"
 # Files that are not UTF-8 open read-only (F-10, TDD §5.3).
 chardetng = "0.1.17"
+# Find and replace (E-8, C-9): Unicode case folding, regex options. Same
+# version as gpui-component uses.
+regex = "1.13.2"
 encoding_rs = "0.8.44"
 # Hash of the file bytes in `DiskState` (TDD §5.2).
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }

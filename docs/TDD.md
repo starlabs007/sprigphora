@@ -371,7 +371,8 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
   - Matcher: `regex` crate on the rope snapshot (Unicode case folding,
     `^`/`$` per line, literal mode escapes the query). Whole word is a check
     on the chars around each match. Empty matches are skipped; a bad regex
-    shows an error. Regex replace expands `$1`.
+    shows an error. Regex replace expands `$1`. The matcher is
+    `sprig_document::find` (no gpui); the bar is `sprig-ui/src/find_bar.rs`.
   - Highlight: two `EditorState` range decoration collections (fill for all
     matches, frame for the current one). They follow edits; we re-scan on
     each new snapshot while the bar is open.
@@ -382,6 +383,23 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
   - `Editor` is not `searchable`, so ⌘F and ⌥⌘F reach `EditorView`.
     `replace` ignores read-only, so the bar disables replace for read-only
     documents. Set read-only on the `Editor` element, not only on the state.
+  - M1-06 (#51): texts up to `FIND_BACKGROUND_BYTES` (256 KiB) are scanned
+    on the UI thread, so the count changes in the same frame as the query;
+    larger texts on the background executor (a result for an old scan is
+    dropped). Over `MAX_HIGHLIGHTED_MATCHES` (10,000) only the current match
+    is highlighted. Highlight colors: the theme `warning` color (a light fill
+    for all matches, a strong fill and a frame for the current one). A new
+    query selects the first match at or after the selection start. ⌘G with
+    no bar opens it with the last query. Replace one replaces the selected
+    match and selects the next; if the selection is not a match, it selects
+    the next match only. The last query and options are kept per window
+    (`FindMemory`); find history is E-13 (v1.1). ⌘F in Read mode goes to the
+    last split mode. ⌘F and ⌥⌘F put the selected editor text in the find
+    field (no Use Selection for Find command): only when the editor shows
+    and has the focus, the selection is on one line, and it is not a match
+    of the last query (so ⌘F after ⌘G or Esc keeps a regex query). In regex
+    mode the text is escaped (`find::literal_query`). Else the field keeps
+    the last query.
 - Zoom (E-12): a font size multiplier in settings state, applied to the
   editor and the preview.
 - Git gutter marks (G-4): see §9.6.
