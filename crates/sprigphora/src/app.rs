@@ -14,7 +14,7 @@ use gpui_kit::{
     point, px, size,
 };
 use sprig_ui::{
-    SettingsStore, ThemeStore, WorkspaceView,
+    GuardResult, SettingsStore, ThemeStore, WorkspaceView,
     actions::{
         About, CloseWindow, Hide, HideOthers, Minimize, OpenFolder, OpenFolderPaths, OpenSettings,
         Quit, ShowAll, ShowDefaultSettings, ShowHelp, ToggleFullScreen, Zoom,
@@ -432,18 +432,29 @@ pub fn quit_guard(cx: &mut App) -> Task<bool> {
     cx.global_mut::<QuitState>().asking = true;
     cx.spawn(async move |cx| {
         let mut approved = true;
-        for (handle, view) in dirty {
+        for (ix, (handle, view)) in dirty.iter().enumerate() {
             let guard = handle.update(cx, |_, window, cx| {
                 window.activate_window();
-                view.update(cx, |view, cx| view.confirm_close_all(window, cx))
+                // For "Don't Save All": the dirty tabs of the next windows.
+                let open = cx.windows();
+                let later = dirty[ix + 1..]
+                    .iter()
+                    .filter(|(handle, _)| open.contains(handle))
+                    .map(|(_, view)| view.read(cx).dirty_count(cx))
+                    .sum();
+                view.update(cx, |view, cx| view.confirm_close_all(later, window, cx))
             });
             let Ok(guard) = guard else {
                 // The window closed meanwhile.
                 continue;
             };
-            if !guard.await {
-                approved = false;
-                break;
+            match guard.await {
+                GuardResult::Close => {}
+                GuardResult::DropAll => break,
+                GuardResult::Stop => {
+                    approved = false;
+                    break;
+                }
             }
         }
         cx.update(|cx| cx.global_mut::<QuitState>().asking = false);

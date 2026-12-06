@@ -93,6 +93,18 @@ impl GuardAnswer {
     }
 }
 
+/// How the unsaved-changes guard (F-6) ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GuardResult {
+    /// The user cancelled, a save failed, or a guard runs already.
+    Stop,
+    /// All changes of the asked tabs are saved or dropped.
+    Close,
+    /// "Don't Save All": drop all changes that are left, also in the windows
+    /// that a quit did not ask about yet.
+    DropAll,
+}
+
 /// The root view of a workspace window (PRD §6): title bar, left sidebar,
 /// content area with the tab bar, and status bar. A window has at most one
 /// workspace folder (W-1). With no folder it shows the empty state with an
@@ -234,6 +246,14 @@ impl WorkspaceView {
     /// Whether a tab has unsaved changes.
     pub fn is_dirty(&self, cx: &App) -> bool {
         self.documents.values().any(|d| d.read(cx).is_dirty())
+    }
+
+    /// The number of tabs with unsaved changes.
+    pub fn dirty_count(&self, cx: &App) -> usize {
+        self.documents
+            .values()
+            .filter(|d| d.read(cx).is_dirty())
+            .count()
     }
 
     /// Whether the unsaved-changes guard (F-6) shows its dialogs.
@@ -424,9 +444,9 @@ impl WorkspaceView {
         if !document.read(cx).is_dirty() {
             return self.remove_tab(id, cx);
         }
-        let guard = self.confirm_close(vec![id], window, cx);
+        let guard = self.confirm_close(vec![id], 0, window, cx);
         cx.spawn(async move |this, cx| {
-            if guard.await {
+            if guard.await != GuardResult::Stop {
                 let _ = this.update(cx, |this, cx| this.remove_tab(id, cx));
             }
         })
@@ -441,9 +461,9 @@ impl WorkspaceView {
         if self.close_approved || !self.is_dirty(cx) {
             return true;
         }
-        let guard = self.confirm_close_all(window, cx);
+        let guard = self.confirm_close_all(0, window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            if guard.await {
+            if guard.await != GuardResult::Stop {
                 let _ = this.update_in(cx, |this, window, _| {
                     this.close_approved = true;
                     window.remove_window();
@@ -455,26 +475,33 @@ impl WorkspaceView {
     }
 
     /// The guard (F-6) for all tabs, in tab order: for each tab with unsaved
-    /// changes, ask Save, Don't Save or Cancel. `true`: all changes are
-    /// saved or dropped, and the tabs can close. `false`: the user
-    /// cancelled, a save failed, or a guard runs already.
-    pub fn confirm_close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+    /// changes, ask Save, Don't Save or Cancel. If the result is not
+    /// [`GuardResult::Stop`], the tabs can close. `later` is the number of
+    /// dirty tabs that the caller asks about after these (a quit: the other
+    /// windows).
+    pub fn confirm_close_all(
+        &mut self,
+        later: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<GuardResult> {
         let ids = self
             .state(cx)
             .map(|state| state.tabs().iter().map(|tab| tab.id).collect())
             .unwrap_or_default();
-        self.confirm_close(ids, window, cx)
+        self.confirm_close(ids, later, window, cx)
     }
 
     /// The guard (F-6) for the tabs `ids`, as [`Self::confirm_close_all`].
     fn confirm_close(
         &mut self,
         ids: Vec<TabId>,
+        later: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Task<bool> {
+    ) -> Task<GuardResult> {
         if self.guarding {
-            return Task::ready(false);
+            return Task::ready(GuardResult::Stop);
         }
         let dirty: Vec<TabId> = ids
             .into_iter()
@@ -485,25 +512,26 @@ impl WorkspaceView {
             })
             .collect();
         if dirty.is_empty() {
-            return Task::ready(true);
+            return Task::ready(GuardResult::Close);
         }
         self.guarding = true;
         cx.spawn_in(window, async move |this, cx| {
-            let result = Self::guard_tabs(this.clone(), dirty, cx).await;
+            let result = Self::guard_tabs(this.clone(), dirty, later, cx).await;
             let _ = this.update(cx, |this, _| this.guarding = false);
             result
         })
     }
 
     /// Ask about each tab of `dirty` in turn (F-6). With 2 or more tabs
-    /// left, the dialog also has "Don't Save All".
+    /// left (`later` included), the dialog also has "Don't Save All".
     async fn guard_tabs(
         this: WeakEntity<Self>,
         dirty: Vec<TabId>,
+        later: usize,
         cx: &mut gpui::AsyncWindowContext,
-    ) -> bool {
+    ) -> GuardResult {
         for (ix, id) in dirty.iter().copied().enumerate() {
-            let left = dirty.len() - ix;
+            let left = dirty.len() - ix + later;
             // The tab may be closed or saved meanwhile.
             let asked = this.update_in(cx, |this, window, cx| {
                 let document = this.documents.get(&id)?.clone();
@@ -538,19 +566,19 @@ impl WorkspaceView {
                         document.update(cx, |document, cx| document.save_and_wait(window, cx))
                     });
                     let Ok(saved) = saved else {
-                        return false;
+                        return GuardResult::Stop;
                     };
                     // A dropped sender (the document is gone) is not a save.
                     if !saved.await.unwrap_or(false) {
-                        return false;
+                        return GuardResult::Stop;
                     }
                 }
                 GuardAnswer::DontSave => {}
-                GuardAnswer::DontSaveAll => return true,
-                GuardAnswer::Cancel => return false,
+                GuardAnswer::DontSaveAll => return GuardResult::DropAll,
+                GuardAnswer::Cancel => return GuardResult::Stop,
             }
         }
-        true
+        GuardResult::Close
     }
 
     /// Close the tab `id` now, with no guard. It goes on the ⌘⇧T stack.

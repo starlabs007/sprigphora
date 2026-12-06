@@ -599,7 +599,8 @@ Tabs (T-1, T-2; M1-02, issue #47):
 - Unsaved-changes guard (F-6, M1-03, issue #48): before a dirty document
   closes (⌘W, tab close button, ⌘⇧W, red button, quit), a sheet asks "Do
   you want to save the changes to <name>?": Save, Cancel, Don't Save, and
-  Don't Save All when 2 or more dirty tabs are left. The guard makes each
+  Don't Save All when 2 or more dirty tabs are left (for quit: in all
+  windows not asked yet, and it approves the whole quit). The guard makes each
   tab active before it asks, in tab order; for quit, window by window, the
   active window first. Save of an untitled document shows the save panel.
   Cancel, a cancelled save panel or a failed save stops the whole close or

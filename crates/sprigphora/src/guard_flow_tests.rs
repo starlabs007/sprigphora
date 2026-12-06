@@ -9,7 +9,7 @@ use gpui::{Modifiers, TestAppContext};
 use sprig_ui::strings;
 
 use crate::{
-    app::quit_guard,
+    app::{open_workspace_window, quit_guard},
     tab_flow_tests::{Flow, open},
 };
 
@@ -234,6 +234,43 @@ fn quit_with_dont_save_all_quits_and_writes_nothing(cx: &mut TestAppContext) {
     assert_eq!(result.get(), Some(true));
     assert_eq!(read(&flow, "a.md"), "a\n");
     assert_eq!(read(&flow, "b.md"), "b\n");
+}
+
+#[gpui::test]
+fn quit_with_dont_save_all_covers_all_windows(cx: &mut TestAppContext) {
+    let flow = open(&[("a.md", "a\n")], cx);
+    flow.open_file("a.md", cx);
+    flow.type_text("x", cx);
+    // A second window with one dirty untitled document.
+    let (other, view) = cx
+        .update(|cx| open_workspace_window(None, cx))
+        .expect("the second window opens");
+    let draw = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update(|cx| other.update(cx, |_, window, cx| window.draw(cx).clear(cx)))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    draw(cx);
+    // A new window has no folder: open one, as ⌘N needs a workspace.
+    let folder = flow.root.clone();
+    other
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| view.set_root(folder, window, cx))
+        })
+        .unwrap();
+    draw(cx);
+    cx.simulate_keystrokes(other, "cmd-n");
+    draw(cx);
+    cx.simulate_input(other, "y");
+    draw(cx);
+    assert_eq!(cx.read(|cx| view.read(cx).dirty_count(cx)), 1);
+
+    let result = start_quit(&flow, cx);
+    answer(&flow, strings::DONT_SAVE_ALL, cx);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(result.get(), Some(true));
+    assert_eq!(read(&flow, "a.md"), "a\n");
 }
 
 #[gpui::test]
