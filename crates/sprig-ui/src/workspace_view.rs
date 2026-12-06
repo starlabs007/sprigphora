@@ -182,11 +182,11 @@ impl WorkspaceView {
         });
         // A change of `editor.scroll_sync` in the settings file applies to
         // the window: the user changed it on purpose.
-        let settings = cx.observe_global::<SettingsStore>(|this, cx| {
+        let settings = cx.observe_global_in::<SettingsStore>(window, |this, window, cx| {
             let setting = SettingsStore::global(cx).settings().editor.scroll_sync;
             if setting != this.scroll_sync_setting {
                 this.scroll_sync_setting = setting;
-                this.set_scroll_sync(setting, cx);
+                this.set_scroll_sync(setting, window, cx);
             }
         });
         let scroll_sync = SettingsStore::global(cx).settings().editor.scroll_sync;
@@ -759,12 +759,16 @@ impl WorkspaceView {
 
     /// Turn split-mode scroll sync of this window off or on, in all its
     /// tabs (E-3). The app does not write `settings.json` (F-11).
-    pub fn set_scroll_sync(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub fn set_scroll_sync(&mut self, on: bool, window: &Window, cx: &mut Context<Self>) {
         self.scroll_sync = on;
         for document in self.documents.values() {
             document.update(cx, |document, cx| document.set_scroll_sync(on, cx));
         }
-        self.publish_menu_checks(cx);
+        // The menu bar shows the active window only. An inactive window
+        // publishes when it becomes active (see the activation observer).
+        if window.is_window_active() {
+            self.publish_menu_checks(cx);
+        }
         cx.notify();
     }
 
@@ -794,8 +798,13 @@ impl WorkspaceView {
         }
     }
 
-    fn toggle_scroll_sync(&mut self, _: &ToggleScrollSync, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_scroll_sync(!self.scroll_sync, cx);
+    fn toggle_scroll_sync(
+        &mut self,
+        _: &ToggleScrollSync,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_scroll_sync(!self.scroll_sync, window, cx);
     }
 
     fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {

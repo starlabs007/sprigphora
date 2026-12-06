@@ -249,6 +249,12 @@ fn a_new_tab_gets_the_zoom_of_the_window(cx: &mut TestAppContext) {
 #[gpui::test]
 fn toggle_scroll_sync_stops_and_starts_sync(cx: &mut TestAppContext) {
     let flow = open(&long_text(), cx);
+    // The menu bar shows the active window only.
+    cx.update(|cx| {
+        flow.handle
+            .update(cx, |_, window, _| window.activate_window())
+    })
+    .unwrap();
     flow.keys("cmd-e", cx);
     let before = disk_state(&flow.root);
     let settings = flow.settings_bytes();
@@ -301,4 +307,38 @@ fn a_settings_change_sets_scroll_sync_of_the_window(cx: &mut TestAppContext) {
     assert!(!cx.read(|cx| flow.view.read(cx).scroll_sync()));
     let document = flow.document(cx);
     assert!(!cx.read(|cx| document.read(cx).scroll_sync()));
+}
+
+#[gpui::test]
+fn an_inactive_window_does_not_set_the_scroll_sync_check(cx: &mut TestAppContext) {
+    let flow = open(&long_text(), cx);
+    let (other, other_view) = cx
+        .update(|cx| crate::app::open_workspace_window(None, cx))
+        .expect("the window opens");
+    cx.update(|cx| {
+        flow.handle
+            .update(cx, |_, window, _| window.activate_window())
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let menu_check = |cx: &TestAppContext| cx.read(|cx| cx.global::<MenuChecks>().scroll_sync);
+    assert!(menu_check(cx));
+
+    // The other window turns sync off while it is not active: the menu
+    // still shows the active window.
+    cx.update(|cx| {
+        other.update(cx, |_, window, cx| {
+            other_view.update(cx, |view, cx| view.set_scroll_sync(false, window, cx));
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| other_view.read(cx).scroll_sync()));
+    assert!(menu_check(cx));
+
+    // The other window comes to the front: the menu shows its state.
+    cx.update(|cx| other.update(cx, |_, window, _| window.activate_window()))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!menu_check(cx));
 }
