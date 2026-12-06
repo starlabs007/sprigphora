@@ -1087,3 +1087,19 @@ fn without_measure_all_the_scroll_height_is_estimated(cx: &mut TestAppContext) {
         "{resized}"
     );
 }
+
+#[gpui::test]
+fn a_yaml_block_at_the_end_does_not_move_the_open_place(cx: &mut TestAppContext) {
+    // #73: a metadata block that is not at the start is not front matter,
+    // so it is not the first preview item, and the editor opens at the top.
+    let text = format!("{}\n---\ntitle: A\n---\n", large_text());
+    let flow = open_with_settings(&text, LARGE_FILE_SETTINGS, cx);
+    flow.draw(cx);
+    assert_eq!(flow.mode(cx), ViewMode::Source);
+    let preview = flow.preview(cx);
+    let first = cx.read(|cx| preview.read(cx).document().items[0].lines.start);
+    assert_eq!(first, 0);
+    let document = flow.document(cx);
+    let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+    assert_eq!(cx.read(|cx| editor.read(cx).scroll_y_f64()), 0.);
+}

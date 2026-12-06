@@ -5,19 +5,27 @@ use std::ops::Range;
 
 use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, LinkType, MetadataBlockKind, Parser, Tag,
+    TagEnd,
 };
 
 use crate::autolink::{self, Kind};
 use crate::{
     AlertKind, Align, Block, BlockId, BlockKind, FrontMatter, FrontMatterKind, HeadingRef, Inline,
-    InlineKind, LineIndex, LinkKind, MdDoc, Slugger, options,
+    InlineKind, LineIndex, LinkKind, MdDoc, Slugger, front_matter_options, options,
 };
 
 /// Parse `src` into the block model. `version` is the document version the
 /// text comes from (TDD §6.3); it is copied into the result.
+///
+/// Front matter counts only at the start of `src` (M-10, #73): the text
+/// after it is parsed with no metadata block options.
 pub fn parse(src: &str, version: u64) -> MdDoc {
-    let events = Parser::new_ext(src, options()).into_offset_iter().collect();
-    let (events, autolinks) = autolink::with_autolinks(src, events);
+    let (front_matter, body_start) = front_matter_events(src);
+    let body = &src[body_start..];
+    let events = Parser::new_ext(body, options())
+        .into_offset_iter()
+        .collect();
+    let (events, autolinks) = autolink::with_autolinks(body, events);
     let mut b = Builder {
         src,
         line_index: LineIndex::new(src),
@@ -29,10 +37,14 @@ pub fn parse(src: &str, version: u64) -> MdDoc {
         slugger: Slugger::new(),
         next_id: 0,
     };
+    for (ev, range) in front_matter {
+        b.event(ev, range, None);
+    }
     let mut autolinks = autolinks.into_iter().peekable();
     for (ix, (ev, range)) in events.into_iter().enumerate() {
         let kind = autolinks.next_if(|&(at, _)| at == ix).map(|(_, k)| k);
-        b.event(ev, range, kind);
+        // Body ranges are in `body`; the model has ranges in `src`.
+        b.event(ev, range.start + body_start..range.end + body_start, kind);
     }
     MdDoc {
         version,
@@ -42,6 +54,64 @@ pub fn parse(src: &str, version: u64) -> MdDoc {
         headings: b.headings,
         footnotes: b.footnotes,
     }
+}
+
+/// The UTF-8 byte order mark, if a text still has one.
+const BOM: &str = "\u{feff}";
+
+/// The events of the front matter at the start of `src` (after a BOM),
+/// and the byte offset where the body starts after it. No front matter:
+/// no events, and the body starts at 0.
+///
+/// pulldown-cmark decides what a metadata block is, but it only gets the
+/// text up to the first line that can close one. So a block later in the
+/// file cannot be front matter, and the cost does not grow with the file.
+fn front_matter_events(src: &str) -> (autolink::Events<'_>, usize) {
+    let start = if src.starts_with(BOM) { BOM.len() } else { 0 };
+    let Some(head_end) = front_matter_head_end(&src[start..]) else {
+        return (Vec::new(), 0);
+    };
+    // pulldown-cmark does not skip a BOM: give it the text after it.
+    let head = &src[start..start + head_end];
+    let mut events: autolink::Events<'_> = Parser::new_ext(head, front_matter_options())
+        .into_offset_iter()
+        .collect();
+    let Some((Event::Start(Tag::MetadataBlock(_)), _)) = events.first() else {
+        return (Vec::new(), 0);
+    };
+    let Some(end) = events
+        .iter()
+        .position(|(ev, _)| matches!(ev, Event::End(TagEnd::MetadataBlock(_))))
+    else {
+        return (Vec::new(), 0);
+    };
+    events.truncate(end + 1);
+    for (_, range) in &mut events {
+        *range = range.start + start..range.end + start;
+    }
+    let body_start = events[end].1.end;
+    (events, body_start)
+}
+
+/// If `text` starts with a line of `---` or `+++` (spaces after it are
+/// allowed), the end of the first later line that can close it (`---` or
+/// `...` for YAML, `+++` for TOML, with the line end). Else `None`.
+fn front_matter_head_end(text: &str) -> Option<usize> {
+    let mut lines = text.split_inclusive('\n');
+    let open = lines.next()?.trim_end();
+    let closes: &[&str] = match open {
+        "---" => &["---", "..."],
+        "+++" => &["+++"],
+        _ => return None,
+    };
+    let mut end = text.find('\n')? + 1;
+    for line in lines {
+        end += line.len();
+        if closes.contains(&line.trim_end_matches(['\r', '\n']).trim_end_matches(' ')) {
+            return Some(end);
+        }
+    }
+    None
 }
 
 /// An open element.

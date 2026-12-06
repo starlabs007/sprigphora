@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.23 (preview first frame of large documents §9.1, §11.4, #67) |
+| Status | Draft v0.24 (front matter only at the start §6.1, #73) |
 | Date | 2026-12-05 |
 | Based on | `docs/PRD.md` v0.9 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -262,9 +262,19 @@ each. Live mode (v1.1) will need its own undo in `sprig-document`.
 
 `pulldown-cmark` with: `ENABLE_TABLES`, `ENABLE_FOOTNOTES`,
 `ENABLE_STRIKETHROUGH`, `ENABLE_TASKLISTS`, `ENABLE_GFM` (gives GFM alert
-kinds on block quotes, M-3), `ENABLE_YAML_STYLE_METADATA_BLOCKS` and
-`ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS` (front matter, M-10). Use
-`into_offset_iter()` to get the source byte range of each event.
+kinds on block quotes, M-3). Use `into_offset_iter()` to get the source
+byte range of each event.
+
+Front matter (M-10) is only at the start of the file (after a BOM). The
+metadata options (`ENABLE_YAML_STYLE_METADATA_BLOCKS`,
+`ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS`) make pulldown-cmark accept a
+metadata block on any line, so they are not on for the whole text (#73).
+If the first line is `---` or `+++`, `parse` gives pulldown-cmark, with
+these options, only the text up to the first line that can close the
+block. If that gives a metadata block, it is the front matter. The rest is
+parsed without the options, and its ranges are moved by the offset. A
+`---` block later in the file is a thematic break and text, as on GitHub.
+tree-sitter-md (§7.2) has the same rule.
 
 GFM extended autolinks (M-2): **[Decided] C-10** (spike S-06, issue #7,
 code in `spikes/s06-autolinks/`). pulldown-cmark 0.13.6 does only
