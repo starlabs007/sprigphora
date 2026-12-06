@@ -107,6 +107,8 @@ pub fn init_with(paths: AppPaths, cx: &mut App) {
     gpui_kit::init(cx);
     // Code fence grammars (M-8, TDD §7.3), before the first highlighter.
     sprig_ui::code::init();
+    // Bracket pairs and indent of the Markdown editor (E-7).
+    sprig_ui::editor_commands::init(cx);
     Theme::global_mut(cx).cursor_blink =
         CursorBlink::default().with_idle_timeout(CURSOR_BLINK_IDLE_TIMEOUT);
     // Applies the fonts of the settings to the theme (and syncs it).

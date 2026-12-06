@@ -1715,6 +1715,25 @@ impl DocumentView {
             .debug_selector(|| "editor-pane".into())
             .size_full()
             .capture_action(cx.listener(Self::paste_guard))
+            // Before the editor: list continuation and list indent (E-10).
+            .capture_action(cx.listener(Self::list_enter))
+            .capture_action(cx.listener(Self::list_indent))
+            .capture_action(cx.listener(Self::list_outdent))
+            // Format menu (E-10): enabled only where the editor shows.
+            .on_action(cx.listener(Self::toggle_bold))
+            .on_action(cx.listener(Self::toggle_italic))
+            .on_action(cx.listener(Self::toggle_inline_code))
+            .on_action(cx.listener(Self::insert_link))
+            .on_action(cx.listener(Self::set_heading))
+            .on_action(cx.listener(Self::toggle_bullet_list))
+            .on_action(cx.listener(Self::toggle_numbered_list))
+            .on_action(cx.listener(Self::toggle_task_list))
+            .on_action(cx.listener(Self::toggle_quote))
+            // Enabled only on heading lines: on other lines it would do
+            // nothing.
+            .when(self.selection_has_heading(cx), |pane| {
+                pane.on_action(cx.listener(Self::remove_heading))
+            })
             .bg(cx.theme().background)
             .child(
                 self.hidden_until_placed(

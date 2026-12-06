@@ -10,6 +10,7 @@ pub mod code;
 #[cfg(test)]
 mod code_samples;
 pub mod document_view;
+pub mod editor_commands;
 pub mod file_tree;
 pub mod highlighter;
 pub mod layout;
@@ -24,6 +25,7 @@ pub use document_view::{DocumentEvent, DocumentView, SplitLayout, ViewMode, View
 pub use file_tree::{FileTreeEvent, FileTreeView};
 pub use preview::{PreviewEvent, PreviewView};
 pub use settings::{SettingsProblem, SettingsStore};
+pub use sprig_markdown::commands::MAX_HEADING_LEVEL;
 pub use sprig_workspace::{MAX_CLOSED_TABS, MAX_TAB_NUMBER, TabId};
 pub use theme::ThemeStore;
 pub use workspace_view::{GuardResult, SidebarPanel, WorkspaceView, workspace_name};

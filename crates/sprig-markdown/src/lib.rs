@@ -12,6 +12,7 @@
 
 pub mod autolink;
 mod build;
+pub mod commands;
 mod line_index;
 mod model;
 mod slug;
