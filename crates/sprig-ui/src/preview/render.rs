@@ -54,6 +54,14 @@ const ICON_SIZE_EM: f32 = 1.;
 /// Space between an icon and its label.
 const ICON_GAP_EM: f32 = 0.5;
 
+/// The estimated height of an item with `lines` source lines, before it is
+/// measured (#67): one line of text for each source line, and the space
+/// under the block. Line wraps, heading sizes and box padding are not in
+/// the estimate.
+pub(super) fn estimated_item_height(lines: u32, font_size: Pixels) -> Pixels {
+    font_size * (lines as f32 * LINE_HEIGHT + BLOCK_GAP_EM)
+}
+
 /// Bullet glyphs by list depth; deeper lists use them again from the start.
 /// Not UI text: the glyphs are the same in every language.
 const BULLETS: [&str; 3] = ["•", "◦", "▪"];

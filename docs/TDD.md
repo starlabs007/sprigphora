@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.22 (unsaved-changes guard §8, C-13) |
+| Status | Draft v0.23 (preview first frame of large documents §9.1, §11.4, #67) |
 | Date | 2026-12-05 |
 | Based on | `docs/PRD.md` v0.9 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -713,12 +713,20 @@ Implementation (M0, issue #26), in `sprig-ui/src/preview/`:
   `preview.font_size` with GitHub values (line height 1.5, headings 2 to
   0.85em, code 85 %); the content is at most `preview.content_width` wide
   and centered. The list remeasures when the settings or the theme change.
-- The list measures all blocks (`ListState::measure_all`), not only the
-  visible ones, so the scrollbar has the full height from the first frame.
-  It measures a block once; later frames measure only new blocks. Cost:
-  about 1 ms on the first frame of a 65 KB file (release build). M0-08
-  must update the list with `splice` on edits, so an edit measures only the
-  changed blocks.
+- Up to `MEASURE_ALL_MAX_ITEMS` (3,000) blocks, the list measures all
+  blocks (`ListState::measure_all`), not only the visible ones, so the
+  scrollbar has the full height from the first frame. It measures a block
+  once; later frames measure only new blocks. Cost: about 4 µs per block on
+  the first frame (release build), so at most about 12 ms. An edit updates
+  the list with `splice`, so it measures only the changed blocks.
+- Over the limit (#67), the list measures only the visible blocks. A block
+  that is not measured yet counts with one height hint for all blocks: the
+  average of `source lines × line height + block gap`. gpui has no hint
+  for each item. The hint goes in after the list layout and before the
+  scrollbar reads the height (a `canvas` between the two), so also in the
+  frame where gpui clears the hints for a new width. The estimate has no
+  line wraps: 98 % of the measured height for dense text, about 77 % for
+  normal text, so the thumb gets a little smaller while the user scrolls.
 - Links: ⌘-click only (a plain click does nothing, so text selection can
   come later). Schemes `http`, `https`, `mailto`, `ftp`, `xmpp` open with
   the system; other schemes do nothing. A relative path with a Markdown
@@ -1038,8 +1046,10 @@ Measured in #49 (release build, M-class Mac,
 `crates/sprig-ui/examples/preview_timing.rs`): the preview parse after
 each edit takes about 17 ms per MB for normal text and 55 ms per MB for
 the dense fixture corpus, so at 5 MB 90–340 ms. The first preview frame
-blocks the UI thread (all blocks are measured): 55–70 ms at 5 MB for
-normal text, 0.4–0.8 s for dense text (#67).
+blocked the UI thread while all blocks were measured: 55–70 ms at 5 MB for
+normal text, 0.4–0.8 s for dense text. Since #67 only the visible blocks
+are measured over 3,000 blocks: the first frame is under 1 ms at 1–20 MB,
+an edit frame 1–2.5 ms (`SPRIG_MEASURE_ALL=1` gives the old numbers).
 
 ### 11.5 Measure
 
