@@ -10,8 +10,9 @@ use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType};
 use sprig_ui::{
     actions::{
         About, CloseTab, CloseWindow, CycleViewMode, Hide, HideOthers, Minimize, NewFile, NextTab,
-        OpenFolder, OpenSettings, PreviousTab, Quit, ReopenClosedTab, Save, SaveAs, ShowAll,
-        ShowDefaultSettings, ShowHelp, SwapSplitSides, ToggleFullScreen, ToggleSidebar, Zoom,
+        OpenFolder, OpenSettings, PreviousTab, Quit, RefreshPreview, ReopenClosedTab, Save, SaveAs,
+        ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides, ToggleFullScreen, ToggleSidebar,
+        Zoom,
     },
     strings,
 };
@@ -59,6 +60,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action(strings::MENU_TOGGLE_SIDEBAR, ToggleSidebar),
             MenuItem::action(strings::MENU_CYCLE_VIEW_MODE, CycleViewMode),
             MenuItem::action(strings::MENU_SWAP_SPLIT_SIDES, SwapSplitSides),
+            MenuItem::action(strings::MENU_REFRESH_PREVIEW, RefreshPreview),
             MenuItem::separator(),
             MenuItem::action(strings::MENU_TOGGLE_FULL_SCREEN, ToggleFullScreen),
         ]),

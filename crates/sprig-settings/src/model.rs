@@ -34,6 +34,9 @@ pub const DEFAULT_LINE_NUMBERS: bool = true;
 /// Default: in a split mode, the editor and the preview scroll together
 /// (E-3).
 pub const DEFAULT_SCROLL_SYNC: bool = true;
+/// Default: the editor colors the Markdown source (M-7). Off: plain text in
+/// one color, in all modes (owner decision on #49).
+pub const DEFAULT_MARKDOWN_HIGHLIGHTING: bool = true;
 
 /// Default preview font: the system font.
 pub const DEFAULT_PREVIEW_FONT_FAMILY: &str = SYSTEM_FONT;
@@ -48,6 +51,21 @@ pub const DEFAULT_PREVIEW_CONTENT_WIDTH: f32 = MAX_CONTENT_WIDTH;
 pub const MIN_CONTENT_WIDTH: f32 = 200.;
 /// Largest preview content width in points: wider than any screen.
 pub const MAX_CONTENT_WIDTH: f32 = 10_000.;
+
+/// Bytes in one MB of the large-file limits.
+pub const BYTES_PER_MB: u64 = 1024 * 1024;
+
+/// Default size in MB above which a file opens in Source mode and the
+/// preview updates only on save or Refresh Preview (TDD §11.4, P-3). At
+/// 5 MB a preview parse takes 90–340 ms (issue #49 measurement), too slow
+/// for each edit.
+pub const DEFAULT_PREVIEW_ON_SAVE_MB: u32 = 5;
+/// Default size in MB above which the editor shows no inline Markdown
+/// styles, only block styles (TDD §11.4, P-3).
+pub const DEFAULT_PLAIN_SOURCE_MB: u32 = 10;
+/// Large-file limits that the settings accept, in MB. Below 1 MB, normal
+/// files lose features; above 100 MB, the limits do nothing useful.
+pub const LARGE_FILE_MB_RANGE: RangeInclusive<u32> = 1..=100;
 
 /// Font sizes that the settings accept, in points. Smaller text cannot be
 /// read; larger text does not fit a line of the smallest pane.
@@ -69,6 +87,8 @@ pub struct Settings {
     pub editor: EditorSettings,
     /// The rendered preview (A-9).
     pub preview: PreviewSettings,
+    /// Features that turn off for large files (TDD §11.4, P-3).
+    pub large_files: LargeFileSettings,
 }
 
 /// Appearance of the app (A-2).
@@ -146,6 +166,9 @@ pub struct EditorSettings {
     /// In a split mode, scroll the preview with the editor and the editor
     /// with the preview (E-3).
     pub scroll_sync: bool,
+    /// Color the Markdown source (M-7). Off: plain text in one color, and
+    /// [`LargeFileSettings::plain_source_mb`] does nothing.
+    pub markdown_highlighting: bool,
 }
 
 impl Default for EditorSettings {
@@ -156,6 +179,7 @@ impl Default for EditorSettings {
             soft_wrap: DEFAULT_SOFT_WRAP,
             line_numbers: DEFAULT_LINE_NUMBERS,
             scroll_sync: DEFAULT_SCROLL_SYNC,
+            markdown_highlighting: DEFAULT_MARKDOWN_HIGHLIGHTING,
         }
     }
 }
@@ -185,6 +209,42 @@ impl Default for PreviewSettings {
     }
 }
 
+/// Limits for large files, in MB (TDD §11.4, P-3). The two limits are
+/// independent: either one can be the smaller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LargeFileSettings {
+    /// Above this size, a file opens in Source mode, and in Read or Split
+    /// mode the preview updates only on save or Refresh Preview.
+    #[serde(deserialize_with = "large_file_mb")]
+    pub preview_on_save_mb: u32,
+    /// Above this size, the editor shows block styles only, no inline
+    /// styles.
+    #[serde(deserialize_with = "large_file_mb")]
+    pub plain_source_mb: u32,
+}
+
+impl LargeFileSettings {
+    /// True if a file of `bytes` gets its preview only on save.
+    pub fn preview_on_save(&self, bytes: u64) -> bool {
+        bytes > u64::from(self.preview_on_save_mb) * BYTES_PER_MB
+    }
+
+    /// True if a file of `bytes` gets no inline Markdown styles.
+    pub fn plain_source(&self, bytes: u64) -> bool {
+        bytes > u64::from(self.plain_source_mb) * BYTES_PER_MB
+    }
+}
+
+impl Default for LargeFileSettings {
+    fn default() -> Self {
+        Self {
+            preview_on_save_mb: DEFAULT_PREVIEW_ON_SAVE_MB,
+            plain_source_mb: DEFAULT_PLAIN_SOURCE_MB,
+        }
+    }
+}
+
 // The checks below run inside the JSON parser, so an error gets the line and
 // column of the bad value (K-2).
 
@@ -206,12 +266,16 @@ fn content_width<'de, D: Deserializer<'de>>(de: D) -> Result<f32, D::Error> {
     in_range(de, CONTENT_WIDTH_RANGE, "content width")
 }
 
-fn in_range<'de, D: Deserializer<'de>>(
-    de: D,
-    range: RangeInclusive<f32>,
-    what: &str,
-) -> Result<f32, D::Error> {
-    let value = f32::deserialize(de)?;
+fn large_file_mb<'de, D: Deserializer<'de>>(de: D) -> Result<u32, D::Error> {
+    in_range(de, LARGE_FILE_MB_RANGE, "large-file limit (MB)")
+}
+
+fn in_range<'de, D, T>(de: D, range: RangeInclusive<T>, what: &str) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + PartialOrd + std::fmt::Display,
+{
+    let value = T::deserialize(de)?;
     if !range.contains(&value) {
         return Err(D::Error::custom(format!(
             "the {what} must be from {} to {}, not {value}",

@@ -10,13 +10,18 @@ repository.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui-base.workspace = true
-gpui-component.workspace = true
+# `tree-sitter`: the editor reads the `editor.*` theme keys (TDD §12.1).
+# YAML and TOML: front matter colors in the editor (M-10). The fence
+# languages come in M1-05 (M-8, C-4).
+gpui-component = { workspace = true, features = ["tree-sitter-yaml", "tree-sitter-toml"] }
 gpui-kit.workspace = true
 sprig-workspace.workspace = true
 sprig-settings.workspace = true
 sprig-theme.workspace = true
 sprig-markdown.workspace = true
+sprig-highlight.workspace = true
 sprig-document.workspace = true
+ropey.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 

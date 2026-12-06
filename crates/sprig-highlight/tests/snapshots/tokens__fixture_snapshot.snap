@@ -1,0 +1,120 @@
+---
+source: crates/sprig-highlight/tests/tokens.rs
+expression: "dump(&text, &runs(&text))"
+---
+0..26 "---\ntitle: All tokens\n---\n" front_matter
+27..28 "#" heading.1.marker
+29..44 "Heading 1 with " heading.1.text
+44..45 "*" heading.1.text < emphasis < syntax.marker
+45..53 "emphasis" heading.1.text < emphasis
+53..54 "*" heading.1.text < emphasis < syntax.marker
+56..58 "##" heading.2.marker
+59..68 "Heading 2" heading.2.text
+70..73 "###" heading.3.marker
+74..83 "Heading 3" heading.3.text
+85..89 "####" heading.4.marker
+90..99 "Heading 4" heading.4.text
+101..106 "#####" heading.5.marker
+107..116 "Heading 5" heading.5.text
+118..124 "######" heading.6.marker
+125..134 "Heading 6" heading.6.text
+136..145 "Setext 1\n" heading.1.text
+145..153 "========" heading.1.marker
+155..164 "Setext 2\n" heading.2.text
+164..172 "--------" heading.2.marker
+184..185 "*" emphasis < syntax.marker
+185..193 "emphasis" emphasis
+193..194 "*" emphasis < syntax.marker
+196..198 "**" strong < syntax.marker
+198..204 "strong" strong
+204..206 "**" strong < syntax.marker
+208..210 "~~" strikethrough < syntax.marker
+210..216 "strike" strikethrough
+216..218 "~~" strikethrough < syntax.marker
+220..221 "`" code.inline < syntax.marker
+221..225 "code" code.inline
+225..226 "`" code.inline < syntax.marker
+230..232 "\\*" escape
+244..249 "&amp;" escape
+260..263 "  \n" syntax.marker
+265..266 "[" syntax.marker
+266..270 "link" link.text
+270..272 "](" syntax.marker
+272..291 "https://example.com" link.url
+292..299 "\"Title\"" link.title
+299..300 ")" syntax.marker
+304..305 "[" syntax.marker
+305..308 "ref" link.text
+308..309 "]" syntax.marker
+309..316 "[label]" link.url
+321..342 "<https://example.com>" link.url
+357..360 "<b>" html
+371..375 "</b>" html
+378..380 "![" image < syntax.marker
+380..388 "An image" image < image.alt
+388..390 "](" image < syntax.marker
+390..406 "images/sprig.png" image < link.url
+406..407 " " image
+407..420 "\"Image title\"" image < link.title
+420..421 ")" image < syntax.marker
+423..425 "- " list.marker
+457..458 "*" emphasis < syntax.marker
+458..467 "emphasis\n" emphasis
+469..475 "across" emphasis
+475..476 "*" emphasis < syntax.marker
+483..486 "1. " list.marker
+499..501 "- " list.marker
+501..504 "[ ]" task.open
+515..517 "- " list.marker
+517..520 "[x]" task.done
+532..534 "> " quote < quote.marker
+534..547 "A quote with " quote
+547..549 "**" quote < strong < syntax.marker
+549..556 "strong\n" quote < strong
+556..558 "> " quote < quote.marker
+558..564 "across" quote < strong
+564..566 "**" quote < strong < syntax.marker
+566..574 " lines.\n" quote
+575..577 "> " quote < quote.marker
+577..578 "[" quote < syntax.marker
+578..583 "!NOTE" quote < link.text < alert.label
+583..584 "]" quote < syntax.marker
+584..585 "\n" quote
+585..587 "> " quote < quote.marker
+587..597 "An alert.\n" quote
+612..613 "[" syntax.marker
+613..615 "^1" link.text < footnote
+615..616 "]" syntax.marker
+619..620 "[" syntax.marker
+620..622 "^1" link.text < footnote
+622..623 "]" syntax.marker
+640..647 "[label]" link.text
+649..668 "https://example.com" link.url
+669..682 "\"Label title\"" link.title
+684..685 "|" table.header < table.pipe
+685..691 " Left " table.header
+691..692 "|" table.header < table.pipe
+692..699 " Right " table.header
+699..700 "|" table.header < table.pipe
+701..702 "|" table.delimiter < table.pipe
+702..708 " :--- " table.delimiter
+708..709 "|" table.delimiter < table.pipe
+709..716 " ----: " table.delimiter
+716..717 "|" table.delimiter < table.pipe
+718..719 "|" table.pipe
+720..721 "*" emphasis < syntax.marker
+721..722 "a" emphasis
+722..723 "*" emphasis < syntax.marker
+725..726 "|" table.pipe
+727..728 "`" code.inline < syntax.marker
+728..729 "b" code.inline
+729..730 "`" code.inline < syntax.marker
+733..734 "|" table.pipe
+736..739 "```" code.block < syntax.marker
+739..743 "rust" code.block < code.info
+743..757 "\nfn main() {}\n" code.block
+757..760 "```" code.block < syntax.marker
+760..761 "\n" code.block
+762..781 "    indented code\n\n" code.block
+781..806 "<div>\nHTML block\n</div>\n\n" html
+806..810 "***\n" syntax.marker
