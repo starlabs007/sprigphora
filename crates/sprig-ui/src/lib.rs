@@ -23,4 +23,4 @@ pub use preview::{PreviewEvent, PreviewView};
 pub use settings::{SettingsProblem, SettingsStore};
 pub use sprig_workspace::{MAX_CLOSED_TABS, MAX_TAB_NUMBER, TabId};
 pub use theme::ThemeStore;
-pub use workspace_view::{SidebarPanel, WorkspaceView, workspace_name};
+pub use workspace_view::{GuardResult, SidebarPanel, WorkspaceView, workspace_name};

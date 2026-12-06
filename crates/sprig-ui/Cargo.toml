@@ -21,6 +21,7 @@ sprig-theme.workspace = true
 sprig-markdown.workspace = true
 sprig-highlight.workspace = true
 sprig-document.workspace = true
+futures-channel.workspace = true
 ropey.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

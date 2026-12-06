@@ -6917,6 +6917,7 @@ name = "sprig-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures-channel",
  "gpui-base",
  "gpui-component",
  "gpui-kit",
@@ -6952,6 +6953,7 @@ dependencies = [
  "gpui-base",
  "gpui-kit",
  "gpui-pre",
+ "objc2 0.6.5",
  "ropey",
  "sprig-settings",
  "sprig-theme",

@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.21 (large files §11.4, parse budget §7.2) |
+| Status | Draft v0.22 (unsaved-changes guard §8, C-13) |
 | Date | 2026-12-05 |
 | Based on | `docs/PRD.md` v0.9 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -596,8 +596,20 @@ Tabs (T-1, T-2; M1-02, issue #47):
 - Own tab bar (not gpui-component `TabBar`: its tabs do not shrink and have
   no tooltip). Tabs shrink from `TAB_MAX_WIDTH` to `TAB_MIN_WIDTH`, then the
   bar scrolls; the active tab is scrolled into view.
-- Until the unsaved-changes guard (F-6, M1-03), ⌘W does not close a dirty
-  tab, and the status bar says why.
+- Unsaved-changes guard (F-6, M1-03, issue #48): before a dirty document
+  closes (⌘W, tab close button, ⌘⇧W, red button, quit), a sheet asks "Do
+  you want to save the changes to <name>?": Save, Cancel, Don't Save, and
+  Don't Save All when 2 or more dirty tabs are left (for quit: in all
+  windows not asked yet, and it approves the whole quit). The guard makes each
+  tab active before it asks, in tab order; for quit, window by window, the
+  active window first. Save of an untitled document shows the save panel.
+  Cancel, a cancelled save panel or a failed save stops the whole close or
+  quit. `DocumentView::save_and_wait` gives `true` when the save chain
+  (panel, alerts, write) ends with no unsaved changes. The window close
+  uses `on_window_should_close`; quit (⌘Q, app menu) runs
+  `app::quit_guard` before `cx.quit()`. Dock ▸ Quit, logout and restart:
+  C-13. The save-conflict alert (§5.4: Overwrite, Reload, Cancel) is the
+  guard for its Reload; the M1-09 Reload calls the guard.
 - Save As onto a file that another tab shows asks first; a yes closes that
   tab after the write. A dirty other tab is not replaced.
 - A tab that stops drawing while it has the focus (a ⌘-click on a link
@@ -1215,7 +1227,8 @@ Example flows (one test each, at minimum):
 3. External change, clean buffer → reload, cursor kept.
 4. External change, dirty buffer → bar shows → each choice does the right
    thing.
-5. Close dirty tab / quit → guard shows (F-6).
+5. Close dirty tab / window / quit → guard shows (F-6,
+   `guard_flow_tests.rs`).
 6. Mode cycle ⌘E, swap ⌥⌘E, divider drag and reset.
 7. Scroll sync both ways.
 8. Quick Open, workspace search stream and open at match.
@@ -1373,6 +1386,7 @@ These choices were accepted on 2026-12-03.
 | C-10 | GFM extended autolinks (M-2) | (a) own pass on `Text` runs in `sprig-markdown`, GFM rules on source bytes; (b) `linkify` crate on the same runs; (c) other parser with GFM autolinks (`comrak`) | (a), from spike S-06: pulldown-cmark 0.13.6 has no extended autolinks. (a) passes all 11 GFM spec examples, keeps exact source ranges, costs about 3 ms at 1 MB, no new dependency. (b) does not follow GFM (8/24 cases wrong). (c) would move the whole block model and C-2 off pulldown-cmark for one feature. |
 | C-11 | How do screenshot tests capture pixels (§13.5)? | (a) offscreen through gpui: `HeadlessAppContext` + Metal headless renderer; (b) real window, `Window::render_to_image`; (c) real window, CoreGraphics / `screencapture` / ScreenCaptureKit | (a), from spike S-07: real Metal and CoreText pixels, same as a real window, deterministic, no window server and no TCC permission. (b) works but needs a GUI session. (c) gives NULL or blank images without Screen Recording permission. Checked on GitHub-hosted `macos-15` and `macos-latest` runners: works, stable, dev-Mac goldens pass. |
 | C-12 | Cursor blink and idle CPU (P-8) | (a) gpui-component default: blink every 500 ms forever; (b) blink, stop 5 s after the last activity (`CursorBlink::with_idle_timeout`); (c) no blink (`CursorBlink::steady()`) | (b), from spike S-08: (a) draws 2 frames/s and uses 1.3–1.7% CPU when idle, also when the window is not active. (b) and (c) are 0.01% CPU, 0 frames/s. (b) keeps the blink that users expect while they work. Public API, no patch. |
+| C-13 | Quit guard (F-6) for Dock ▸ Quit, logout and restart | (a) add `applicationShouldTerminate:` to gpui's `GPUIApplicationDelegate` class at run time (objc2, `sprigphora/src/terminate.rs`); (b) guard only ⌘Q and the app menu, known limit | (a), owner choice on #48: gpui 0.3.15 has no cancellable quit hook (`on_app_quit` cannot cancel). The method answers `NSTerminateLater`, runs the guard, then `replyToApplicationShouldTerminate:`. If a newer gpui adds the method, ours is not added and a warning is logged: check F-6 again on each gpui update. |
 
 ## 15. Seams for v1.1
 

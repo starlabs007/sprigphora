@@ -265,9 +265,19 @@ pub const MENU_PREVIOUS_TAB: &str = "Show Previous Tab";
 
 /// Tab bar: tooltip of the close button of a tab.
 pub const CLOSE_TAB: &str = "Close Tab";
-/// Status bar: ⌘W did not close the tab, because it has unsaved changes.
-/// The unsaved-changes guard (F-6) comes in M1-03.
-pub const CLOSE_TAB_BLOCKED: &str = "Save the changes before you close this tab.";
+/// Unsaved-changes dialog (F-6): before a document with unsaved changes
+/// closes. `name` is the file name, or "Untitled".
+pub fn save_changes(name: &str) -> String {
+    format!("Do you want to save the changes to \u{201C}{name}\u{201D}?")
+}
+/// Dialog detail of [`save_changes`].
+pub const SAVE_CHANGES_DETAIL: &str = "Your changes are lost if you don\u{2019}t save them.";
+/// Dialog button: save, then close.
+pub const SAVE: &str = "Save";
+/// Dialog button: close and drop the changes.
+pub const DONT_SAVE: &str = "Don\u{2019}t Save";
+/// Dialog button: close all documents and drop all their changes.
+pub const DONT_SAVE_ALL: &str = "Don\u{2019}t Save All";
 
 /// Status bar: the number of words in the rendered text (PRD §6).
 pub fn word_count(words: usize) -> String {
