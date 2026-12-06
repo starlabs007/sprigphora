@@ -388,6 +388,17 @@ mod tests {
     }
 
     #[test]
+    fn front_matter_only_at_the_start() {
+        // #73: the same rule as the preview model (sprig-markdown).
+        for text in [
+            "Text.\n\n---\ntitle: A\n---\n",
+            "Text.\n\n+++\ntitle = \"A\"\n+++\n",
+        ] {
+            assert!(embedded(&tree(text), 0..text.len()).is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
     fn the_cache_keeps_inline_results() {
         let text = "Some *text*.\n\nMore *text*.\n";
         let tree = tree(text);

@@ -6,14 +6,17 @@ mod common;
 use common::{Link, links_in};
 use pulldown_cmark::Parser;
 use sprig_markdown::autolink::{Kind, find_autolinks};
-use sprig_markdown::{LinkKind, options, parse};
+use sprig_markdown::{LinkKind, front_matter_options, parse};
 
 /// The version passed to `parse`; not used by these checks.
 const VERSION: u64 = 0;
 
-/// `(source text, href, kind)` of each autolink, from the scanner.
+/// `(source text, href, kind)` of each autolink, from the scanner. With
+/// the metadata block options, so a front matter at the start is one.
 fn links(src: &str) -> Vec<(&str, String, Kind)> {
-    let events: Vec<_> = Parser::new_ext(src, options()).into_offset_iter().collect();
+    let events: Vec<_> = Parser::new_ext(src, front_matter_options())
+        .into_offset_iter()
+        .collect();
     find_autolinks(src, &events)
         .into_iter()
         .map(|l| (&src[l.range.clone()], l.href, l.kind))
