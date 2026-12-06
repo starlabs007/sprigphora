@@ -1062,7 +1062,16 @@ How it works (M1-04):
   nothing, so small files do not flash. The spinner icon is
   `LoaderCircle` (`LOADING_ICON`): the default icon has 8 equal rays, so
   its turn is hard to see. The tab shows the name of the file that loads
-  from the start of the load.
+  from the start of the load. When the load ends, one frame shows the
+  indicator without its spinners, and the file shows in the next frame:
+  the first editor layout of a large file stops all drawing for a short
+  time, and a spinner that stops looks like a hang.
+- A large file (over `preview_on_save_mb`) has no soft wrap, whatever the
+  `editor.soft_wrap` setting is. The wrap of all its lines runs in the
+  first editor layout and stops all drawing (#74; 10 MB: 139 → 67 ms,
+  60 MB: 500 → 98 ms, release build). Soft wrap goes off before the new
+  text goes into the editor, because a change of soft wrap wraps the text
+  that is there at once.
 
 Measured in #49 (release build, M-class Mac,
 `crates/sprig-ui/examples/preview_timing.rs`): the preview parse after

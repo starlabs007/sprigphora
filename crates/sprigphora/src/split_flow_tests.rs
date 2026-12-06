@@ -1120,6 +1120,26 @@ impl Flow {
         });
     }
 
+    /// Run the callbacks for the next frame, as the display link does.
+    fn next_frame(&self, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            self.handle
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap()
+        });
+    }
+
+    /// Which loading spinners show: pane, tab (#74).
+    fn loading_spinners(&self, cx: &TestAppContext) -> [bool; 2] {
+        ["loading-spinner", "tab-loading-0"]
+            .map(|selector| self.visual(cx).debug_bounds(selector).is_some())
+    }
+
+    fn soft_wraps(&self, cx: &TestAppContext) -> bool {
+        let document = self.document(cx);
+        cx.read(|cx| document.read(cx).soft_wraps())
+    }
+
     /// Which loading indicators show: pane, tab, status bar (#74).
     fn loading_indicators(&self, cx: &TestAppContext) -> [bool; 3] {
         ["loading", "tab-loading-0", "status-loading"]
@@ -1143,8 +1163,18 @@ fn a_slow_load_shows_the_loading_indicator(cx: &mut TestAppContext) {
     });
     flow.draw_only(cx);
     assert_eq!(flow.loading_indicators(cx), [true; 3]);
+    assert_eq!(flow.loading_spinners(cx), [true; 2]);
 
-    // The load ends: the indicators go away.
+    // The load ends. One frame shows the indicator without the spinners: the
+    // first layout of a large file stops all drawing for a short time, and a
+    // spinner that stops looks like a hang.
+    flow.draw(cx);
+    assert!(cx.read(|cx| document.read(cx).path().is_none()));
+    assert_eq!(flow.loading_indicators(cx), [true, false, true]);
+    assert_eq!(flow.loading_spinners(cx), [false; 2]);
+
+    // The file shows in the next frame: the indicators go away.
+    flow.next_frame(cx);
     flow.draw(cx);
     assert!(!cx.read(|cx| document.read(cx).is_loading(cx)));
     assert_eq!(flow.loading_indicators(cx), [false; 3]);
@@ -1197,6 +1227,22 @@ fn a_large_file_shows_before_its_preview_is_parsed(cx: &mut TestAppContext) {
     // The preview gets the parse when it shows.
     flow.keys("cmd-e", cx);
     assert!(!flow.preview_items(cx).is_empty());
+}
+
+#[gpui::test]
+fn a_large_file_has_no_soft_wrap(cx: &mut TestAppContext) {
+    // #74: the wrap of all lines of a large file stops all drawing in the
+    // first editor layout.
+    let flow = open_with_settings(&large_text(), LARGE_FILE_SETTINGS, cx);
+    assert_eq!(flow.mode(cx), ViewMode::Source);
+    assert!(!flow.soft_wraps(cx));
+}
+
+#[gpui::test]
+fn a_small_file_has_soft_wrap(cx: &mut TestAppContext) {
+    let flow = open_with_settings(&long_text(), LARGE_FILE_SETTINGS, cx);
+    flow.keys("cmd-e", cx);
+    assert!(flow.soft_wraps(cx));
 }
 
 #[gpui::test]

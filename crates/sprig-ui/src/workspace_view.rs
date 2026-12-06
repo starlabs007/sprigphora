@@ -921,7 +921,7 @@ impl WorkspaceView {
         let theme = cx.theme();
         let doc = document.read(cx);
         let dirty = doc.is_dirty();
-        let loading = doc.is_loading(cx);
+        let loading = doc.shows_spinner(cx);
         let tooltip: Option<SharedString> = doc
             .path()
             .map(|path| path.to_string_lossy().into_owned().into());
