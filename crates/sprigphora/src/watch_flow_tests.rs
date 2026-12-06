@@ -362,9 +362,9 @@ fn deleted_file_shows_in_the_tab_and_save_creates_it(cx: &mut TestAppContext) {
     assert_eq!(flow.editor_text(cx), TEXT, "the text stays");
     assert!(!flow.dirty(cx));
     assert!(flow.shows("save-button", cx), "Save creates the file again");
-    assert!(flow.shows("disk-save", cx), "the bar has its own Save");
+    assert!(!flow.shows("disk-save", cx), "only the title bar has Save");
 
-    flow.click("disk-save", cx);
+    flow.click("save-button", cx);
     assert_eq!(fs::read_to_string(flow.path()).unwrap(), TEXT);
     assert_eq!(flow.notice(cx), None);
     assert!(!flow.shows("tab-deleted-0", cx));
@@ -523,7 +523,6 @@ fn deleted_read_only_file_has_no_save_button(cx: &mut TestAppContext) {
     assert_eq!(flow.notice(cx), Some(DiskNotice::Deleted));
     assert!(!flow.shows("save-button", cx));
     assert!(flow.shows("disk-bar", cx));
-    assert!(!flow.shows("disk-save", cx));
 }
 
 /// A batch waits for the rescan reads of the batch before it, so an older

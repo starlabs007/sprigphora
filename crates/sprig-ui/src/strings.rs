@@ -271,8 +271,8 @@ pub const DISCARD: &str = "Discard";
 /// Bar button: keep the text in the tab; a save overwrites the file.
 pub const KEEP_MINE: &str = "Keep Mine";
 /// Bar in a tab whose file was deleted or moved away (TDD §8.3 step 6).
-/// The bar's Save button creates the file again.
-pub const DELETED_ON_DISK_BAR: &str = "This file was deleted on disk.";
+/// The title bar Save button shows for it.
+pub const DELETED_ON_DISK_BAR: &str = "This file was deleted on disk. Save creates it again.";
 /// Tab tooltip: the file of the tab is gone.
 pub const DELETED_ON_DISK: &str = "Deleted on disk";
 

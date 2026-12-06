@@ -92,7 +92,7 @@ pub mod icons {
     pub const REPLACE_ALL: IconName = IconName::ReplaceAll;
     /// Find bar: close.
     pub const FIND_CLOSE: IconName = IconName::Close;
-    /// Save button of the title bar and of the disk bar (F-4, #54).
+    /// Save button of the title bar (F-4, #54).
     pub const SAVE: IconName = IconName::Save;
 
     /// All of them, for the test.

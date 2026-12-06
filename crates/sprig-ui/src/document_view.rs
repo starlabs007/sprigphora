@@ -42,7 +42,6 @@ use sprig_document::{
 use sprig_settings::LargeFileSettings;
 
 use crate::{
-    assets::icons,
     find_bar::{FindBar, FindBarEvent, FindMemory},
     highlighter, layout,
     preview::{Item, LoadedFile, PreviewDoc, PreviewEvent, PreviewView, load_file, parse_preview},
@@ -2207,19 +2206,8 @@ impl DocumentView {
         // keep their own colors.
         let message = |text: &'static str| div().flex_1().text_color(theme.warning).child(text);
         Some(match notice {
-            DiskNotice::Deleted => {
-                bar.child(message(strings::DELETED_ON_DISK_BAR))
-                    .when(!self.is_read_only(), |bar| {
-                        bar.child(
-                            Button::new("disk-save")
-                                .debug_selector(|| "disk-save".into())
-                                .small()
-                                .icon(icons::SAVE)
-                                .label(strings::SAVE_BUTTON)
-                                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                        )
-                    })
-            }
+            // Save is the title bar button (owner: no second one here).
+            DiskNotice::Deleted => bar.child(message(strings::DELETED_ON_DISK_BAR)),
             DiskNotice::Changed(_) => bar
                 .child(message(strings::CHANGED_ON_DISK_BAR))
                 .child(
