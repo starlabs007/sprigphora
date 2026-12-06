@@ -371,7 +371,9 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
   the editor pane, so they are enabled only where the editor shows.
   Remove Heading has its handler only while a line that the selection
   touches is a heading (`commands::has_heading_line`, checked on each
-  render; a selection over more than `MAX_HEADING_CHECK_LINES` (1,000)
+  render; it skips fences in the selected lines, but does not see a fence
+  that opens above them, because that needs a scan from the text start: then
+  it is enabled, and the command changes nothing; a selection over more than `MAX_HEADING_CHECK_LINES` (1,000)
   lines is not checked and enables it). The limit keeps the check under 5 %
   of a frame: about 75 ns per line against about 1.7 ms per frame (release,
   `sprig-ui/examples/heading_check_timing.rs`; 1,000 lines 4 %, 2,000 lines
@@ -379,6 +381,10 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
   Tab and ⇧Tab are `capture_action`s on the editor pane: in a list item they
   edit and stop propagation; else `Input` does its usual work. They do
   nothing in a fenced code block (a scan of the fences from the text start).
+  Heading and list commands also skip lines of fenced code; Quote takes
+  them (a quote can hold a code block). An inline command removes the
+  markers around the selection only when they belong to one span (in
+  `*foo* bar *baz*`, Italic on ` bar ` wraps it).
   Tab nests the item under the item above at the same level (indent = that
   item's text column); ⇧Tab moves it to its parent's column. Child lines
   move with it. A first item does not move (an indent of its own marker,

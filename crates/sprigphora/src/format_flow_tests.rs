@@ -435,3 +435,19 @@ fn format_keys_in_the_find_field_leave_the_editor_alone(cx: &mut TestAppContext)
         assert_eq!(flow.text(cx), "- one two\n", "after {keys}");
     }
 }
+
+/// A `#` comment in fenced code is no heading (#80 review).
+#[gpui::test]
+fn remove_heading_leaves_fenced_code(cx: &mut TestAppContext) {
+    let text = "```bash\n# install\n```\n";
+    let flow = open(text.as_bytes(), cx);
+    // The selection holds the fence: disabled.
+    flow.select(0..text.len(), cx);
+    assert!(!flow.can_remove_heading(cx));
+    // The cursor on the comment only: the fence above is not seen, so it is
+    // enabled (TDD §7.1), but the command changes nothing.
+    flow.select(10..10, cx);
+    assert!(flow.can_remove_heading(cx));
+    flow.keys("alt-cmd-0", cx);
+    assert_eq!(flow.text(cx), text);
+}

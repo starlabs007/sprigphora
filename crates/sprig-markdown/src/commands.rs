@@ -148,9 +148,21 @@ pub fn toggle_inline(text: &str, selection: Range<usize>, style: InlineStyle) ->
     let c = marker.as_bytes()[0];
     let Range { start: s, end: e } = selection;
 
-    // Markers just outside the selection.
-    let outside = run_before(text, s, c).min(run_after(text, e, c));
-    if style.is_on(outside) {
+    // The two markers must belong together: no marker run of this style in
+    // the text between them (`**a** and **b**` is two spans).
+    let paired = |content: &str| !runs(content, c).any(|n| style.is_on(n));
+    // Markers just outside the selection. The one before must open a span:
+    // an even number of marker runs of this style before it on the line
+    // (in `*foo* bar *baz*`, the `*` before ` bar ` closes `*foo*`).
+    let before = run_before(text, s, c);
+    let line_start = text[..s - before].rfind('\n').map_or(0, |i| i + 1);
+    let opens = runs(&text[line_start..s - before], c)
+        .filter(|n| style.is_on(*n))
+        .count()
+        % 2
+        == 0;
+    let outside = before.min(run_after(text, e, c));
+    if style.is_on(outside) && opens && paired(&text[s..e]) {
         return TextEdit {
             range: s - m..e + m,
             text: text[s..e].to_owned(),
@@ -161,9 +173,6 @@ pub fn toggle_inline(text: &str, selection: Range<usize>, style: InlineStyle) ->
     let inner = &text[s..e];
     let at_start = run_after(inner, 0, c);
     let at_end = run_before(inner, inner.len(), c);
-    // The two markers must belong together: no marker run of this style in
-    // the text between them (`**a** and **b**` is two spans).
-    let paired = |content: &str| !runs(content, c).any(|n| style.is_on(n));
     if at_start + at_end <= inner.len()
         && style.is_on(at_start.min(at_end))
         && inner.len() > m
@@ -225,10 +234,24 @@ pub fn apply_line_command(
     selection: Range<usize>,
     command: LineCommand,
 ) -> Option<TextEdit> {
-    let lines = selected_lines(text, &selection);
-    let all_blank = lines.iter().all(Line::is_blank);
+    let all_lines = selected_lines(text, &selection);
+    // Lines of fenced code are code: no heading or list marker goes in
+    // them. Quote takes them too: a quote can hold a code block.
+    let mut fences = Fences::at(text, all_lines.first()?.start);
+    let code: Vec<bool> = all_lines.iter().map(|l| fences.line(l.text)).collect();
+    let lines: Vec<&Line> = if command == LineCommand::Quote {
+        all_lines.iter().collect()
+    } else {
+        all_lines
+            .iter()
+            .zip(&code)
+            .filter_map(|(l, code)| (!code).then_some(l))
+            .collect()
+    };
+    let all_blank = lines.iter().all(|l| l.is_blank());
     let targets: Vec<&Line> = lines
         .iter()
+        .copied()
         .filter(|l| all_blank || !l.is_blank())
         .collect();
     let mut edits = Vec::new();
@@ -325,8 +348,8 @@ pub fn apply_line_command(
             }
         }
     }
-    let first = lines.first()?;
-    let last = lines.last()?;
+    let first = all_lines.first()?;
+    let last = all_lines.last()?;
     block_edit(text, first.start..last.end, edits, &selection)
 }
 
@@ -433,34 +456,61 @@ pub fn indent_list_item(text: &str, selection: Range<usize>, outdent: bool) -> O
 /// Whether the line that starts at `line_start` is in a fenced code block.
 /// Scans the fences from the start of the text.
 pub fn in_fenced_code(text: &str, line_start: usize) -> bool {
-    let mut open: Option<(u8, usize)> = None;
+    let mut fences = Fences::default();
     for line in text[..line_start].split('\n') {
+        fences.line(line);
+    }
+    fences.is_open()
+}
+
+/// The fenced code blocks of a text, line by line.
+#[derive(Clone, Copy, Debug, Default)]
+struct Fences {
+    /// The open fence: its character and length.
+    open: Option<(u8, usize)>,
+}
+
+impl Fences {
+    /// The state at the start of the line that starts at `line_start`.
+    fn at(text: &str, line_start: usize) -> Self {
+        let mut fences = Self::default();
+        for line in text[..line_start].split('\n') {
+            fences.line(line);
+        }
+        fences
+    }
+
+    fn is_open(self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Read the next line (no `"\n"`). True if the line is fenced code: a
+    /// fence line, or a line between two fences.
+    fn line(&mut self, line: &str) -> bool {
+        let was_open = self.is_open();
         let (_, quote_end) = parse_quote(line);
         let rest = line[quote_end..].trim_start_matches(' ');
-        let Some(&c) = rest.as_bytes().first() else {
-            continue;
-        };
-        if !FENCE_CHARS.contains(&c) {
-            continue;
-        }
-        let len = run_after(rest, 0, c);
-        let after = &rest[len..];
-        if len < MIN_FENCE_LEN {
-            continue;
-        }
-        match open {
-            // A backtick fence has no backtick in its info string
-            // (```` ```x``` ```` is inline code).
-            None if c != BACKTICK || !after.contains(char::from(BACKTICK)) => {
-                open = Some((c, len));
+        if let Some(&c) = rest.as_bytes().first()
+            && FENCE_CHARS.contains(&c)
+        {
+            let len = run_after(rest, 0, c);
+            let after = &rest[len..];
+            if len >= MIN_FENCE_LEN {
+                match self.open {
+                    // A backtick fence has no backtick in its info string
+                    // (```` ```x``` ```` is inline code).
+                    None if c != BACKTICK || !after.contains(char::from(BACKTICK)) => {
+                        self.open = Some((c, len));
+                    }
+                    Some((oc, olen)) if oc == c && len >= olen && after.trim().is_empty() => {
+                        self.open = None;
+                    }
+                    _ => {}
+                }
             }
-            Some((oc, olen)) if oc == c && len >= olen && after.trim().is_empty() => {
-                open = None;
-            }
-            _ => {}
         }
+        was_open || self.is_open()
     }
-    open.is_some()
 }
 
 /// Whether the selection is in one line that is a list item outside fenced
@@ -474,9 +524,15 @@ pub fn is_list_item_at(text: &str, selection: Range<usize>) -> bool {
 /// [`LineCommand::Heading`] with [`PARAGRAPH_LEVEL`] would remove. Give it
 /// the lines that the selection touches; the menu item Remove Heading is
 /// enabled only then.
+///
+/// Lines in a fence of `lines` are skipped. A fence that opens above
+/// `lines` is not seen (that needs a scan from the text start): then this
+/// can be true, and the command changes nothing.
 pub fn has_heading_line(lines: &str) -> bool {
-    lines_after(lines, 0)
-        .any(|line| !line.is_indented_code() && !line.heading_marker().1.is_empty())
+    let mut fences = Fences::default();
+    lines_after(lines, 0).any(|line| {
+        !fences.line(line.text) && !line.is_indented_code() && !line.heading_marker().1.is_empty()
+    })
 }
 
 /// Whether `line` (one line, no `"\n"`) is a list item. A quick check
@@ -1203,6 +1259,56 @@ mod tests {
         );
         assert_eq!(inline("«*a* b *c*»", InlineStyle::Italic), "*«*a* b *c*»*");
         assert_eq!(inline("«*a **b** c*»", InlineStyle::Italic), "«a **b** c»");
+    }
+
+    #[test]
+    fn markers_of_two_spans_around_a_selection_are_not_removed() {
+        assert_eq!(
+            inline("*foo*« bar »*baz*", InlineStyle::Italic),
+            "*foo* *«bar»* *baz*"
+        );
+        assert_eq!(
+            inline("**a**« b »**c**", InlineStyle::Bold),
+            "**a** **«b»** **c**"
+        );
+        // One span around the selection: still removed.
+        assert_eq!(inline("*a* and *«b»*", InlineStyle::Italic), "*a* and «b»");
+        assert_eq!(inline("**x *«a»* y**", InlineStyle::Italic), "**x «a» y**");
+    }
+
+    #[test]
+    fn line_commands_leave_fenced_code() {
+        let code = "```bash\n# install\n- x\n```";
+        let all = format!("«{code}»");
+        assert_eq!(line(&all, LineCommand::Heading(PARAGRAPH_LEVEL)), all);
+        assert_eq!(line(&all, LineCommand::Heading(2)), all);
+        assert_eq!(line(&all, LineCommand::BulletList), all);
+        // A fence that opens above the selection.
+        assert_eq!(
+            line(
+                "```\n# in|stall\n```",
+                LineCommand::Heading(PARAGRAPH_LEVEL)
+            ),
+            "```\n# in|stall\n```"
+        );
+        // Lines around the fence change; the fence does not.
+        assert_eq!(
+            line("«a\n```\nb\n```\nc»", LineCommand::BulletList),
+            "«- a\n```\nb\n```\n- c»"
+        );
+        // A quote can hold a code block: Quote takes the fence too.
+        assert_eq!(
+            line("«```\nb\n```»", LineCommand::Quote),
+            "«> ```\n> b\n> ```»"
+        );
+    }
+
+    #[test]
+    fn heading_line_check_skips_fences_in_the_lines() {
+        assert!(!has_heading_line("```bash\n# install\n```"));
+        assert!(has_heading_line("```\nx\n```\n# Title"));
+        // A fence that opens above the lines is not seen.
+        assert!(has_heading_line("# install"));
     }
 
     #[test]
