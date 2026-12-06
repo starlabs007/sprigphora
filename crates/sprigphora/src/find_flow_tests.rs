@@ -416,3 +416,23 @@ fn use_selection_for_find(cx: &mut TestAppContext) {
     assert_eq!(flow.status(cx).as_deref(), Some("1/1"));
     assert!(flow.editor_focused(cx), "the focus stays in the editor");
 }
+
+#[gpui::test]
+fn replace_with_the_same_text_leaves_later_edits_alone(cx: &mut TestAppContext) {
+    let flow = open(TEXT.as_bytes(), cx);
+    flow.keys("alt-cmd-f", cx);
+    flow.type_text("foo", cx);
+    flow.update_bar(cx, |bar, window, cx| {
+        bar.replace_input()
+            .update(cx, |input, cx| input.set_value("foo", window, cx));
+        bar.replace_one(window, cx);
+    });
+    assert_eq!(flow.editor_text(cx), TEXT);
+    assert_eq!(flow.selection(cx), 8..11, "goes to the next match");
+
+    // A later edit keeps the cursor where the user types.
+    flow.focus_editor_at(4, cx);
+    flow.type_text("x", cx);
+    assert_eq!(flow.editor_text(cx), "foo xbar foo baz foo\n");
+    assert_eq!(flow.selection(cx), 5..5);
+}
