@@ -7,12 +7,16 @@
 
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType};
+
 use sprig_ui::{
+    MAX_HEADING_LEVEL,
     actions::{
         About, CloseTab, CloseWindow, CycleViewMode, Find, FindAndReplace, FindNext, FindPrevious,
-        Hide, HideOthers, Minimize, NewFile, NextTab, OpenFolder, OpenSettings, PreviousTab, Quit,
-        RefreshPreview, ReopenClosedTab, Save, SaveAs, ShowAll, ShowDefaultSettings, ShowHelp,
-        SwapSplitSides, ToggleFullScreen, ToggleSidebar, Zoom,
+        Hide, HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFolder, OpenSettings,
+        PreviousTab, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, Save, SaveAs,
+        SetHeading, ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides, ToggleBold,
+        ToggleBulletList, ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList,
+        ToggleQuote, ToggleSidebar, ToggleTaskList, Zoom,
     },
     strings,
 };
@@ -64,6 +68,21 @@ pub fn set_menus(cx: &mut App) {
                 MenuItem::action(strings::MENU_FIND_PREVIOUS, FindPrevious),
             ])),
         ]),
+        // The editor pane handles these (E-10): enabled when the editor
+        // shows.
+        Menu::new(strings::MENU_FORMAT).items([
+            MenuItem::action(strings::MENU_BOLD, ToggleBold),
+            MenuItem::action(strings::MENU_ITALIC, ToggleItalic),
+            MenuItem::action(strings::MENU_INLINE_CODE, ToggleInlineCode),
+            MenuItem::action(strings::MENU_LINK, InsertLink),
+            MenuItem::separator(),
+            MenuItem::submenu(Menu::new(strings::MENU_HEADING).items(heading_items())),
+            MenuItem::separator(),
+            MenuItem::action(strings::MENU_BULLET_LIST, ToggleBulletList),
+            MenuItem::action(strings::MENU_NUMBERED_LIST, ToggleNumberedList),
+            MenuItem::action(strings::MENU_TASK_LIST, ToggleTaskList),
+            MenuItem::action(strings::MENU_QUOTE, ToggleQuote),
+        ]),
         Menu::new(strings::MENU_VIEW).items([
             MenuItem::action(strings::MENU_TOGGLE_SIDEBAR, ToggleSidebar),
             MenuItem::action(strings::MENU_CYCLE_VIEW_MODE, CycleViewMode),
@@ -81,4 +100,15 @@ pub fn set_menus(cx: &mut App) {
         ]),
         Menu::new(strings::MENU_HELP).items([MenuItem::action(strings::menu_help(), ShowHelp)]),
     ]);
+}
+
+/// Heading 1 to 6, then Remove Heading.
+fn heading_items() -> Vec<MenuItem> {
+    (1..=MAX_HEADING_LEVEL)
+        .map(|level| MenuItem::action(strings::menu_heading_level(level), SetHeading { level }))
+        .chain([
+            MenuItem::separator(),
+            MenuItem::action(strings::MENU_REMOVE_HEADING, RemoveHeading),
+        ])
+        .collect()
 }

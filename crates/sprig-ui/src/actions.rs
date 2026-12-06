@@ -96,7 +96,35 @@ sprig_actions!(
     /// File tree: open the selected file, or expand or collapse the
     /// selected folder (⏎).
     OpenSelected,
+    /// Format (E-10): bold, `**`.
+    ToggleBold,
+    /// Format: italic, `*`.
+    ToggleItalic,
+    /// Format: inline code.
+    ToggleInlineCode,
+    /// Format: insert a link.
+    InsertLink,
+    /// Format: bullet list.
+    ToggleBulletList,
+    /// Format: numbered list.
+    ToggleNumberedList,
+    /// Format: task list.
+    ToggleTaskList,
+    /// Format: quote.
+    ToggleQuote,
+    /// Format: remove the heading marker of the selected lines (they become
+    /// paragraphs). Enabled only when a selected line is a heading.
+    RemoveHeading,
 );
+
+/// Format (E-10): set the heading level of the selected lines, 1 to 6.
+/// [`RemoveHeading`] makes them paragraphs.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = sprigphora, no_json)]
+pub struct SetHeading {
+    /// The heading level, 1 to 6.
+    pub level: u8,
+}
 
 /// Open these folders, each as a workspace (W-1). The app activates a
 /// window that has the folder open already, else uses an empty window

@@ -6,6 +6,8 @@ mod app;
 #[cfg(test)]
 mod find_flow_tests;
 #[cfg(test)]
+mod format_flow_tests;
+#[cfg(test)]
 mod guard_flow_tests;
 #[cfg(test)]
 mod highlight_tests;

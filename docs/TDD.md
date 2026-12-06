@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.28 (mode changes from the user only, §9.3) |
+| Status | Draft v0.29 (Markdown commands §7.1, #52) |
 | Date | 2026-12-06 |
-| Based on | `docs/PRD.md` v0.12 |
+| Based on | `docs/PRD.md` v0.13 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -364,6 +364,45 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
   task, quote. Each command is one edit through the `Input` API.
 - List continuation on Enter (E-10): read the current line, insert the next
   marker. Only on Enter, never on save.
+- M1-07 (#52): the text logic is `sprig_markdown::commands` (no gpui): each
+  function gives one `TextEdit` (range, new text, new selection) or `None`.
+  `sprig-ui/src/editor_commands.rs` applies it with `set_selected_range` and
+  `replace`, so it is one undo step. The Format menu actions are handled on
+  the editor pane, so they are enabled only where the editor shows.
+  Remove Heading has its handler only while a line that the selection
+  touches is a heading (`commands::has_heading_line`, checked on each
+  render; it skips fences in the selected lines, but does not see a fence
+  that opens above them, because that needs a scan from the text start: then
+  it is enabled, and the command changes nothing; a selection over more than `MAX_HEADING_CHECK_LINES` (1,000)
+  lines is not checked and enables it). The limit keeps the check under 5 %
+  of a frame: about 75 ns per line against about 1.7 ms per frame (release,
+  `sprig-ui/examples/heading_check_timing.rs`; 1,000 lines 4 %, 2,000 lines
+  9 %). Enter,
+  Tab and ⇧Tab are `capture_action`s on the editor pane: in a list item they
+  edit and stop propagation; else `Input` does its usual work. They do
+  nothing in a fenced code block (a scan of the fences from the text start).
+  Heading and list commands also skip lines of fenced code; Quote takes
+  them (a quote can hold a code block). An inline command removes the
+  markers around the selection only when they belong to one span (in
+  `*foo* bar *baz*`, Italic on ` bar ` wraps it).
+  Tab nests the item under the item above at the same level (indent = that
+  item's text column); ⇧Tab moves it to its parent's column. Child lines
+  move with it. A first item does not move (an indent of its own marker,
+  such as `10. `, could make a code block). Tab with a selection over more
+  than one line is the editor's own block indent, which does not know
+  lists. Enter and Tab pass to the editor while an input method composes,
+  and when the cursor line is no list item (then the whole text is not
+  copied). Known limits: gpui-base has no public way to know the number of
+  cursors, and `set_selected_range` removes the extra ones, so a command
+  or a list Enter with more than one cursor keeps only the active one.
+  Inline commands wrap a multi-line selection as one span.
+- Auto indent and bracket pairs (E-7): `editor_commands::init` sets the
+  `LanguageConfig` of the editor language: no structural brackets (no extra
+  indent level, no split of `(|)` on Enter) and the auto-closing pairs
+  `()`, `[]`, `{}`. `Input` keeps the indent of the line on Enter. No
+  backtick pair: `Input` asks the language provider whether the cursor is
+  in code, and gpui-component owns that provider, so a typed fence would
+  get a fourth backtick.
 - Find and replace (E-8): **[Decided] C-9** (spike S-04, issue #5, code in
   `spikes/s04-find-replace/`). Our own find bar in `sprig-ui`. The
   built-in `Input` search is literal only: no regex, no whole word, and
@@ -1523,7 +1562,7 @@ These choices were accepted on 2026-12-03.
 | Milestone | Technical work |
 | --- | --- |
 | M0 | Workspace setup, CI, `cargo-deny`. App shell, tree, Read and Split modes, settings, two themes. **Spikes:** C-2 highlight path (done, S-01), `Input` line-ending behavior (done, S-02, C-7), gutter hook (done, S-03, C-8), find/replace options (done, S-04, C-9), language count (done, S-05, C-4), autolinks (done, S-06, C-10), screenshot capture (done, S-07, C-11), idle CPU (done, S-08, C-12). |
-| M1 | Document load/save with F-11 tests, tabs, Quick Open, M-7 highlighting, code fences, find/replace, watcher and reload, session restore. |
+| M1 | Document load/save with F-11 tests, tabs, Quick Open, M-7 highlighting, code fences, find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), watcher and reload, session restore. |
 | M2 | Workspace search. |
 | M3 | `CliGitBackend` reads, status, badges, gutter, source diff views. |
 | M4 | Git writes, progress, errors. |

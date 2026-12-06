@@ -27,6 +27,34 @@ pub const MENU_VIEW: &str = "View";
 pub const MENU_WINDOW: &str = "Window";
 /// Help menu.
 pub const MENU_HELP: &str = "Help";
+/// Format menu (E-10).
+pub const MENU_FORMAT: &str = "Format";
+/// Format menu: Bold.
+pub const MENU_BOLD: &str = "Bold";
+/// Format menu: Italic.
+pub const MENU_ITALIC: &str = "Italic";
+/// Format menu: Inline Code.
+pub const MENU_INLINE_CODE: &str = "Inline Code";
+/// Format menu: Link.
+pub const MENU_LINK: &str = "Link";
+/// Format menu: the Heading submenu.
+pub const MENU_HEADING: &str = "Heading";
+/// Heading submenu: remove the heading marker (the lines become
+/// paragraphs). Not "Paragraph": the command only removes a heading, so
+/// on other lines it would seem to do nothing.
+pub const MENU_REMOVE_HEADING: &str = "Remove Heading";
+/// Heading submenu: one heading level, 1 to 6.
+pub fn menu_heading_level(level: u8) -> String {
+    format!("Heading {level}")
+}
+/// Format menu: Bullet List.
+pub const MENU_BULLET_LIST: &str = "Bullet List";
+/// Format menu: Numbered List.
+pub const MENU_NUMBERED_LIST: &str = "Numbered List";
+/// Format menu: Task List.
+pub const MENU_TASK_LIST: &str = "Task List";
+/// Format menu: Quote.
+pub const MENU_QUOTE: &str = "Quote";
 
 /// App menu: About.
 pub fn menu_about() -> String {

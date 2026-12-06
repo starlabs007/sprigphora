@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.12 (mode changes come from the user only, §7.4) |
+| Status | Draft v0.13 (E-7, E-10 details and keys, in M1) |
 | Date | 2026-12-06 |
 | License | MIT (public, free, open source) |
 | Platform | macOS 13 Ventura or later (Apple silicon and Intel) |
@@ -254,10 +254,10 @@ removes this exception with find in the preview (issue #81).
 | E-4 | Split mode: preview updates after a short debounce (about 100 ms) and does not block typing. | P0 |
 | E-5 | **Live mode** (WYSIWYG-like, as in Typora/Moeka): one editable surface. Blocks show rendered; the block (or inline span) under the cursor shows its Markdown source. | v1.1 |
 | E-6 | Live mode: tables, task lists, code blocks and Mermaid render in place. Click a task box to toggle it. | v1.1 |
-| E-7 | Source editor: line numbers, soft wrap, current line highlight, auto indent, bracket pairs. | P0 |
+| E-7 | Source editor: line numbers, soft wrap, current line highlight, auto indent, bracket pairs. Enter keeps the indent of the line and adds no level (4 spaces make a code block). Bracket pairs: `()`, `[]`, `{}` only; not `*` and `_` (list markers; emphasis is a command), not quotes, not `` ` `` (a typed fence would get a fourth backtick). | P0 |
 | E-8 | Undo/redo, find and replace in file (⌘F / ⌥⌘F) with case, whole word and regex options. ⌘F in Read mode goes to the last split mode. ⌘F and ⌥⌘F put the selected text (one line) in the find field; with no selection, the find field keeps the last query. There is no separate Use Selection for Find command (macOS uses ⌘E for it, which is Cycle view mode). The find bar keeps the last query and options per window. | P0 |
 | E-9 | Multiple cursors (⌥-click, ⌘D add next match). | v1.1 |
-| E-10 | Markdown commands: bold, italic, code, link, heading level, list, task, quote. List continuation on Enter. | P0 |
+| E-10 | Markdown commands: bold, italic, code, link, heading level, list, task, quote. List continuation on Enter. Markers: `**` and `*`. A command with a selection wraps or toggles it; with no selection, it inserts the markers with the cursor between them. List and quote commands toggle all selected lines. Enter after a list item inserts the next marker (same bullet; next number, other lines are not renumbered; `[ ] ` after a task); Enter on an empty item removes its marker. Tab / ⇧Tab indent / outdent a list item with its child lines. Format menu. Heading 1–6 set the level; Remove Heading makes heading lines paragraphs, and is enabled only when a selected line is a heading. | P0 |
 | E-11 | Folding of headings and code blocks. | P2 |
 | E-12 | Zoom editor and preview (⌘+ / ⌘- / ⌘0). | P0 |
 | E-13 | Find history: ↑ / ↓ in the find field show earlier queries. | v1.1 |
@@ -419,6 +419,10 @@ Default shortcuts (draft):
 | Close tab / Reopen closed tab | ⌘W / ⌘⇧T |
 | Zoom in / out / reset | ⌘+ / ⌘- / ⌘0 |
 | Settings | ⌘, |
+| Bold / Italic / Inline code / Link | ⌘⇧B / ⌘I / ⌘⇧C / ⌘K |
+| Heading 1–6 / Remove heading | ⌥⌘1–⌥⌘6 / ⌥⌘0 |
+| Bullet / Numbered / Task list | ⌘⇧8 / ⌘⇧7 / ⌘⇧9 |
+| Quote | ⌘⇧. |
 
 ## 8. Non-functional requirements
 
@@ -471,7 +475,7 @@ The architecture, the crate layout and the design rules are in
 | Milestone | Content |
 | --- | --- |
 | M0 Foundation | Repo setup, CI, app shell in the Markforge style: window, title bar, one workspace, file tree, Read and Split modes, settings, built-in light/dark. Spikes: inline Markdown styles (M-7) in gpui-component `Input`, and the other spikes in TDD §16. |
-| M1 Editor core | Tabs, Quick Open, Markdown source highlighting (M-7), code fence highlighting, syntax highlighting of other text files (F-3), find/replace, live reload, session restore, no-passive-edit tests (F-11). |
+| M1 Editor core | Tabs, Quick Open, Markdown source highlighting (M-7), code fence highlighting, syntax highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), live reload, session restore, no-passive-edit tests (F-11). |
 | M2 Search | Workspace search. |
 | M3 Git read | Status, badges, gutter marks, side-by-side and inline source diff. |
 | M4 Git write | Stage/unstage, discard, commit, branches, fetch/pull/push. |

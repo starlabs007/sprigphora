@@ -6,13 +6,15 @@
 use gpui_kit::{App, KeyBinding};
 
 use sprig_ui::{
-    MAX_TAB_NUMBER,
+    MAX_HEADING_LEVEL, MAX_TAB_NUMBER,
     actions::{
         ActivateTab, CloseFindBar, CloseTab, CloseWindow, CollapseSelected, CycleViewMode,
-        ExpandSelected, Find, FindAndReplace, FindNext, FindPrevious, Hide, HideOthers, Minimize,
-        NewFile, NextTab, OpenFolder, OpenSelected, OpenSettings, PreviousTab, Quit,
-        RefreshPreview, ReopenClosedTab, Save, SaveAs, SelectNext, SelectPrevious, SwapSplitSides,
-        ToggleFullScreen, ToggleSidebar,
+        ExpandSelected, Find, FindAndReplace, FindNext, FindPrevious, Hide, HideOthers, InsertLink,
+        Minimize, NewFile, NextTab, OpenFolder, OpenSelected, OpenSettings, PreviousTab, Quit,
+        RefreshPreview, RemoveHeading, ReopenClosedTab, Save, SaveAs, SelectNext, SelectPrevious,
+        SetHeading, SwapSplitSides, ToggleBold, ToggleBulletList, ToggleFullScreen,
+        ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote, ToggleSidebar,
+        ToggleTaskList,
     },
     file_tree, find_bar,
 };
@@ -61,6 +63,33 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("right", ExpandSelected, Some(file_tree::KEY_CONTEXT)),
         KeyBinding::new("enter", OpenSelected, Some(file_tree::KEY_CONTEXT)),
     ]);
+    // Format (E-10, #52 Q1). ⌘B is Toggle Sidebar and ⌘1–⌘9 are tabs, so
+    // bold and headings use other keys. macOS can report a shifted key as
+    // its shifted character (⌘⇧8 as ⌘*), so those are bound both ways. The
+    // shifted characters are those of a US layout; on other layouts the
+    // second binding is not reached, which does no harm.
+    cx.bind_keys([
+        KeyBinding::new("cmd-shift-b", ToggleBold, None),
+        KeyBinding::new("cmd-i", ToggleItalic, None),
+        KeyBinding::new("cmd-shift-c", ToggleInlineCode, None),
+        KeyBinding::new("cmd-k", InsertLink, None),
+        KeyBinding::new("cmd-shift-8", ToggleBulletList, None),
+        KeyBinding::new("cmd-*", ToggleBulletList, None),
+        KeyBinding::new("cmd-shift-7", ToggleNumberedList, None),
+        KeyBinding::new("cmd-&", ToggleNumberedList, None),
+        KeyBinding::new("cmd-shift-9", ToggleTaskList, None),
+        KeyBinding::new("cmd-(", ToggleTaskList, None),
+        KeyBinding::new("cmd-shift-.", ToggleQuote, None),
+        KeyBinding::new("cmd->", ToggleQuote, None),
+    ]);
+    // ⌥⌘1–⌥⌘6: heading 1 to 6; ⌥⌘0: remove the heading.
+    cx.bind_keys(
+        HEADING_KEYS
+            .iter()
+            .zip(1..=MAX_HEADING_LEVEL)
+            .map(|(key, level)| KeyBinding::new(key, SetHeading { level }, None)),
+    );
+    cx.bind_keys([KeyBinding::new("alt-cmd-0", RemoveHeading, None)]);
     // ⌘1–⌘9: go to tab 1 to 9; ⌘9 goes to the last tab (#47 Q1).
     cx.bind_keys(
         TAB_NUMBER_KEYS
@@ -73,4 +102,14 @@ pub fn bind_default_keys(cx: &mut App) {
 /// The keys of ⌘1–⌘9, in tab number order.
 const TAB_NUMBER_KEYS: [&str; MAX_TAB_NUMBER] = [
     "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+];
+
+/// The keys of heading 1–6, in level order.
+const HEADING_KEYS: [&str; MAX_HEADING_LEVEL as usize] = [
+    "alt-cmd-1",
+    "alt-cmd-2",
+    "alt-cmd-3",
+    "alt-cmd-4",
+    "alt-cmd-5",
+    "alt-cmd-6",
 ];
