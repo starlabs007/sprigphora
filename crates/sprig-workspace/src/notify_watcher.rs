@@ -14,6 +14,7 @@ use std::{
 
 use notify::{EventKind, RecursiveMode, Watcher as _, event::ModifyKind};
 
+use crate::tree_update::same_item;
 use crate::watch::{BatchSink, Batcher, DEBOUNCE_WINDOW, FsEvent, Recursion, WatchHandle, Watcher};
 
 /// Name of the folder in `.git` that holds the objects. Its events never
@@ -132,7 +133,10 @@ impl Window {
     /// One side of a rename.
     fn rename(&mut self, path: PathBuf) {
         match self.rename_from.take() {
-            Some(from) if from != path && !exists(&from) && exists(&path) => {
+            // A case-only rename: the old path still names the item.
+            Some(from)
+                if from != path && exists(&path) && (!exists(&from) || same_item(&from, &path)) =>
+            {
                 self.batcher.push(FsEvent::Renamed { from, to: path });
             }
             Some(from) => {
@@ -199,6 +203,31 @@ mod tests {
                 },
                 FsEvent::Modified(root.join("lonely.md")),
             ]
+        );
+    }
+
+    /// On a volume that ignores case (the macOS default), a case-only
+    /// rename is still one rename.
+    #[test]
+    fn case_only_rename_pairs_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("a.md"), "x").unwrap();
+        if !exists(&root.join("A.md")) {
+            // A volume that knows case: nothing to test.
+            return;
+        }
+        std::fs::rename(root.join("a.md"), root.join("A.md")).unwrap();
+        let name = EventKind::Modify(ModifyKind::Name(RenameMode::Any));
+        let mut window = Window::new(root.clone(), Recursion::Recursive);
+        window.add(event(name, &root.join("a.md")));
+        window.add(event(name, &root.join("A.md")));
+        assert_eq!(
+            window.finish(),
+            [FsEvent::Renamed {
+                from: root.join("a.md"),
+                to: root.join("A.md")
+            }]
         );
     }
 

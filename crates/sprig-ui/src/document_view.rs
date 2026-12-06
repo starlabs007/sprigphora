@@ -416,7 +416,8 @@ pub struct DocumentView {
     disk_task: Option<Task<()>>,
     /// The "Discard your changes?" dialog of the bar's Reload.
     reload_prompt: Option<Task<()>>,
-    /// A watch event came during a save: check the disk after it.
+    /// A watch event came during a save or a load: check the disk after
+    /// it.
     disk_recheck: bool,
     /// The cursor and place to keep in a reload.
     pending_reload: Option<ReloadPlace>,
@@ -879,8 +880,10 @@ impl DocumentView {
         let (Some(path), Some(known)) = (document.path(), document.disk().copied()) else {
             return;
         };
-        // A load reads the new bytes anyway.
+        // A load can have read the file before this change: check again
+        // when it shows (#84 review).
         if self.load_task.is_some() {
+            self.disk_recheck = true;
             return;
         }
         // Our own write: its events come before the save records the new
@@ -908,18 +911,14 @@ impl DocumentView {
 
     fn disk_checked(&mut self, change: DiskChange, cx: &mut Context<Self>) {
         match change {
-            DiskChange::Same => {
-                if self.is_deleted_on_disk() {
-                    self.disk_notice = None;
-                }
-            }
+            // The file has the bytes that the tab knows: a file that came
+            // back, or a change that the other app took back. No bar.
+            DiskChange::Same => self.disk_notice = None,
             DiskChange::Touched(state) => {
                 if let Some(document) = &mut self.document {
                     document.set_disk(state);
                 }
-                if self.is_deleted_on_disk() {
-                    self.disk_notice = None;
-                }
+                self.disk_notice = None;
             }
             DiskChange::Changed(_) if !self.is_dirty() => return self.reload(cx),
             DiskChange::Changed(state) => self.disk_notice = Some(DiskNotice::Changed(state)),
@@ -1197,6 +1196,10 @@ impl DocumentView {
             // The load skipped the preview parse (#74): the word count and
             // the preview get it now, on the background executor.
             self.parse_now(cx);
+        }
+        // A watch event came during the load.
+        if !self.writing && std::mem::take(&mut self.disk_recheck) {
+            self.check_disk(cx);
         }
         cx.notify();
     }

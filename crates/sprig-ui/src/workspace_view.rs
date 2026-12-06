@@ -955,8 +955,10 @@ impl WorkspaceView {
     fn render_save_button(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let document = self.active_document.as_ref()?.read(cx);
         // A file deleted on disk can be saved with no changes: the save
-        // creates it again (TDD §8.3 step 6, #54).
-        if !document.is_dirty() && !document.is_deleted_on_disk() {
+        // creates it again (TDD §8.3 step 6, #54). Not a read-only one:
+        // it cannot be saved.
+        let deleted = document.is_deleted_on_disk() && !document.is_read_only();
+        if !document.is_dirty() && !deleted {
             return None;
         }
         Some(

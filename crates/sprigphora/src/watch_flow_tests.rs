@@ -462,3 +462,116 @@ fn file_outside_the_workspace_is_watched(cx: &mut TestAppContext) {
         [(flow.root.clone(), Recursion::Recursive)]
     );
 }
+
+/// An event that comes while a reload runs is not lost: the load can have
+/// read the file before that change (#84 review).
+#[gpui::test]
+fn change_during_a_reload_is_not_lost(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    fs::write(flow.path(), "second\n").unwrap();
+    let document = flow.document(cx);
+    document.update(cx, |document, cx| document.reload(cx));
+    // Only the background work runs: the load reads "second", but does not
+    // show it yet.
+    while cx.dispatcher.tick(true) {}
+    fs::write(flow.path(), "third version\n").unwrap();
+    document.update(cx, |document, cx| document.check_disk(cx));
+    flow.draw(cx);
+    assert_eq!(flow.editor_text(cx), "third version\n");
+    assert_eq!(flow.notice(cx), None);
+}
+
+/// The other app takes its change back while the bar shows: the bar goes
+/// away, and the unsaved changes stay (#84 review).
+#[gpui::test]
+fn change_taken_back_removes_the_bar(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.set_cursor(0, cx);
+    flow.type_text("mine ", cx);
+    let before = fs::read(flow.path()).unwrap();
+    let mtime = flow.mtime();
+    fs::write(flow.path(), "theirs\n").unwrap();
+    flow.send(vec![FsEvent::Modified(flow.path())], cx);
+    assert!(flow.shows("disk-bar", cx));
+
+    fs::write(flow.path(), &before).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(flow.path())
+        .unwrap()
+        .set_modified(mtime + Duration::from_secs(5))
+        .unwrap();
+    flow.send(vec![FsEvent::Modified(flow.path())], cx);
+    assert_eq!(flow.notice(cx), None);
+    assert!(!flow.shows("disk-bar", cx));
+    assert!(flow.dirty(cx));
+    assert_eq!(flow.editor_text(cx), format!("mine {TEXT}"));
+}
+
+/// A read-only document (not UTF-8, F-10) that was deleted cannot be
+/// saved: no Save button (#84 review).
+#[gpui::test]
+fn deleted_read_only_file_has_no_save_button(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let latin1 = flow.root.join("latin1.md");
+    fs::write(&latin1, b"caf\xe9 cr\xe8me br\xfbl\xe9e\n").unwrap();
+    flow.open_file(latin1.clone(), cx);
+    assert!(flow.document(cx).read_with(cx, |d, _| d.is_read_only()));
+    fs::remove_file(&latin1).unwrap();
+    flow.send(vec![FsEvent::Removed(latin1)], cx);
+    assert_eq!(flow.notice(cx), Some(DiskNotice::Deleted));
+    assert!(!flow.shows("save-button", cx));
+}
+
+/// A batch waits for the rescan reads of the batch before it, so an older
+/// listing does not remove a newer file (#84 review). The test scheduler
+/// ends the read first also without the wait, so this test checks the
+/// result, not the race.
+#[gpui::test]
+fn rescan_read_does_not_remove_a_newer_file(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let tree = cx.read(|cx| flow.view.read(cx).file_tree().cloned().unwrap());
+    let docs = cx.read(|cx| {
+        let model = tree.read(cx).workspace().read(cx).tree();
+        model.find(Path::new("docs")).unwrap()
+    });
+    tree.update(cx, |tree, cx| tree.expand(docs, cx));
+    flow.draw(cx);
+
+    tree.update(cx, |tree, cx| {
+        tree.apply_batch(vec![FsEvent::Rescan(flow.root.join("docs"))], cx)
+    });
+    // Run until the rescan read runs, then let it read: no "x.md" yet.
+    while !tree.read_with(cx, |tree, _| tree.is_reading(docs)) {
+        assert!(cx.dispatcher.tick(false), "the rescan starts");
+    }
+    while cx.dispatcher.tick(true) {}
+    fs::write(flow.root.join("docs/x.md"), "x").unwrap();
+    tree.update(cx, |tree, cx| {
+        tree.apply_batch(vec![FsEvent::Created(flow.root.join("docs/x.md"))], cx)
+    });
+    flow.draw(cx);
+    assert!(flow.tree_rows(cx).contains(&PathBuf::from("docs/x.md")));
+}
+
+/// A file created while a folder is first read (an expand) shows: the
+/// folder is read again (#84 review).
+#[gpui::test]
+fn file_created_during_an_expand_shows(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let tree = cx.read(|cx| flow.view.read(cx).file_tree().cloned().unwrap());
+    let docs = cx.read(|cx| {
+        let model = tree.read(cx).workspace().read(cx).tree();
+        model.find(Path::new("docs")).unwrap()
+    });
+    tree.update(cx, |tree, cx| tree.expand(docs, cx));
+    // The read of the folder runs, but its result is not set yet.
+    while cx.dispatcher.tick(true) {}
+    assert!(tree.read_with(cx, |tree, _| tree.is_reading(docs)));
+    fs::write(flow.root.join("docs/y.md"), "y").unwrap();
+    tree.update(cx, |tree, cx| {
+        tree.apply_batch(vec![FsEvent::Created(flow.root.join("docs/y.md"))], cx)
+    });
+    flow.draw(cx);
+    assert!(flow.tree_rows(cx).contains(&PathBuf::from("docs/y.md")));
+}

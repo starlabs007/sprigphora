@@ -158,6 +158,35 @@ fn a_save_with_temp_file_and_rename_keeps_the_node() {
     assert_eq!(flow.id("docs/.a.md.tmp"), None);
 }
 
+/// A case-only rename on a volume that ignores case (the macOS default):
+/// one node, with the new name and the same id (#84 review).
+#[test]
+fn case_only_rename_keeps_one_node() {
+    let mut flow = Flow::new();
+    let a = flow.id("docs/a.md").unwrap();
+    if !flow.path("docs/A.md").exists() {
+        // A volume that knows case: nothing to test.
+        return;
+    }
+    fs::rename(flow.path("docs/a.md"), flow.path("docs/A.md")).unwrap();
+    flow.send(vec![FsEvent::Renamed {
+        from: flow.path("docs/a.md"),
+        to: flow.path("docs/A.md"),
+    }]);
+    let docs = flow.id("docs").unwrap();
+    let names: Vec<String> = flow
+        .tree()
+        .node(docs)
+        .unwrap()
+        .children()
+        .unwrap()
+        .iter()
+        .map(|&id| flow.tree().node(id).unwrap().name_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["sub", "A.md"]);
+    assert_eq!(flow.id("docs/A.md"), Some(a));
+}
+
 #[test]
 fn rescan_reads_loaded_folders_again() {
     let mut flow = Flow::new();

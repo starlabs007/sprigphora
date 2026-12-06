@@ -65,7 +65,7 @@ pub fn resolve_tree_changes(
             }
             FsEvent::Renamed { from, to } => match (shown(from), shown(to)) {
                 (true, true) => match state_of(to) {
-                    TreeChange::Exists { kind, .. } if !exists(from) => {
+                    TreeChange::Exists { kind, .. } if !exists(from) || same_item(from, to) => {
                         changes.push(TreeChange::Renamed {
                             from: from.clone(),
                             to: to.clone(),
@@ -106,6 +106,17 @@ fn hidden(path: &Path, root: &Path) -> bool {
 
 fn exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
+}
+
+/// Whether two different paths name the same item on disk. On a volume
+/// that ignores case (the macOS default), `a.md` still exists after a
+/// rename to `A.md`: then both paths are the same item (#84 review).
+pub(crate) fn same_item(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    match (a.symlink_metadata(), b.symlink_metadata()) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
 }
 
 fn state_of(path: &Path) -> TreeChange {

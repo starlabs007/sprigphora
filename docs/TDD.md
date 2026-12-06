@@ -784,9 +784,13 @@ Batch handling (W-7, F-5):
   loaded part of the tree. Nodes keep their ids, so expansion and
   selection stay; a rename keeps the node (a moved folder keeps its loaded
   children), but a rename onto an item that the tree shows keeps that item
-  (a save through a temp file). On `Rescan`, the loaded folders at and
-  below that folder are read again in the background. Batches apply in
-  order.
+  (a save through a temp file). A rename where the old path still names
+  the same item (same inode: a case-only rename on a volume that ignores
+  case) is a rename. On `Rescan`, the loaded folders at and below that
+  folder are read again in the background. Batches apply in order, and a
+  batch waits for the rescan reads of the batch before it. An event in a
+  folder whose first read (an expand) runs makes that folder read again
+  when the read ends.
 - **Open documents:** each tab whose file an event touches checks the
   disk (§8.3).
 - **Git:** events under `.git/` are not shown in the tree. Changes to
@@ -811,9 +815,10 @@ makes on a network volume (README).
    ignore it.
 2. **Own writes:** after our own save, `DiskState` already has the new
    mtime, length and hash, so step 1 drops our own events. An event that
-   comes while our write runs is checked again after the save.
+   comes while our write or a load runs is checked again after it.
 3. Otherwise read and hash. If the hash is equal, update `DiskState` only
-   (a `touch` is not a change).
+   (a `touch` is not a change). Equal bytes also remove a bar of step 5
+   or 6 (the other app took its change back, or the file came back).
 4. If the document is clean: reload. Keep the cursor (line and byte in the
    line) and the top lines of the panes at the same line numbers
    (clamped). Reload does not change the file (F-11).
@@ -829,7 +834,8 @@ makes on a network volume (README).
 6. If the file was deleted (or moved away): show "This file was deleted on
    disk. Save creates it again." The tab name is struck through. Keep the
    buffer. Save (⌘S and the title bar Save button, which shows for a
-   deleted file) creates the file again, also with no unsaved changes. If
+   deleted file that is not read-only) creates the file again, also with
+   no unsaved changes. If
    the file comes back with the same bytes, the mark goes away.
 
 ## 9. Rendering

@@ -16,7 +16,7 @@
 //! The tree never writes to disk (F-11).
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
@@ -34,7 +34,8 @@ use gpui_component::{
     v_flex,
 };
 use sprig_workspace::{
-    FsEvent, NodeId, Row, Workspace, filter_files, read_folder, resolve_tree_changes, walk_files,
+    FsEvent, NodeId, Row, TreeChange, Workspace, filter_files, read_folder, resolve_tree_changes,
+    walk_files,
 };
 
 use crate::{
@@ -89,6 +90,9 @@ pub struct FileTreeView {
     /// apply in order.
     pending_batches: VecDeque<Vec<FsEvent>>,
     batch_task: Option<Task<()>>,
+    /// Folders whose running read can miss a watch event: read again
+    /// when it ends.
+    stale_reads: HashSet<NodeId>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -125,6 +129,7 @@ impl FileTreeView {
             match_task: None,
             pending_batches: VecDeque::new(),
             batch_task: None,
+            stale_reads: HashSet::new(),
             _subscriptions: subscriptions,
         };
         let root = this.workspace.read(cx).tree().root();
@@ -211,49 +216,103 @@ impl FileTreeView {
         self.batch_task.is_some()
     }
 
+    /// Whether a read of the folder `id` runs now (an expand or a rescan).
+    pub fn is_reading(&self, id: NodeId) -> bool {
+        self.loading.contains(&id)
+    }
+
+    /// Apply the next waiting batch. The batch after it waits until the
+    /// rescans of this one are read: an older listing must not replace a
+    /// newer change (#84 review).
     fn next_batch(&mut self, cx: &mut Context<Self>) {
         let Some(batch) = self.pending_batches.pop_front() else {
             self.batch_task = None;
             return;
         };
         let tree = self.workspace.read(cx).tree();
-        let loaded = tree.loaded_folders();
+        // A folder that is read now counts as loaded: its read can have
+        // started before these changes, so it is read again after (an
+        // expand while a file is created).
+        let reading: HashMap<PathBuf, NodeId> = self
+            .loading
+            .iter()
+            .filter_map(|&id| Some((tree.path(id)?, id)))
+            .collect();
+        let mut loaded = tree.loaded_folders();
+        loaded.extend(reading.keys().cloned());
         let root = tree.root_path().to_path_buf();
         let resolve =
             cx.background_spawn(async move { resolve_tree_changes(&batch, &root, &loaded) });
         self.batch_task = Some(cx.spawn(async move |this, cx| {
             let changes = resolve.await;
-            let _ = this.update(cx, |this, cx| {
-                let rescans = this.workspace.update(cx, |ws, cx| {
-                    let tree = ws.tree_mut();
-                    let rescans: Vec<NodeId> = changes
-                        .iter()
-                        .flat_map(|change| tree.apply_change(change))
-                        .collect();
-                    if !changes.is_empty() {
-                        cx.notify();
-                    }
-                    rescans
-                        .into_iter()
-                        .filter_map(|id| Some((id, tree.path(id)?)))
-                        .collect::<Vec<_>>()
-                });
-                for (id, path) in rescans {
-                    this.read(id, path, true, cx);
-                }
-                this.next_batch(cx);
-            });
+            let reads = this
+                .update(cx, |this, cx| this.apply_changes(&changes, &reading, cx))
+                .unwrap_or_default();
+            for read in reads {
+                read.await;
+            }
+            let _ = this.update(cx, |this, cx| this.next_batch(cx));
         }));
     }
 
+    /// Apply resolved changes to the tree. Returns the reads of the
+    /// rescanned folders.
+    fn apply_changes(
+        &mut self,
+        changes: &[TreeChange],
+        reading: &HashMap<PathBuf, NodeId>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Task<()>> {
+        for change in changes {
+            let paths: &[&Path] = match change {
+                TreeChange::Exists { path, .. } | TreeChange::Gone(path) => {
+                    &[path.parent().unwrap_or(path)]
+                }
+                TreeChange::Renamed { from, to, .. } => {
+                    &[from.parent().unwrap_or(from), to.parent().unwrap_or(to)]
+                }
+                TreeChange::Rescan(path) => &[path.as_path()],
+            };
+            for path in paths {
+                if let Some(&id) = reading.get(*path) {
+                    self.stale_reads.insert(id);
+                }
+            }
+        }
+        let rescans = self.workspace.update(cx, |ws, cx| {
+            let tree = ws.tree_mut();
+            let rescans: Vec<NodeId> = changes
+                .iter()
+                .flat_map(|change| tree.apply_change(change))
+                .collect();
+            if !changes.is_empty() {
+                cx.notify();
+            }
+            rescans
+                .into_iter()
+                .filter_map(|id| Some((id, tree.path(id)?)))
+                .collect::<Vec<_>>()
+        });
+        rescans
+            .into_iter()
+            .map(|(id, path)| self.read(id, path, true, cx))
+            .collect()
+    }
+
     fn load(&mut self, id: NodeId, path: PathBuf, cx: &mut Context<Self>) {
-        self.read(id, path, false, cx);
+        self.read(id, path, false, cx).detach();
     }
 
     /// Read a folder in the background and set its children. A `rescan`
     /// (W-7) that fails changes nothing: the folder may be gone, and its
     /// parent's events remove it.
-    fn read(&mut self, id: NodeId, path: PathBuf, rescan: bool, cx: &mut Context<Self>) {
+    fn read(
+        &mut self,
+        id: NodeId,
+        path: PathBuf,
+        rescan: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         self.loading.insert(id);
         let read = cx.background_spawn({
             let path = path.clone();
@@ -263,6 +322,9 @@ impl FileTreeView {
             let entries = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading.remove(&id);
+                // A failed read is not read again: the folder's own events
+                // (or its next expand) take care of it.
+                let stale = this.stale_reads.remove(&id);
                 let entries = match entries {
                     Ok(entries) => entries,
                     Err(err) if rescan => {
@@ -278,13 +340,19 @@ impl FileTreeView {
                         return;
                     }
                 };
-                this.workspace.update(cx, |ws, cx| {
-                    ws.tree_mut().set_children(id, entries);
+                let path = this.workspace.update(cx, |ws, cx| {
+                    let tree = ws.tree_mut();
+                    tree.set_children(id, entries);
                     cx.notify();
+                    tree.path(id)
                 });
+                // A watch event came during the read: read it again.
+                if stale && let Some(path) = path
+                {
+                    this.read(id, path, true, cx).detach();
+                }
             });
         })
-        .detach();
     }
 
     /// Compute the visible rows again (after a load, an update or an

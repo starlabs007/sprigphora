@@ -272,7 +272,7 @@ pub const DISCARD: &str = "Discard";
 pub const KEEP_MINE: &str = "Keep Mine";
 /// Bar in a tab whose file was deleted or moved away (TDD §8.3 step 6).
 pub const DELETED_ON_DISK_BAR: &str = "This file was deleted on disk. Save creates it again.";
-/// Tab tooltip and status bar: the file of the tab is gone.
+/// Tab tooltip: the file of the tab is gone.
 pub const DELETED_ON_DISK: &str = "Deleted on disk";
 
 /// Alert: a save failed (no permission, disk full, folder gone). `name` is
