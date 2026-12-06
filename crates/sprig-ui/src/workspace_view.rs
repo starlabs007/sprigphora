@@ -31,7 +31,9 @@ use crate::{
         ToggleSidebar,
     },
     assets::icons,
-    document_view::{DocumentEvent, DocumentView, OtherTabCheck, ViewMode, ViewState},
+    document_view::{
+        DocumentEvent, DocumentView, OtherTabCheck, ViewMode, ViewState, loading_spinner,
+    },
     file_tree::{FileTreeEvent, FileTreeView},
     layout,
     preview::PreviewView,
@@ -919,6 +921,7 @@ impl WorkspaceView {
         let theme = cx.theme();
         let doc = document.read(cx);
         let dirty = doc.is_dirty();
+        let loading = doc.shows_spinner(cx);
         let tooltip: Option<SharedString> = doc
             .path()
             .map(|path| path.to_string_lossy().into_owned().into());
@@ -928,6 +931,14 @@ impl WorkspaceView {
             .min_w_0()
             .gap(px(layout::BAR_GAP))
             .overflow_hidden()
+            .when(loading, |label| {
+                label.child(
+                    div()
+                        .debug_selector(move || format!("tab-loading-{ix}"))
+                        .flex_none()
+                        .child(loading_spinner().xsmall()),
+                )
+            })
             .child(div().min_w_0().truncate().child(doc.name()))
             .when_some(detail, |label, detail| {
                 label.child(
@@ -1091,6 +1102,7 @@ impl WorkspaceView {
         let encoding = document.and_then(DocumentView::encoding_label);
         let dirty = document.is_some_and(DocumentView::is_dirty);
         let large_file = document.and_then(|document| document.large_file_notice(cx));
+        let loading = document.is_some_and(|document| document.is_loading(cx));
         StatusBar::new()
             .h(px(layout::STATUS_BAR_HEIGHT))
             .px(px(layout::BAR_PADDING_X))
@@ -1111,6 +1123,14 @@ impl WorkspaceView {
                                 .id("word-count")
                                 .debug_selector(|| "word-count".into())
                                 .child(words),
+                        )
+                    })
+                    .when(loading, |bar| {
+                        bar.child(
+                            div()
+                                .id("status-loading")
+                                .debug_selector(|| "status-loading".into())
+                                .child(strings::LOADING),
                         )
                     })
                     .when(dirty, |bar| {

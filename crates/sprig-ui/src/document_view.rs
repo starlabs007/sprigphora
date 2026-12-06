@@ -11,7 +11,7 @@
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_channel::oneshot;
@@ -20,16 +20,18 @@ use gpui::{
     App, AppContext as _, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, ListOffset, MouseButton,
     MouseDownEvent, ParentElement as _, Pixels, PromptButton, PromptLevel, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div, px,
-    relative,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 use gpui_base::input::InputHighlighterFactory;
 use gpui_component::{
-    ActiveTheme as _, h_flex,
+    ActiveTheme as _, Sizable as _, h_flex,
     input::{Editor, EditorState, InputEvent, Paste, Position},
+    spinner::Spinner,
     v_flex,
 };
 
+use gpui_kit::assets::IconName;
 use sprig_document::{Document, LineEnding, ReadOnlyReason, SaveJob, SaveOutcome, Saved};
 use sprig_settings::LargeFileSettings;
 
@@ -40,6 +42,39 @@ use crate::{
     strings,
     theme::ThemeStore,
 };
+
+/// Time from the start of a file load to the loading indicator (#74). A
+/// load that ends sooner shows no indicator, so small files do not flash.
+pub const LOADING_INDICATOR_DELAY: Duration = Duration::from_millis(150);
+
+/// Time after a load ends with its indicator shown, after which the file
+/// shows even if the view was not drawn (#74). A drawn view shows it in the
+/// next frame, much sooner.
+const LOADED_SHOW_FALLBACK: Duration = Duration::from_millis(250);
+
+/// The icon of the loading spinner (#74). An open circle: its turn is
+/// easy to see. The default icon has 8 equal rays, so its turn looks
+/// like a small shake.
+pub const LOADING_ICON: IconName = IconName::LoaderCircle;
+
+/// The loading spinner of the pane and the tab (#74).
+pub fn loading_spinner() -> Spinner {
+    Spinner::new().icon(LOADING_ICON)
+}
+
+/// The delay of the loading indicator, instead of
+/// [`LOADING_INDICATOR_DELAY`]. For tests: the test executor runs the load
+/// when the test moves its clock, so a test sets 0 to see the indicator.
+/// The app does not set it.
+#[derive(Clone, Copy, Debug)]
+pub struct LoadingIndicatorDelay(pub Duration);
+
+impl gpui::Global for LoadingIndicatorDelay {}
+
+fn loading_indicator_delay(cx: &App) -> Duration {
+    cx.try_global::<LoadingIndicatorDelay>()
+        .map_or(LOADING_INDICATOR_DELAY, |delay| delay.0)
+}
 
 /// Time from the last edit to the parse of the new text (E-4, TDD §6.3).
 pub const PARSE_DEBOUNCE: Duration = Duration::from_millis(100);
@@ -210,10 +245,13 @@ struct EditorOptions {
 }
 
 impl EditorOptions {
-    fn from_settings(cx: &App) -> Self {
+    /// The options from the settings. A large file (`large_file`, TDD
+    /// §11.4) has no soft wrap: the wrap of all its lines stops all drawing
+    /// in the first editor layout (#74).
+    fn from_settings(cx: &App, large_file: bool) -> Self {
         let settings = SettingsStore::global(cx).settings();
         Self {
-            soft_wrap: settings.editor.soft_wrap,
+            soft_wrap: settings.editor.soft_wrap && !large_file,
             line_numbers: settings.editor.line_numbers,
             markdown_highlighting: settings.editor.markdown_highlighting,
             large_files: settings.large_files,
@@ -288,6 +326,20 @@ pub struct DocumentView {
     /// preview shows again.
     pending_doc: Option<PreviewDoc>,
     load_task: Option<Task<()>>,
+    /// When the running load started (executor clock). After
+    /// [`LOADING_INDICATOR_DELAY`], the pane, the tab and the status bar
+    /// show that it loads (#74).
+    loading_since: Option<Instant>,
+    /// The file that loads: the tab shows its name before the document
+    /// is there.
+    loading_path: Option<PathBuf>,
+    /// Draws again when the delay ends, so that the indicator shows.
+    loading_delay_task: Option<Task<()>>,
+    /// A load that ended while its indicator shows. The indicator draws one
+    /// frame without its spinner, and then the file shows (#74). The first
+    /// editor layout of a large file stops all drawing for a short time, and
+    /// a spinner that stops looks like a hang.
+    loaded: Option<(LoadedFile, Option<String>)>,
     /// The running save, save panel or alert. ⌘S does nothing meanwhile.
     save_task: Option<Task<()>>,
     /// `save_task` is a write. A new document must not cancel it.
@@ -364,6 +416,10 @@ impl DocumentView {
             horizontal: SplitLayout::HORIZONTAL,
             pending_doc: None,
             load_task: None,
+            loading_since: None,
+            loading_path: None,
+            loading_delay_task: None,
+            loaded: None,
             save_task: None,
             writing: false,
             save_waiters: Vec::new(),
@@ -396,12 +452,17 @@ impl DocumentView {
         self.document.as_ref()
     }
 
-    /// The name of the document: the file name, or "Untitled".
+    /// The name of the document: the file name, or "Untitled". While a
+    /// file loads, the name of that file (#74).
     pub fn name(&self) -> String {
-        self.path().and_then(Path::file_name).map_or_else(
-            || strings::UNTITLED.into(),
-            |name| name.to_string_lossy().into_owned(),
-        )
+        self.loading_path
+            .as_deref()
+            .or(self.path())
+            .and_then(Path::file_name)
+            .map_or_else(
+                || strings::UNTITLED.into(),
+                |name| name.to_string_lossy().into_owned(),
+            )
     }
 
     /// The preview.
@@ -598,18 +659,92 @@ impl DocumentView {
         self.parse_task = None;
         self.pending_doc = None;
         self.leave_save();
+        self.loaded = None;
         let root = self.root.clone();
-        let load = cx.background_spawn(async move { load_file(path, root.as_deref(), version) });
+        // A large file that opens in Source mode needs no preview yet: it
+        // shows sooner if the parse runs after it shows (#74). See
+        // `show_file` for when a file opens in Source mode.
+        let reopened = self.pending_preview_top.is_some() || self.pending_editor_view.is_some();
+        let reload = self.path() == Some(path.as_path());
+        let opens_in_source = self.mode == ViewMode::Source || (!reopened && !reload);
+        let limits = SettingsStore::global(cx).settings().large_files;
+        self.loading_path = Some(path.clone());
+        let load = cx.background_spawn(async move {
+            load_file(path, root.as_deref(), version, |bytes| {
+                opens_in_source && limits.preview_on_save(bytes)
+            })
+        });
         self.load_task = Some(cx.spawn(async move |this, cx| {
             let loaded = load.await;
             let _ = this.update(cx, |this, cx| {
-                this.load_task = None;
-                this.show_file(loaded, anchor, cx);
+                if this.is_loading(cx) {
+                    // `render` shows it after a frame without the spinner.
+                    this.loaded = Some((loaded, anchor));
+                    // A view that is not drawn (a tab that is not shown) has
+                    // no next frame: show the file after a time instead.
+                    this.loading_delay_task = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(LOADED_SHOW_FALLBACK).await;
+                        let _ = this.update(cx, |this, cx| this.show_loaded(cx));
+                    }));
+                    cx.notify();
+                } else {
+                    this.end_loading();
+                    this.show_file(loaded, anchor, cx);
+                }
             });
+        }));
+        self.loading_since = Some(cx.background_executor().now());
+        let delay = loading_indicator_delay(cx);
+        // Dropping the task (the load ends) cancels it.
+        self.loading_delay_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
         }));
     }
 
+    /// Whether a file load shows its indicator: it runs for longer than
+    /// [`LOADING_INDICATOR_DELAY`] (#74).
+    pub fn is_loading(&self, cx: &App) -> bool {
+        self.loading_since.is_some_and(|since| {
+            cx.background_executor()
+                .now()
+                .saturating_duration_since(since)
+                >= loading_indicator_delay(cx)
+        })
+    }
+
+    /// Whether the editor wraps long lines: the setting, but never for a
+    /// large file (#74).
+    pub fn soft_wraps(&self) -> bool {
+        self.editor_options.is_some_and(|options| options.soft_wrap)
+    }
+
+    /// Whether the loading indicator shows its spinner: not in the last
+    /// frame before the file shows (#74).
+    pub fn shows_spinner(&self, cx: &App) -> bool {
+        self.is_loading(cx) && self.loaded.is_none()
+    }
+
+    /// Show the file of a load that ended, after the frame without the
+    /// spinner.
+    fn show_loaded(&mut self, cx: &mut Context<Self>) {
+        if let Some((loaded, anchor)) = self.loaded.take() {
+            self.end_loading();
+            self.show_file(loaded, anchor, cx);
+        }
+    }
+
+    /// No load runs any more: remove the indicator.
+    fn end_loading(&mut self) {
+        self.load_task = None;
+        self.loading_delay_task = None;
+        self.loading_since = None;
+        self.loading_path = None;
+        self.loaded = None;
+    }
+
     fn show_file(&mut self, loaded: LoadedFile, anchor: Option<String>, cx: &mut Context<Self>) {
+        let parsed = loaded.parsed;
         let top = self.pending_preview_top.take();
         // A reopened tab keeps its mode, and so does a reload.
         let reopened = top.is_some() || self.pending_editor_view.is_some();
@@ -643,6 +778,11 @@ impl DocumentView {
         // editor scroll.
         self.pending_place = self.pending_editor_view.is_none().then(Place::default);
         self.remembered = Remembered::default();
+        if !parsed {
+            // The load skipped the preview parse (#74): the word count and
+            // the preview get it now, on the background executor.
+            self.parse_now(cx);
+        }
         cx.notify();
     }
 
@@ -651,7 +791,7 @@ impl DocumentView {
     /// type at once. Its first save asks for a path.
     pub fn new_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.version += 1;
-        self.load_task = None;
+        self.end_loading();
         self.parse_task = None;
         self.pending_doc = None;
         self.leave_save();
@@ -1109,7 +1249,7 @@ impl DocumentView {
         let Some(editor) = self.editor.clone() else {
             return;
         };
-        let options = EditorOptions::from_settings(cx);
+        let options = EditorOptions::from_settings(cx, self.preview_on_save(cx));
         let text = self.pending_text.take();
         let read_only = self.is_read_only();
         if text.is_none() && self.editor_options == Some(options) {
@@ -1121,18 +1261,31 @@ impl DocumentView {
             .is_some_and(|old| options.new_highlighter(old));
         let factory = set_highlighting.then(|| options.highlighter_factory(cx));
         let text_set = text.is_some();
+        // A change of soft wrap wraps the text in the editor at once. So
+        // soft wrap goes off before a new text, and on after it: the wrap
+        // never runs on a large text (#74).
+        let options_first = !options.soft_wrap;
+        let apply_options =
+            |editor: &mut EditorState, window: &mut Window, cx: &mut Context<EditorState>| {
+                if set_options {
+                    editor.set_soft_wrap(options.soft_wrap, window, cx);
+                    editor.set_line_number(options.line_numbers, window, cx);
+                }
+            };
         editor.update(cx, |editor, cx| {
             if let Some(factory) = factory {
                 editor.set_highlighter_factory(factory, cx);
+            }
+            if options_first {
+                apply_options(editor, window, cx);
             }
             if let Some(text) = text {
                 // No `Change` event, and the undo history is cleared.
                 editor.set_value(text, window, cx);
                 editor.set_readonly(read_only, cx);
             }
-            if set_options {
-                editor.set_soft_wrap(options.soft_wrap, window, cx);
-                editor.set_line_number(options.line_numbers, window, cx);
+            if !options_first {
+                apply_options(editor, window, cx);
             }
         });
         self.editor_options = Some(options);
@@ -1159,7 +1312,7 @@ impl DocumentView {
     }
 
     fn make_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let options = EditorOptions::from_settings(cx);
+        let options = EditorOptions::from_settings(cx, self.preview_on_save(cx));
         let text = self.pending_text.take().unwrap_or_default();
         let read_only = self.is_read_only();
         let factory = options.highlighter_factory(cx);
@@ -1575,6 +1728,32 @@ impl DocumentView {
             )
     }
 
+    /// While a file loads: a cover over the panes with a spinner and
+    /// "Loading…" (#74). The old content does not show meanwhile.
+    fn render_loading(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let theme = cx.theme();
+        self.is_loading(cx).then(|| {
+            h_flex()
+                .id("loading")
+                .debug_selector(|| "loading".into())
+                .absolute()
+                .inset_0()
+                .justify_center()
+                .items_center()
+                .gap(px(layout::BAR_GAP))
+                .bg(theme.background)
+                .text_color(theme.muted_foreground)
+                .when(self.loaded.is_none(), |this| {
+                    this.child(
+                        div()
+                            .debug_selector(|| "loading-spinner".into())
+                            .child(loading_spinner().small().color(theme.muted_foreground)),
+                    )
+                })
+                .child(strings::LOADING)
+        })
+    }
+
     fn render_preview(&self, cx: &Context<Self>) -> impl IntoElement {
         div()
             .size_full()
@@ -1600,10 +1779,19 @@ impl DocumentView {
 
 impl Render for DocumentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.loaded.is_some() {
+            // This frame draws the indicator without its spinner; the file
+            // shows in the next one.
+            let this = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                let _ = this.update(cx, |this, cx| this.show_loaded(cx));
+            });
+        }
         self.prepare_editor(window, cx);
         let root = div()
             .id("document")
             .track_focus(&self.focus_handle)
+            .relative()
             .size_full();
         if let Some(editor) = self
             .editor
@@ -1612,12 +1800,14 @@ impl Render for DocumentView {
         {
             return root
                 .child(self.render_editor(&editor, cx))
-                .children(self.after_layout(cx));
+                .children(self.after_layout(cx))
+                .children(self.render_loading(cx));
         }
         let (Some(editor), Some(layout)) = (self.editor.clone(), self.layout_mut().copied()) else {
             return root
                 .child(self.render_preview(cx))
-                .children(self.after_layout(cx));
+                .children(self.after_layout(cx))
+                .children(self.render_loading(cx));
         };
         let vertical = self.mode == ViewMode::SplitVertical;
         let editor_pane = div()
@@ -1662,6 +1852,8 @@ impl Render for DocumentView {
             .on_drag_move(cx.listener(Self::drag_divider))
             .child(self.render_divider(vertical, cx))
             .child(second);
-        root.child(split).children(self.after_layout(cx))
+        root.child(split)
+            .children(self.after_layout(cx))
+            .children(self.render_loading(cx))
     }
 }
