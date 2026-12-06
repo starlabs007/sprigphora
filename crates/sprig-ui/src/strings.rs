@@ -259,6 +259,15 @@ pub const CANCEL: &str = "Cancel";
 pub const CHANGED_ON_DISK_BAR: &str = "This file changed on disk.";
 /// Bar button: drop the unsaved changes and open the file from disk.
 pub const RELOAD_FROM_DISK: &str = "Reload";
+/// Dialog of the bar's Reload: the unsaved changes go away. `name` is the
+/// file name.
+pub fn discard_changes(name: &str) -> String {
+    format!("Discard your changes to \u{201C}{name}\u{201D}?")
+}
+/// Detail of [`discard_changes`].
+pub const DISCARD_CHANGES_DETAIL: &str = "The file opens from disk again. You cannot undo this.";
+/// Dialog button: drop the unsaved changes.
+pub const DISCARD: &str = "Discard";
 /// Bar button: keep the text in the tab; a save overwrites the file.
 pub const KEEP_MINE: &str = "Keep Mine";
 /// Bar in a tab whose file was deleted or moved away (TDD §8.3 step 6).

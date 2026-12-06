@@ -730,8 +730,8 @@ Tabs (T-1, T-2; M1-02, issue #47):
   uses `on_window_should_close`; quit (⌘Q, app menu) runs
   `app::quit_guard` before `cx.quit()`. Dock ▸ Quit, logout and restart:
   C-13. The save-conflict alert (§5.4: Overwrite, Reload, Cancel) is the
-  guard for its Reload, and so is the M1-09 disk bar (§8.3) for its
-  Reload: no second dialog.
+  guard for its Reload. The M1-09 disk bar's Reload asks "Discard your
+  changes?" (Discard, Cancel) instead of the guard (§8.3).
 - Save As onto a file that another tab shows asks first; a yes closes that
   tab after the write. A dirty other tab is not replaced.
 - A tab that stops drawing while it has the focus (a ⌘-click on a link
@@ -818,14 +818,18 @@ makes on a network volume (README).
    line) and the top lines of the panes at the same line numbers
    (clamped). Reload does not change the file (F-11).
 5. If the document is dirty: show a bar in the tab: "This file changed on
-   disk. Reload / Keep Mine". Reload drops the unsaved changes (the bar is
-   the guard: no second dialog). Keep Mine records the changed file as the
+   disk. Reload / Keep Mine". Reload asks "Discard your changes to
+   <name>?" (Discard, Cancel), because the reload drops the unsaved
+   changes and clears the undo history. It is not the F-6 guard: its Save
+   would overwrite the change on disk and then show the save-conflict
+   alert (owner choice on #54). Keep Mine records the changed file as the
    known `DiskState`, so a later save overwrites it with no alert, and
    more events for the same change show no bar. Compare (source diff of
    disk vs. buffer, §9.5) is added in M3 (#54 Q1).
 6. If the file was deleted (or moved away): show "This file was deleted on
    disk. Save creates it again." The tab name is struck through. Keep the
-   buffer. Save creates the file again, also with no unsaved changes. If
+   buffer. Save (⌘S and the title bar Save button, which shows for a
+   deleted file) creates the file again, also with no unsaved changes. If
    the file comes back with the same bytes, the mark goes away.
 
 ## 9. Rendering

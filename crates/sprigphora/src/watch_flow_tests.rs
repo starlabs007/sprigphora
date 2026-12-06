@@ -15,7 +15,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_test_support::FakeWatcher;
-use sprig_ui::{DiskNotice, DocumentView, FileWatcher, WorkspaceView};
+use sprig_ui::{DiskNotice, DocumentView, FileWatcher, WorkspaceView, strings};
 use sprig_workspace::{FsEvent, Recursion};
 use tempfile::TempDir;
 
@@ -118,6 +118,11 @@ impl Flow {
             .unwrap_or_else(|| panic!("{selector} shows"));
         self.visual(cx)
             .simulate_click(bounds.center(), gpui::Modifiers::none());
+        self.draw(cx);
+    }
+
+    fn answer(&self, button: &str, cx: &mut TestAppContext) {
+        cx.simulate_prompt_answer(button);
         self.draw(cx);
     }
 
@@ -237,7 +242,8 @@ ab
     assert_eq!(flow.cursor(cx), 0);
 }
 
-/// Flow 4: the tab has unsaved changes. A bar asks; Reload takes the file.
+/// Flow 4: the tab has unsaved changes. A bar asks; Reload asks again
+/// (the changes cannot come back), then takes the file.
 #[gpui::test]
 fn dirty_tab_shows_the_bar_and_reload_takes_the_file(cx: &mut TestAppContext) {
     let flow = open(cx);
@@ -255,7 +261,18 @@ fn dirty_tab_shows_the_bar_and_reload_takes_the_file(cx: &mut TestAppContext) {
         "no reload yet"
     );
 
+    // Cancel keeps the text and the bar.
     flow.click("disk-reload", cx);
+    assert_eq!(
+        cx.pending_prompt().expect("the dialog shows").0,
+        strings::discard_changes("doc.md")
+    );
+    flow.answer(strings::CANCEL, cx);
+    assert_eq!(flow.editor_text(cx), format!("mine {TEXT}"));
+    assert!(flow.shows("disk-bar", cx));
+
+    flow.click("disk-reload", cx);
+    flow.answer(strings::DISCARD, cx);
     assert_eq!(flow.editor_text(cx), "theirs\n");
     assert!(!flow.dirty(cx));
     assert!(!flow.shows("disk-bar", cx));
@@ -343,11 +360,14 @@ fn deleted_file_shows_in_the_tab_and_save_creates_it(cx: &mut TestAppContext) {
     assert!(flow.shows("disk-bar", cx));
     assert!(flow.shows("tab-deleted-0", cx));
     assert_eq!(flow.editor_text(cx), TEXT, "the text stays");
+    assert!(!flow.dirty(cx));
+    assert!(flow.shows("save-button", cx), "Save creates the file again");
 
-    flow.keys("cmd-s", cx);
+    flow.click("save-button", cx);
     assert_eq!(fs::read_to_string(flow.path()).unwrap(), TEXT);
     assert_eq!(flow.notice(cx), None);
     assert!(!flow.shows("tab-deleted-0", cx));
+    assert!(!flow.shows("save-button", cx));
 }
 
 /// A file that comes back with the same bytes clears the deleted state.

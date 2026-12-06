@@ -414,6 +414,8 @@ pub struct DocumentView {
     disk_notice: Option<DiskNotice>,
     /// The running disk check of a watch event.
     disk_task: Option<Task<()>>,
+    /// The "Discard your changes?" dialog of the bar's Reload.
+    reload_prompt: Option<Task<()>>,
     /// A watch event came during a save: check the disk after it.
     disk_recheck: bool,
     /// The cursor and place to keep in a reload.
@@ -492,6 +494,7 @@ impl DocumentView {
             disk_notice: None,
             disk_task: None,
             disk_recheck: false,
+            reload_prompt: None,
             pending_reload: None,
             find_bar: None,
             find_memory: FindMemory::default(),
@@ -953,6 +956,38 @@ impl DocumentView {
         self.pending_reload = Some(ReloadPlace { selection, place });
         self.disk_notice = None;
         self.open_file(path, None, cx);
+    }
+
+    /// Reload in the disk bar (F-5): ask first, because the reload drops
+    /// the unsaved changes and cannot be undone (#54). A clean document
+    /// reloads at once.
+    pub fn ask_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_dirty() {
+            return self.reload(cx);
+        }
+        if self.reload_prompt.is_some() {
+            return;
+        }
+        let answers = [
+            PromptButton::new(strings::DISCARD),
+            PromptButton::cancel(strings::CANCEL),
+        ];
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &strings::discard_changes(&self.name()),
+            Some(strings::DISCARD_CHANGES_DETAIL),
+            &answers,
+            cx,
+        );
+        self.reload_prompt = Some(cx.spawn(async move |this, cx| {
+            let discard = answer.await.ok() == Some(0);
+            let _ = this.update(cx, |this, cx| {
+                this.reload_prompt = None;
+                if discard {
+                    this.reload(cx);
+                }
+            });
+        }));
     }
 
     /// Keep Mine (F-5): keep the text in the tab. The changed file becomes
@@ -2174,7 +2209,7 @@ impl DocumentView {
                         .debug_selector(|| "disk-reload".into())
                         .small()
                         .label(strings::RELOAD_FROM_DISK)
-                        .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.ask_reload(window, cx))),
                 )
                 .child(
                     Button::new("disk-keep-mine")
