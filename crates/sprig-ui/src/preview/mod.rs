@@ -65,6 +65,8 @@ pub struct PreviewView {
     /// The scroll position at the last frame, to see when the view scrolls.
     last_scroll_top: ListOffset,
     front_matter_open: bool,
+    /// Code blocks whose colors are made in the background (M-8).
+    code_pending: crate::code::Pending,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -113,6 +115,7 @@ impl PreviewView {
             hinted_width: Rc::default(),
             last_scroll_top: ListOffset::default(),
             front_matter_open: true,
+            code_pending: crate::code::Pending::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -430,7 +433,12 @@ impl Render for PreviewView {
         let items = list(
             self.list.clone(),
             cx.processor(move |this, ix: usize, window, cx| {
-                let mut ctx = render::Ctx::new(view.clone(), front_matter_open, cx);
+                let mut ctx = render::Ctx::new(
+                    view.clone(),
+                    front_matter_open,
+                    this.code_pending.clone(),
+                    cx,
+                );
                 match this.doc.items.get(ix) {
                     Some(item) => ctx.item(ix, count, &item.node, window, cx),
                     None => div().into_any_element(),

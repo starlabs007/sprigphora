@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.25 (large file load and loading indicator §11.4, #74) |
+| Status | Draft v0.26 (code fences §7.3, #50; F-3 in v1.0, #77) |
 | Date | 2026-12-05 |
-| Based on | `docs/PRD.md` v0.9 |
+| Based on | `docs/PRD.md` v0.10 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -573,6 +573,46 @@ Rules from the spike:
 
 Cost: about +8.7 MB in the compressed `.dmg`, +64 MB on disk; about 10 s
 more for a clean build (once; grammar crates are cached).
+Measured in M1-05 (stripped release binary in a UDZO `.dmg`): 10.8 →
+19.3 MB (+8.5 MB); binary 25.3 → 88.2 MB.
+
+How it works (M1-05, `sprig-ui/src/code.rs`):
+
+- `code::init` registers the grammars at app start; the bundled ones are
+  gpui-component features, one by one (no `graphql`: its query is empty).
+- Results are cached for all views by `CodeKey` = (language, xxh3 of the
+  code, xxh3 of the theme name), at most `MAX_CACHE_ENTRIES` (4096); a full
+  cache starts again empty. Highlighters wait in a pool per language and
+  get new text; the pool keeps no text.
+- On a miss, the view asks once (`Pending`, per view) and paints the fence
+  plain; a background job colors it, and the view draws again. The editor
+  gets its `AsyncApp` and entity at its first `update`.
+- Both views give the theme of the components (`highlight_theme`) to the
+  highlighter; `SharedTheme::code` gives it to the editor. The editor lays
+  the code colors over the Markdown code block style.
+- The editor colors the fence content with its last line break; the
+  preview model has the code without it, so the preview key adds it again:
+  both views share one result.
+- Over `large_files.plain_source_mb`, fences are plain in the editor too.
+- Known limit: in a list or quote, the editor gives the highlighter the
+  fence lines with their `>` or indent, so its colors there can differ
+  from the preview.
+
+Preview code block (#50 Q1): the language name (from the info string, as
+written) shows in small muted text at the top right of the box, and a copy
+button (Lucide `copy`) shows there on hover. The copy button copies the
+code text (no final newline added). Both are an overlay on the box, not a
+row, so the measured height of the block does not change.
+
+Other text files (F-3, M1-22, #77): the language registry and alias map
+above also select the language of a file that is not Markdown, by
+extension or exact file name (`Dockerfile`, `Makefile`, `.gitignore`, ...);
+no match is plain text, and `.txt` is plain text. These files open in
+Source mode only (mode switch and ⌘E off, no preview parse, no word count;
+the status bar shows the language name), with line numbers and the same
+editing rules as Markdown (F-11). Above `large_files.plain_source_mb` they
+show no colors. A binary file does not open: a notice offers Open With
+Default App. Details come with #77.
 
 ## 8. Workspace, file tree and file watching
 
@@ -1336,6 +1376,11 @@ alert, Save As) are in `crates/sprigphora/src/save_flow_tests.rs`.
   Light and Default Dark (`read-mode-{light,dark}.png`), in a window tall
   enough to show every block. The test sets the appearance after the
   window opens (a new window reports its own appearance).
+- Split and Source goldens (`split-mode-*`, `source-mode-*`) show the start
+  of the fixture down to its code fence (1300 pt high), so they show code
+  colors in the editor and the preview (M-8). A colored fence changes less
+  than 0.1 % of the pixels, so the tolerance alone does not catch lost
+  colors: the gpui tests of M1-05 do.
 - Before each capture: `run_until_parked`, `advance_clock` (for debounced
   work such as the inline highlight), then `render_frame`.
 - CoreGraphics (`CGWindowListCreateImage`), `screencapture` and

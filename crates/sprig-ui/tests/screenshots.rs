@@ -30,9 +30,10 @@ const WINDOW_WIDTH: f32 = 1000.;
 /// (about 1,750 pt), so the 2 goldens cover all block kinds.
 const WINDOW_HEIGHT: f32 = 1800.;
 
-/// Window height of the Split mode goldens: the panes show the start of the
-/// fixture; the Read mode goldens cover every block.
-const SPLIT_WINDOW_HEIGHT: f32 = 700.;
+/// Window height of the Split and Source mode goldens: the panes show the
+/// start of the fixture, down to the code fence (M-8: colored code in both
+/// panes); the Read mode goldens cover every block.
+const SPLIT_WINDOW_HEIGHT: f32 = 1300.;
 
 /// Rounds of "run tasks, move the fake clock, draw" before the capture: the
 /// file load, the image decode and the font list each need a round.

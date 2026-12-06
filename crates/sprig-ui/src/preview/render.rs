@@ -7,12 +7,14 @@
 use std::{ops::Range, sync::Arc};
 
 use gpui::{
-    AnyElement, App, ElementId, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
-    InteractiveText, IntoElement, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, WeakEntity, Window,
-    div, img, prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, ClipboardItem, ElementId, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, InteractiveText, IntoElement, ParentElement as _, Pixels,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText,
+    WeakEntity, Window, div, img, prelude::FluentBuilder as _, px, relative,
 };
-use gpui_component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme as _, Icon, h_flex, highlighter::HighlightTheme, tooltip::Tooltip, v_flex,
+};
 use gpui_kit::assets::IconName;
 use sprig_markdown::{AlertKind, Align, FrontMatterKind};
 use sprig_theme::{MdToken, Theme};
@@ -21,7 +23,14 @@ use super::{
     PreviewView,
     model::{ImageRef, ImageSource, LinkTarget, ListItem, Marker, Node, RichText, Segment},
 };
-use crate::{assets::icons, layout, settings::SettingsStore, strings, theme::ThemeStore};
+use crate::{
+    assets::icons,
+    code::{self, CodeKey, Pending},
+    layout,
+    settings::SettingsStore,
+    strings,
+    theme::ThemeStore,
+};
 
 /// Line height of text, as a multiple of the font size (GitHub: 1.5).
 const LINE_HEIGHT: f32 = 1.5;
@@ -43,6 +52,14 @@ const HEADING_RULE_GAP_EM: f32 = 0.3;
 const CODE_SIZE_EM: f32 = 0.85;
 /// Space inside a code block, the front matter box and an alert.
 const BOX_PADDING_EM: f32 = 1.;
+/// Font size of the language label of a code block, in the code font size.
+const CODE_LABEL_SIZE_EM: f32 = 0.75;
+/// Space from the top and right edge of a code block to its label and copy
+/// button. Less than [`BOX_PADDING_EM`], so the label sits in the padding.
+const CODE_LABEL_INSET_EM: f32 = 0.25;
+/// Group name of a code block, for its copy button that shows on hover. The
+/// innermost group of this name is the one under the mouse.
+const CODE_GROUP: &str = "code-block";
 /// Space inside a table cell, left and right (GitHub: 13 px at 16 px).
 const CELL_PADDING_X_EM: f32 = 0.8;
 /// Space inside a table cell, above and below (GitHub: 6 px at 16 px).
@@ -81,12 +98,21 @@ pub(super) struct Ctx {
     border: Hsla,
     head_background: Hsla,
     front_matter_open: bool,
+    /// Code colors (M-8): the gpui-component form of the theme, and the
+    /// fences that the view has asked colors for.
+    code_theme: Arc<HighlightTheme>,
+    code_pending: Pending,
     /// Counts the ids of text elements in one list item.
     next_id: u64,
 }
 
 impl Ctx {
-    pub(super) fn new(view: WeakEntity<PreviewView>, front_matter_open: bool, cx: &App) -> Self {
+    pub(super) fn new(
+        view: WeakEntity<PreviewView>,
+        front_matter_open: bool,
+        code_pending: Pending,
+        cx: &App,
+    ) -> Self {
         let settings = SettingsStore::global(cx);
         let ui = cx.theme();
         Self {
@@ -102,6 +128,8 @@ impl Ctx {
             border: ui.border,
             head_background: ui.table_head,
             front_matter_open,
+            code_theme: ui.highlight_theme.clone(),
+            code_pending,
             next_id: 0,
         }
     }
@@ -179,7 +207,7 @@ impl Ctx {
             Node::FrontMatter { kind, text } => self.front_matter(*kind, text),
             Node::Heading { level, text } => self.heading(*level, text),
             Node::Paragraph(segments) => self.paragraph(segments),
-            Node::Code { code, .. } => self.code(code),
+            Node::Code { lang, code } => self.code(lang.as_deref(), code, cx),
             Node::List(items) => self.list(items, window, cx),
             Node::Quote { alert, children } => self.quote(*alert, children, window, cx),
             Node::Table { align, head, rows } => self.table(align, head, rows),
@@ -368,8 +396,99 @@ impl Ctx {
             .into_any_element()
     }
 
-    fn code(&mut self, code: &str) -> AnyElement {
-        self.source_box(code, MdToken::CodeBlock)
+    /// A code block (M-8): colored by its language when the colors are
+    /// ready (else plain, and they are made in the background), with the
+    /// language name and a copy button at the top right. Both are on top of
+    /// the box, in its padding, so they do not change its height.
+    fn code(&mut self, lang: Option<&str>, code: &str, cx: &mut App) -> AnyElement {
+        let id = self.id("code");
+        let copy_id = self.id("code-copy");
+        let runs = lang
+            .and_then(code::fence_language)
+            .and_then(|language| self.code_runs(language, code, cx));
+        let text = SharedString::from(code.to_owned());
+        let styled = match runs {
+            Some(runs) => StyledText::new(text).with_highlights(runs.iter().cloned()),
+            None => StyledText::new(text),
+        };
+        let copied = code.to_owned();
+        let copy = div()
+            .id(copy_id)
+            .debug_selector(|| "code-copy".into())
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .cursor_pointer()
+            .text_color(self.muted)
+            .child(Icon::new(icons::COPY).size(self.em(ICON_SIZE_EM)))
+            .tooltip(|window, cx| Tooltip::new(strings::COPY_CODE).build(window, cx))
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+            })
+            .invisible()
+            .group_hover(CODE_GROUP, |style| style.visible());
+        let corner = h_flex()
+            .absolute()
+            .top(self.em(CODE_LABEL_INSET_EM))
+            .right(self.em(CODE_LABEL_INSET_EM))
+            .gap(self.em(LIST_ITEM_GAP_EM))
+            .items_center()
+            .font_family(self.font.clone())
+            .text_size(self.em(CODE_SIZE_EM * CODE_LABEL_SIZE_EM))
+            .text_color(self.muted)
+            .when_some(lang, |this, lang| {
+                this.child(
+                    div()
+                        .debug_selector(|| "code-language".into())
+                        .child(SharedString::from(lang.to_owned())),
+                )
+            })
+            .child(copy);
+        self.code_box()
+            .relative()
+            .group(CODE_GROUP)
+            .text_color(self.token_fg(MdToken::CodeBlock))
+            .child(
+                div()
+                    .id(id)
+                    .w_full()
+                    .overflow_x_scroll()
+                    .whitespace_nowrap()
+                    .child(styled),
+            )
+            .child(corner)
+            .into_any_element()
+    }
+
+    /// The color runs of `code` in `language`, if they are ready. Else the
+    /// view asks for them, and draws again when they are.
+    ///
+    /// The editor colors the fence content with its last line break, and
+    /// the preview model has the code without it: the key has it again, so
+    /// both views share one result.
+    fn code_runs(
+        &self,
+        language: &'static str,
+        code: &str,
+        cx: &mut App,
+    ) -> Option<code::CodeRuns> {
+        let key = CodeKey::new(language, [code, "\n"], &self.code_theme);
+        if let Some(runs) = code::cached(&key) {
+            return Some(runs);
+        }
+        let view = self.view.clone();
+        code::request(
+            key,
+            format!("{code}\n"),
+            self.code_theme.clone(),
+            &self.code_pending,
+            &cx.to_async(),
+            move |cx| {
+                view.update(cx, |_, cx| cx.notify()).ok();
+            },
+        );
+        None
     }
 
     fn html(&mut self, html: &str) -> AnyElement {

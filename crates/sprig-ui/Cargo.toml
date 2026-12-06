@@ -11,9 +11,66 @@ repository.workspace = true
 gpui.workspace = true
 gpui-base.workspace = true
 # `tree-sitter`: the editor reads the `editor.*` theme keys (TDD §12.1).
-# YAML and TOML: front matter colors in the editor (M-10). The fence
-# languages come in M1-05 (M-8, C-4).
-gpui-component = { workspace = true, features = ["tree-sitter-yaml", "tree-sitter-toml"] }
+# The bundled grammars, one by one (TDD §7.3, C-4): code fences (M-8) and
+# front matter (M-10). Not `graphql`: its query is empty.
+gpui-component = { workspace = true, features = [
+    "tree-sitter-astro",
+    "tree-sitter-bash",
+    "tree-sitter-c",
+    "tree-sitter-cmake",
+    "tree-sitter-cpp",
+    "tree-sitter-csharp",
+    "tree-sitter-css",
+    "tree-sitter-diff",
+    "tree-sitter-ejs",
+    "tree-sitter-elixir",
+    "tree-sitter-erb",
+    "tree-sitter-go",
+    "tree-sitter-html",
+    "tree-sitter-java",
+    "tree-sitter-javascript",
+    "tree-sitter-jsdoc",
+    "tree-sitter-kotlin",
+    "tree-sitter-lua",
+    "tree-sitter-make",
+    "tree-sitter-markdown",
+    "tree-sitter-php",
+    "tree-sitter-proto",
+    "tree-sitter-python",
+    "tree-sitter-ruby",
+    "tree-sitter-rust",
+    "tree-sitter-scala",
+    "tree-sitter-sql",
+    "tree-sitter-svelte",
+    "tree-sitter-swift",
+    "tree-sitter-toml",
+    "tree-sitter-tsx",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+    "tree-sitter-zig",
+] }
+tree-sitter.workspace = true
+tree-sitter-haskell.workspace = true
+tree-sitter-r.workspace = true
+tree-sitter-objc.workspace = true
+tree-sitter-dart.workspace = true
+tree-sitter-powershell.workspace = true
+tree-sitter-xml.workspace = true
+tree-sitter-nix.workspace = true
+tree-sitter-dockerfile-updated.workspace = true
+tree-sitter-ini.workspace = true
+tree-sitter-scss.workspace = true
+tree-sitter-erlang.workspace = true
+tree-sitter-elm.workspace = true
+tree-sitter-swift.workspace = true
+tree-sitter-c-sharp.workspace = true
+tree-sitter-proto.workspace = true
+tree-sitter-cmake.workspace = true
+tree-sitter-c.workspace = true
+tree-sitter-cpp.workspace = true
+tree-sitter-javascript.workspace = true
+tree-sitter-typescript.workspace = true
+xxhash-rust.workspace = true
 gpui-kit.workspace = true
 sprig-workspace.workspace = true
 sprig-settings.workspace = true

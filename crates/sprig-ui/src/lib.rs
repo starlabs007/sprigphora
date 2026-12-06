@@ -6,6 +6,9 @@
 
 pub mod actions;
 pub mod assets;
+pub mod code;
+#[cfg(test)]
+mod code_samples;
 pub mod document_view;
 pub mod file_tree;
 pub mod highlighter;

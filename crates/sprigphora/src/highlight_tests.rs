@@ -14,6 +14,7 @@ use sprig_settings::LargeFileSettings;
 use sprig_theme::MdToken;
 use sprig_ui::{
     ThemeStore,
+    code::{self, CodeKey},
     highlighter::MdHighlighter,
     theme::{highlight_style, hsla},
 };
@@ -219,4 +220,78 @@ fn over_the_plain_source_limit_only_block_styles_show(cx: &mut TestAppContext) {
         let italic = rig.style_at(0..40, emphasis).font_style;
         assert_eq!(italic.is_some(), inline, "limit {limit_mb} MB");
     }
+}
+
+/// The colored runs of `fence` (a byte range of the editor text), from the
+/// start of the fence. The Markdown code block style has a background but
+/// no color, so a run with a color is a code color.
+fn fence_runs(rig: &Rig, fence: Range<usize>) -> Vec<(Range<usize>, HighlightStyle)> {
+    rig.highlighter
+        .styles(&fence, &NoCodeStyles)
+        .into_iter()
+        .filter(|(_, style)| style.color.is_some())
+        .map(|(r, style)| (r.start - fence.start..r.end - fence.start, style))
+        .collect()
+}
+
+/// The color and font style of each byte that `runs` color.
+fn code_style_by_byte(
+    runs: &[(Range<usize>, HighlightStyle)],
+) -> Vec<(usize, Option<gpui::Hsla>, Option<gpui::FontStyle>)> {
+    runs.iter()
+        .filter(|(_, style)| style.color.is_some())
+        .flat_map(|(r, style)| {
+            r.clone()
+                .map(move |byte| (byte, style.color, style.font_style))
+        })
+        .collect()
+}
+
+/// A Markdown text with one Rust fence of `code`, and the byte range of
+/// the code in it.
+fn rust_fence(code: &str) -> (Rope, Range<usize>) {
+    let text = format!("Some text.\n\n```rust\n{code}\n```\n");
+    let start = text.find(code).unwrap();
+    // The fence content has the line break of its last line.
+    (Rope::from(text.as_str()), start..start + code.len() + 1)
+}
+
+#[gpui::test]
+fn a_fence_shows_plain_first_then_colored(cx: &mut TestAppContext) {
+    // M-8: the colors of a fence are made in the background. The code is
+    // in no other test, so its colors are not in the cache.
+    let mut rig = Rig::new(cx);
+    let (text, fence) = rust_fence("fn plain_first() -> u32 { 42 } // M1-05");
+    rig.update(None, &text, cx);
+    cx.run_until_parked();
+    assert!(rig.highlighter.has_tree());
+    assert!(fence_runs(&rig, fence.clone()).is_empty(), "plain first");
+
+    cx.run_until_parked();
+    let runs = fence_runs(&rig, fence.clone());
+    assert!(!runs.is_empty(), "then colored");
+    // `fn` is a keyword.
+    assert!(runs.iter().any(|(r, s)| r.start == 0 && s.color.is_some()));
+}
+
+#[gpui::test]
+fn a_fence_has_the_same_colors_in_the_editor_and_the_preview(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let code = "let same = vec![1, 2]; // M1-05 editor and preview";
+    let (text, fence) = rust_fence(code);
+    rig.update(None, &text, cx);
+    cx.run_until_parked();
+    let _ = fence_runs(&rig, fence.clone());
+    cx.run_until_parked();
+    let editor = fence_runs(&rig, fence);
+    assert!(!editor.is_empty());
+
+    // The preview colors the code of its model (without the last line
+    // break) with the theme of the components, as the editor does.
+    let theme = cx.read(|cx| ThemeStore::global(cx).shared().code());
+    let preview = code::highlight("rust", &format!("{code}\n"), &theme);
+    let key = CodeKey::new("rust", [code, "\n"], &theme);
+    assert_eq!(code::cached(&key).as_deref(), Some(&*preview));
+    // The editor lays the code colors over the code block background.
+    assert_eq!(code_style_by_byte(&editor), code_style_by_byte(&preview));
 }

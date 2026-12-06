@@ -13,7 +13,9 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui::{App, FontStyle, FontWeight, Global, HighlightStyle, Hsla, Rgba, WindowAppearance};
-use gpui_component::{Theme as ComponentTheme, ThemeConfig, ThemeMode};
+use gpui_component::{
+    ActiveTheme as _, Theme as ComponentTheme, ThemeConfig, ThemeMode, highlighter::HighlightTheme,
+};
 use serde_json::{Map, Value, json};
 use sprig_settings::Appearance as AppearanceSetting;
 use sprig_theme::{Appearance, Color, Theme, TokenStyle};
@@ -32,12 +34,24 @@ const TOKEN_LINE_THICKNESS: gpui::Pixels = gpui::px(1.);
 /// the theme: the editor highlighter paints from it (TDD §7.2 step 4). The
 /// store puts each new theme into it before the windows redraw.
 #[derive(Clone)]
-pub struct SharedTheme(Rc<RefCell<Arc<Theme>>>);
+pub struct SharedTheme(Rc<RefCell<ActiveThemes>>);
+
+/// The active theme, and its code colors in the gpui-component form.
+struct ActiveThemes {
+    theme: Arc<Theme>,
+    code: Arc<HighlightTheme>,
+}
 
 impl SharedTheme {
     /// The active theme.
     pub fn get(&self) -> Arc<Theme> {
-        self.0.borrow().clone()
+        self.0.borrow().theme.clone()
+    }
+
+    /// The code colors of the active theme (M-8): the same as the editor
+    /// and the preview give to the gpui-component highlighter.
+    pub fn code(&self) -> Arc<HighlightTheme> {
+        self.0.borrow().code.clone()
     }
 }
 
@@ -75,7 +89,10 @@ impl ThemeStore {
             }
         });
         cx.set_global(ThemeStore {
-            shared: SharedTheme(Rc::new(RefCell::new(light.clone()))),
+            shared: SharedTheme(Rc::new(RefCell::new(ActiveThemes {
+                theme: light.clone(),
+                code: cx.theme().highlight_theme.clone(),
+            }))),
             light,
             dark,
             setting: None,
@@ -163,10 +180,12 @@ impl ThemeStore {
             return;
         }
         tracing::info!(theme = %store.theme().name, "apply theme");
-        *store.shared.0.borrow_mut() = store.theme().clone();
+        let theme = store.theme().clone();
         cx.global_mut::<Self>().applied = Some(appearance);
         // Loads the theme config of the mode, then refreshes all windows.
         ComponentTheme::change(component_mode(appearance), None, cx);
+        let code = cx.theme().highlight_theme.clone();
+        *Self::global(cx).shared.0.borrow_mut() = ActiveThemes { theme, code };
         // Themes do not hold fonts; put the fonts of the settings back.
         apply_to_theme(cx);
         cx.refresh_windows();
