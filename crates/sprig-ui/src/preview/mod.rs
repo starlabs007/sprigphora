@@ -82,7 +82,21 @@ impl PreviewView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         // Fonts, sizes and token styles change the height of the items.
         let remeasure = |this: &mut Self, cx: &mut Context<Self>| {
-            this.list.remeasure();
+            let hint = this
+                .height_hint
+                .filter(|_| !this.doc.items.is_empty())
+                .map(|_| average_item_height(&this.doc, cx));
+            if hint == this.height_hint {
+                this.list.remeasure();
+            } else {
+                // gpui keeps the old hint of each item, also through
+                // `remeasure`. Only `reset` removes them.
+                let top = this.list.logical_scroll_top();
+                this.list.reset(this.doc.items.len());
+                this.list.scroll_to(top);
+                this.height_hint = hint;
+                this.hinted_width.set(None);
+            }
             cx.notify();
         };
         let subscriptions = vec![
@@ -177,15 +191,7 @@ impl PreviewView {
             self.list.reset(count);
             self.measures_all = measures_all;
         }
-        self.height_hint = (!measures_all && count > 0).then(|| {
-            let font_size = px(SettingsStore::global(cx).settings().preview.font_size);
-            let total: Pixels = doc
-                .items
-                .iter()
-                .map(|item| render::estimated_item_height(item.lines.len() as u32, font_size))
-                .sum();
-            total / count as f32
-        });
+        self.height_hint = (!measures_all && count > 0).then(|| average_item_height(doc, cx));
         self.hinted_width.set(None);
     }
 
@@ -464,6 +470,18 @@ impl Render for PreviewView {
                     .vertical_scrollbar(&self.list),
             )
     }
+}
+
+/// The average of the estimated heights of the items of `doc`, which must
+/// have at least one item.
+fn average_item_height(doc: &PreviewDoc, cx: &App) -> Pixels {
+    let font_size = px(SettingsStore::global(cx).settings().preview.font_size);
+    let total: Pixels = doc
+        .items
+        .iter()
+        .map(|item| render::estimated_item_height(item.lines.len() as u32, font_size))
+        .sum();
+    total / doc.items.len() as f32
 }
 
 /// Up to this many items, the preview measures all items on the first
