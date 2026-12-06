@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.27 (find bar §7.1, #51) |
-| Date | 2026-12-05 |
-| Based on | `docs/PRD.md` v0.11 |
+| Status | Draft v0.28 (mode changes from the user only, §9.3) |
+| Date | 2026-12-06 |
+| Based on | `docs/PRD.md` v0.12 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -884,6 +884,16 @@ Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
   and returns to it, unless the user scrolled the other pane after it was
   hidden: the pane scrolled last decides. Memory is per tab, and a new
   load of the file clears it.
+- Mode changes come from the user only (PRD §7.4). Only the mode commands
+  (⌘E, the title bar switch, the View menu) and session restore (F-9) set
+  the mode of an open tab. Other features must not set it: a feature that
+  needs a pane that does not show works in the pane that shows (for example
+  open at a search match, S-4, scrolls the panes that show), or it is
+  disabled (git gutter marks in Read mode, G-4). The mode a new tab opens
+  in is not a change: the default (K-2), or Source mode for F-3 files and
+  large files (§11.4). The one v1.0 exception is ⌘F in Read mode (E-8,
+  §7.1), removed in v1.1 by issue #81. A test for each new feature checks
+  that the mode does not change.
 - Each tab has its own `DocumentView` (M1-02, §8.1). A new tab starts in
   Read mode (the default mode setting is K-2, M1-13). Reload of a changed
   file gives the editor the new text with `set_value` (no `Change` event,
