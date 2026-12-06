@@ -370,6 +370,13 @@ impl FindBar {
             return;
         };
         let new = matcher.replacement_for(&text, range, &self.replacement(cx));
+        // Same text: the editor may send no `Change`, and a stale value
+        // would hijack the next edit's scan.
+        if text[range.clone()] == new {
+            self.after_edit = None;
+            self.find_next(cx);
+            return;
+        }
         self.after_edit = Some(AfterScan::Select(range.start + new.len()));
         self.editor
             .update(cx, |editor, cx| editor.replace(new, window, cx));
