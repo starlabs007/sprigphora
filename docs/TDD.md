@@ -394,8 +394,12 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
     match and selects the next; if the selection is not a match, it selects
     the next match only. The last query and options are kept per window
     (`FindMemory`); find history is E-13 (v1.1). ⌘F in Read mode goes to the
-    last split mode. Use Selection for Find (one-line selection) is a menu
-    command with no default key: user key bindings are K-4 (v1.1).
+    last split mode. ⌘F and ⌥⌘F put the selected editor text in the find
+    field (no Use Selection for Find command): only when the editor shows
+    and has the focus, the selection is on one line, and it is not a match
+    of the last query (so ⌘F after ⌘G or Esc keeps a regex query). In regex
+    mode the text is escaped (`find::literal_query`). Else the field keeps
+    the last query.
 - Zoom (E-12): a font size multiplier in settings state, applied to the
   editor and the preview.
 - Git gutter marks (G-4): see §9.6.

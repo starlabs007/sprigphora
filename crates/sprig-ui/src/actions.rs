@@ -75,9 +75,6 @@ sprig_actions!(
     FindNext,
     /// Select the previous match, with wrap (⌘⇧G, E-8).
     FindPrevious,
-    /// Put the selected text (one line) in the find field and show the find
-    /// bar. No default key (#51 Q2): user key bindings are K-4 (v1.1).
-    UseSelectionForFind,
     /// Close the find bar and focus the editor (Esc in the find bar).
     CloseFindBar,
     /// Enter or exit full screen.

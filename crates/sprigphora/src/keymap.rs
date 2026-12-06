@@ -47,9 +47,8 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("cmd-r", RefreshPreview, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-m", Minimize, None),
-        // Find and replace (E-8). Use Selection for Find has no key: macOS
-        // uses ⌘E for it, but ⌘E is Cycle View Mode (#51 Q2). User key
-        // bindings are K-4 (v1.1).
+        // Find and replace (E-8). ⌘F and ⌥⌘F use the selected text, so
+        // there is no Use Selection for Find (macOS ⌘E is Cycle View Mode).
         KeyBinding::new("cmd-f", Find, None),
         KeyBinding::new("alt-cmd-f", FindAndReplace, None),
         KeyBinding::new("cmd-g", FindNext, None),

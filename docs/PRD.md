@@ -245,7 +245,7 @@ with the title bar control or shortcuts. The choice is per tab, and a default is
 | E-5 | **Live mode** (WYSIWYG-like, as in Typora/Moeka): one editable surface. Blocks show rendered; the block (or inline span) under the cursor shows its Markdown source. | v1.1 |
 | E-6 | Live mode: tables, task lists, code blocks and Mermaid render in place. Click a task box to toggle it. | v1.1 |
 | E-7 | Source editor: line numbers, soft wrap, current line highlight, auto indent, bracket pairs. | P0 |
-| E-8 | Undo/redo, find and replace in file (⌘F / ⌥⌘F) with case, whole word and regex options. ⌘F in Read mode goes to the last split mode. Edit ▸ Find ▸ Use Selection for Find has no default key (macOS uses ⌘E, which is Cycle view mode); the user can give it a key with K-4. The find bar keeps the last query and options per window. | P0 |
+| E-8 | Undo/redo, find and replace in file (⌘F / ⌥⌘F) with case, whole word and regex options. ⌘F in Read mode goes to the last split mode. ⌘F and ⌥⌘F put the selected text (one line) in the find field; with no selection, the find field keeps the last query. There is no separate Use Selection for Find command (macOS uses ⌘E for it, which is Cycle view mode). The find bar keeps the last query and options per window. | P0 |
 | E-9 | Multiple cursors (⌥-click, ⌘D add next match). | v1.1 |
 | E-10 | Markdown commands: bold, italic, code, link, heading level, list, task, quote. List continuation on Enter. | P0 |
 | E-11 | Folding of headings and code blocks. | P2 |

@@ -50,6 +50,16 @@ impl FindQuery {
 #[error("{0}")]
 pub struct BadPattern(pub String);
 
+/// The query text that finds `text` as it is: in regex mode, the regex
+/// characters are escaped. For a find query made from the selected text.
+pub fn literal_query(text: &str, regex: bool) -> String {
+    if regex {
+        regex::escape(text)
+    } else {
+        text.to_string()
+    }
+}
+
 /// A compiled [`FindQuery`].
 #[derive(Debug, Clone)]
 pub struct Matcher {
@@ -223,6 +233,17 @@ mod tests {
         assert_eq!(find(query("a.b"), "a.b axb"), ["a.b"]);
         assert_eq!(find(query("[x]"), "[x] x"), ["[x]"]);
         assert_eq!(find(query("$1"), "cost $1"), ["$1"]);
+    }
+
+    #[test]
+    fn literal_query_escapes_only_in_regex_mode() {
+        assert_eq!(literal_query("a.b", false), "a.b");
+        assert_eq!(literal_query("a.b", true), r"a\.b");
+        let escaped = FindQuery {
+            regex: true,
+            ..query(&literal_query("(x)", true))
+        };
+        assert_eq!(find(escaped, "(x) x"), ["(x)"]);
     }
 
     #[test]

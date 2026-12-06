@@ -28,7 +28,7 @@ use crate::{
     actions::{
         ActivateTab, CloseTab, CycleViewMode, Find, FindAndReplace, FindNext, FindPrevious,
         NewFile, NextTab, OpenFolder, OpenFolderPaths, OpenSettings, PreviousTab, RefreshPreview,
-        ReopenClosedTab, Save, SaveAs, SwapSplitSides, ToggleSidebar, UseSelectionForFind,
+        ReopenClosedTab, Save, SaveAs, SwapSplitSides, ToggleSidebar,
     },
     assets::icons,
     document_view::{
@@ -700,19 +700,6 @@ impl WorkspaceView {
         }
     }
 
-    fn use_selection_for_find(
-        &mut self,
-        _: &UseSelectionForFind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(document) = &self.active_document {
-            document.update(cx, |document, cx| {
-                document.use_selection_for_find(window, cx)
-            });
-        }
-    }
-
     fn refresh_preview(&mut self, _: &RefreshPreview, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(document) = &self.active_document {
             document.update(cx, |document, cx| document.refresh_preview(cx));
@@ -1275,7 +1262,6 @@ impl Render for WorkspaceView {
                     .on_action(cx.listener(Self::find_and_replace))
                     .on_action(cx.listener(Self::find_next))
                     .on_action(cx.listener(Self::find_previous))
-                    .on_action(cx.listener(Self::use_selection_for_find))
             })
             // ⌘R only for a large file (TDD §11.4).
             .when(preview_on_save, |this| {

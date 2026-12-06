@@ -12,7 +12,7 @@ use sprig_ui::{
         About, CloseTab, CloseWindow, CycleViewMode, Find, FindAndReplace, FindNext, FindPrevious,
         Hide, HideOthers, Minimize, NewFile, NextTab, OpenFolder, OpenSettings, PreviousTab, Quit,
         RefreshPreview, ReopenClosedTab, Save, SaveAs, ShowAll, ShowDefaultSettings, ShowHelp,
-        SwapSplitSides, ToggleFullScreen, ToggleSidebar, UseSelectionForFind, Zoom,
+        SwapSplitSides, ToggleFullScreen, ToggleSidebar, Zoom,
     },
     strings,
 };
@@ -62,8 +62,6 @@ pub fn set_menus(cx: &mut App) {
                 MenuItem::action(strings::MENU_FIND_AND_REPLACE, FindAndReplace),
                 MenuItem::action(strings::MENU_FIND_NEXT, FindNext),
                 MenuItem::action(strings::MENU_FIND_PREVIOUS, FindPrevious),
-                MenuItem::separator(),
-                MenuItem::action(strings::MENU_USE_SELECTION_FOR_FIND, UseSelectionForFind),
             ])),
         ]),
         Menu::new(strings::MENU_VIEW).items([

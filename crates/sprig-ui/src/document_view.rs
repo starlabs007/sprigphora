@@ -32,7 +32,9 @@ use gpui_component::{
 };
 
 use gpui_kit::assets::IconName;
-use sprig_document::{Document, LineEnding, ReadOnlyReason, SaveJob, SaveOutcome, Saved};
+use sprig_document::{
+    Document, LineEnding, ReadOnlyReason, SaveJob, SaveOutcome, Saved, find::Matcher,
+};
 use sprig_settings::LargeFileSettings;
 
 use crate::{
@@ -621,15 +623,22 @@ impl DocumentView {
         self.find_bar.as_ref()
     }
 
-    /// Show the find bar (⌘F) and focus its find field. With `replace`
-    /// (⌥⌘F) the replace field shows too, and gets the focus if the find
-    /// field has text. In Read mode the tab goes to its last split mode
-    /// first (#51 Q1). Nothing happens before the file is loaded.
+    /// Show the find bar (⌘F) and focus its find field. The find field
+    /// gets the selected editor text, or else keeps the last query
+    /// ([`Self::selection_for_find`]). With `replace` (⌥⌘F) the replace
+    /// field shows too, and gets the focus if the find field has text. In
+    /// Read mode the tab goes to its last split mode first (#51 Q1).
+    /// Nothing happens before the file is loaded.
     pub fn show_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Read before the bar opens: a mode change can move the focus.
+        let selection = self.selection_for_find(window, cx);
         let Some(bar) = self.open_find_bar(window, cx) else {
             return;
         };
         bar.update(cx, |bar, cx| {
+            if let Some(text) = &selection {
+                bar.set_literal_query(text, window, cx);
+            }
             if replace {
                 bar.set_replace_shown(true, cx);
             }
@@ -672,21 +681,28 @@ impl DocumentView {
         }
     }
 
-    /// Put the selected editor text in the find field and show the find
-    /// bar (#51 Q2). Only a selection on one line: a longer one is not a
-    /// usual query. The focus stays in the editor.
-    pub fn use_selection_for_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.as_ref().filter(|_| self.mode.shows_editor()) else {
-            return;
-        };
-        let text = editor.read(cx).selected_text().to_string();
-        if text.is_empty() || text.contains('\n') {
-            return;
+    /// The selected editor text, for the find field when the bar opens
+    /// (#51 Q2). `None` keeps the last query:
+    /// - the editor does not show or does not have the focus (the focus is
+    ///   in the find bar, or the tab is in Read mode);
+    /// - no selection, or a selection on more than one line (not a usual
+    ///   query);
+    /// - the selection is a match of the last query: find selects its
+    ///   matches, so ⌘F after ⌘G or Esc keeps a regex query.
+    fn selection_for_find(&self, window: &Window, cx: &App) -> Option<String> {
+        let editor = self.editor.as_ref().filter(|_| self.mode.shows_editor())?;
+        let editor = editor.read(cx);
+        if !editor.focus_handle(cx).is_focused(window) {
+            return None;
         }
-        let Some(bar) = self.open_find_bar(window, cx) else {
-            return;
-        };
-        bar.update(cx, |bar, cx| bar.set_query_text(&text, window, cx));
+        let text = editor.selected_text().to_string();
+        if text.is_empty() || text.contains('\n') {
+            return None;
+        }
+        let last_query = self.find_memory.borrow().clone();
+        let is_match = matches!(Matcher::new(&last_query), Ok(Some(matcher))
+            if matcher.find_all(&text).as_slice() == std::slice::from_ref(&(0..text.len())));
+        (!is_match).then_some(text)
     }
 
     /// Close the find bar and focus the editor (Esc). The buffer does not

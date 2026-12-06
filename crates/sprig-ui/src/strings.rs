@@ -78,9 +78,6 @@ pub const MENU_FIND_AND_REPLACE: &str = "Find and Replace…";
 pub const MENU_FIND_NEXT: &str = "Find Next";
 /// Edit ▸ Find: go to the previous match (⌘⇧G).
 pub const MENU_FIND_PREVIOUS: &str = "Find Previous";
-/// Edit ▸ Find: put the selected text in the find field (no default key,
-/// #51 Q2).
-pub const MENU_USE_SELECTION_FOR_FIND: &str = "Use Selection for Find";
 
 /// View menu: Toggle Sidebar.
 pub const MENU_TOGGLE_SIDEBAR: &str = "Toggle Sidebar";

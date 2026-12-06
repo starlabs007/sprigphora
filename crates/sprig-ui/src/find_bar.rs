@@ -33,7 +33,8 @@ use gpui_component::{
 };
 use gpui_kit::assets::IconName;
 use sprig_document::find::{
-    BadPattern, FindQuery, Matcher, first_at_or_after, last_before, next_index, previous_index,
+    BadPattern, FindQuery, Matcher, first_at_or_after, last_before, literal_query, next_index,
+    previous_index,
 };
 
 use crate::{actions::CloseFindBar, assets::icons, layout, strings, theme::ThemeStore};
@@ -260,7 +261,7 @@ impl FindBar {
         });
     }
 
-    /// Put `text` in the find field and find it (Use Selection for Find).
+    /// Put `text` in the find field and find it.
     pub fn set_query_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         // `set_value` sends no `Change` event.
         self.query_input.update(cx, |input, cx| {
@@ -268,6 +269,13 @@ impl FindBar {
         });
         self.query.text = text.to_string();
         self.query_changed(cx);
+    }
+
+    /// Put `text` in the find field and find it as it is: in regex mode
+    /// it is escaped (the selected text, when the bar opens).
+    pub fn set_literal_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = literal_query(text, self.query.regex);
+        self.set_query_text(&text, window, cx);
     }
 
     /// Turn an option on or off.

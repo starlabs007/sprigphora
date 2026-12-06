@@ -12,8 +12,8 @@ use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 use gpui_kit::AnyWindowHandle;
 use gpui_kit::test::TestWindowExt as _;
 use sprig_ui::{
-    DocumentView, FindBar, FindOption, ViewMode, WorkspaceView, actions::UseSelectionForFind,
-    find_bar::FIND_BACKGROUND_BYTES, strings,
+    DocumentView, FindBar, FindOption, ViewMode, WorkspaceView, find_bar::FIND_BACKGROUND_BYTES,
+    strings,
 };
 use tempfile::TempDir;
 
@@ -162,6 +162,23 @@ impl Flow {
                 .update(cx, |_, window, cx| {
                     editor.update(cx, |editor, cx| {
                         editor.set_selected_range(offset..offset, cx);
+                        editor.focus(window, cx);
+                    })
+                })
+                .unwrap()
+        });
+        self.draw(cx);
+    }
+
+    /// Focus the editor and select `range` (bytes).
+    fn select_in_editor(&self, range: std::ops::Range<usize>, cx: &mut TestAppContext) {
+        let document = self.document(cx);
+        let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+        cx.update(|cx| {
+            self.handle
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        editor.set_selected_range(range, cx);
                         editor.focus(window, cx);
                     })
                 })
@@ -404,17 +421,96 @@ fn a_large_file_is_scanned_in_the_background(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn use_selection_for_find(cx: &mut TestAppContext) {
+fn find_uses_the_selection(cx: &mut TestAppContext) {
     let flow = open(TEXT.as_bytes(), cx);
-    flow.keys("cmd-e", cx);
-    let document = flow.document(cx);
-    let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
-    editor.update(cx, |editor, cx| editor.set_selected_range(4..7, cx));
-    cx.dispatch_action(flow.handle, UseSelectionForFind);
-    flow.draw(cx);
+    flow.find("foo", cx);
+    flow.keys("escape", cx);
+
+    // A selection on one line goes in the find field (#51 Q2).
+    flow.select_in_editor(4..7, cx);
+    flow.keys("cmd-f", cx);
     assert_eq!(flow.query_text(cx), "bar");
     assert_eq!(flow.status(cx).as_deref(), Some("1/1"));
-    assert!(flow.editor_focused(cx), "the focus stays in the editor");
+    assert_eq!(flow.selection(cx), 4..7);
+    assert!(flow.query_focused(cx));
+
+    // With the bar open, ⌘F from the editor uses the new selection; ⌥⌘F too.
+    flow.select_in_editor(12..15, cx);
+    flow.keys("alt-cmd-f", cx);
+    assert_eq!(flow.query_text(cx), "baz");
+    assert_eq!(flow.status(cx).as_deref(), Some("1/1"));
+
+    // With the focus in the find bar, ⌘F keeps the query.
+    flow.keys("cmd-f", cx);
+    assert_eq!(flow.query_text(cx), "baz");
+}
+
+#[gpui::test]
+fn find_with_no_selection_keeps_the_last_query(cx: &mut TestAppContext) {
+    let flow = open(TEXT.as_bytes(), cx);
+    flow.find("ba", cx);
+    flow.keys("escape", cx);
+
+    // No selection.
+    flow.focus_editor_at(0, cx);
+    flow.keys("cmd-f", cx);
+    assert_eq!(flow.query_text(cx), "ba");
+    flow.keys("escape", cx);
+
+    // A selection on more than one line is not a usual query.
+    flow.select_in_editor(0..TEXT.len(), cx);
+    flow.keys("cmd-f", cx);
+    assert_eq!(flow.query_text(cx), "ba");
+}
+
+#[gpui::test]
+fn find_in_read_mode_does_not_use_a_hidden_selection(cx: &mut TestAppContext) {
+    let flow = open(TEXT.as_bytes(), cx);
+    flow.find("foo", cx);
+    flow.keys("escape", cx);
+    flow.select_in_editor(4..7, cx);
+    // ⌘E: split vertical → split horizontal → Source → Read.
+    flow.keys("cmd-e cmd-e cmd-e", cx);
+    assert_eq!(
+        flow.document(cx).read_with(cx, |d, _| d.mode()),
+        ViewMode::Read
+    );
+
+    flow.keys("cmd-f", cx);
+    assert_eq!(flow.query_text(cx), "foo");
+}
+
+#[gpui::test]
+fn a_selection_is_escaped_for_a_regex_query(cx: &mut TestAppContext) {
+    let flow = open("a.b axb\n".as_bytes(), cx);
+    flow.find("x", cx);
+    flow.update_bar(cx, |bar, _, cx| bar.set_option(FindOption::Regex, true, cx));
+    flow.keys("escape", cx);
+
+    flow.select_in_editor(0..3, cx);
+    flow.keys("cmd-f", cx);
+    assert_eq!(flow.query_text(cx), r"a\.b");
+    assert_eq!(flow.status(cx).as_deref(), Some("1/1"));
+}
+
+#[gpui::test]
+fn a_selected_match_keeps_a_regex_query(cx: &mut TestAppContext) {
+    let flow = open(TEXT.as_bytes(), cx);
+    flow.keys("cmd-f", cx);
+    flow.update_bar(cx, |bar, _, cx| bar.set_option(FindOption::Regex, true, cx));
+    flow.type_text("ba.", cx);
+
+    // ⌘G from the editor selects a match; ⌘F keeps the query.
+    flow.focus_editor_at(0, cx);
+    flow.keys("cmd-g", cx);
+    assert_eq!(flow.selection(cx), 4..7);
+    flow.keys("cmd-f", cx);
+    assert_eq!(flow.query_text(cx), "ba.");
+
+    // After Esc too.
+    flow.keys("escape", cx);
+    flow.keys("cmd-f", cx);
+    assert_eq!(flow.query_text(cx), "ba.");
 }
 
 #[gpui::test]
