@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.29 (Markdown commands §7.1, #52) |
+| Status | Draft v0.30 (zoom §7.1, scroll sync toggle §9.2, #53) |
 | Date | 2026-12-06 |
-| Based on | `docs/PRD.md` v0.13 |
+| Based on | `docs/PRD.md` v0.14 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -439,8 +439,22 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
     of the last query (so ⌘F after ⌘G or Esc keeps a regex query). In regex
     mode the text is escaped (`find::literal_query`). Else the field keeps
     the last query.
-- Zoom (E-12): a font size multiplier in settings state, applied to the
-  editor and the preview.
+- Zoom (E-12, #53): `sprig_ui::zoom::Zoom`, whole percent, 10 % steps
+  from 50 % to 300 % (constants in `zoom.rs`). A multiplier on
+  `editor.font_size` (`Editor::text_size`) and `preview.font_size`
+  (`render::Ctx`); the UI font does not change. Per window: the
+  `WorkspaceView` holds it and gives it to each `DocumentView` (also to new
+  tabs). Not in `settings.json` (F-11); the session file keeps it (F-9,
+  M1-11). View menu: Zoom In (⌘+, also ⌘=), Zoom Out (⌘-), Actual Size
+  (⌘0); an item is disabled where it changes nothing.
+  - A zoom keeps the top source line of each pane that shows: it is a
+    pending place, as for a mode change (§9.2), and the panes are hidden
+    for one frame. The place waits for the next render: a layout callback
+    that the frame before queued would read the old line height.
+  - The preview measures its items again (`remeasure`, or `reset` with a
+    new height hint) and scales the offset in the top item. Without
+    `measure_all` the top item is not measured at the place: it keeps that
+    scaled offset.
 - Git gutter marks (G-4): see §9.6.
 - Paste guard (C-7): a `capture_action` for `Paste` on the parent of
   `Editor`. If the clipboard text has `"\r"`, insert the text with
@@ -880,6 +894,14 @@ Implementation (M0, issue #27), in `DocumentView`:
 - The driver hold is a 150 ms timer task (`SCROLL_DRIVER_HOLD`), so tests
   move it with the fake clock.
 - Setting `editor.scroll_sync` (default `true`) turns sync off (E-3).
+  It is the start value of each window. View ▸ Scroll Sync (#53) turns it
+  off or on for the window (all its tabs), with no write to
+  `settings.json`; the session file keeps it (M1-11). A change of the
+  setting applies to all windows. Turned on in a split mode, the preview
+  goes to the editor's place at once.
+- macOS menu items have no checkmark callback: the active window puts its
+  state in the `MenuChecks` global, and the app sets the menus again when
+  it changes.
 - Entering a split from Read mode scrolls the editor to the preview
   position after the layout of the editor, also with scroll sync off.
 
@@ -1562,7 +1584,7 @@ These choices were accepted on 2026-12-03.
 | Milestone | Technical work |
 | --- | --- |
 | M0 | Workspace setup, CI, `cargo-deny`. App shell, tree, Read and Split modes, settings, two themes. **Spikes:** C-2 highlight path (done, S-01), `Input` line-ending behavior (done, S-02, C-7), gutter hook (done, S-03, C-8), find/replace options (done, S-04, C-9), language count (done, S-05, C-4), autolinks (done, S-06, C-10), screenshot capture (done, S-07, C-11), idle CPU (done, S-08, C-12). |
-| M1 | Document load/save with F-11 tests, tabs, Quick Open, M-7 highlighting, code fences, find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), watcher and reload, session restore. |
+| M1 | Document load/save with F-11 tests, tabs, Quick Open, M-7 highlighting, code fences, find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), watcher and reload, session restore. |
 | M2 | Workspace search. |
 | M3 | `CliGitBackend` reads, status, badges, gutter, source diff views. |
 | M4 | Git writes, progress, errors. |

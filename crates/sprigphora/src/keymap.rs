@@ -11,10 +11,10 @@ use sprig_ui::{
         ActivateTab, CloseFindBar, CloseTab, CloseWindow, CollapseSelected, CycleViewMode,
         ExpandSelected, Find, FindAndReplace, FindNext, FindPrevious, Hide, HideOthers, InsertLink,
         Minimize, NewFile, NextTab, OpenFolder, OpenSelected, OpenSettings, PreviousTab, Quit,
-        RefreshPreview, RemoveHeading, ReopenClosedTab, Save, SaveAs, SelectNext, SelectPrevious,
-        SetHeading, SwapSplitSides, ToggleBold, ToggleBulletList, ToggleFullScreen,
+        RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs, SelectNext,
+        SelectPrevious, SetHeading, SwapSplitSides, ToggleBold, ToggleBulletList, ToggleFullScreen,
         ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote, ToggleSidebar,
-        ToggleTaskList,
+        ToggleTaskList, ZoomIn, ZoomOut,
     },
     file_tree, find_bar,
 };
@@ -47,6 +47,14 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("cmd-e", CycleViewMode, None),
         KeyBinding::new("alt-cmd-e", SwapSplitSides, None),
         KeyBinding::new("cmd-r", RefreshPreview, None),
+        // Zoom (E-12). ⌘+ is ⌘⇧= on a US layout, and macOS can report it
+        // as ⌘+ (the shifted key), so both are bound. ⌘= (no ⇧) zooms in
+        // too, as in browsers.
+        KeyBinding::new("cmd-=", ZoomIn, None),
+        KeyBinding::new("cmd-+", ZoomIn, None),
+        KeyBinding::new("cmd-shift-=", ZoomIn, None),
+        KeyBinding::new("cmd--", ZoomOut, None),
+        KeyBinding::new("cmd-0", ResetZoom, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-m", Minimize, None),
         // Find and replace (E-8). ⌘F and ⌥⌘F use the selected text, so

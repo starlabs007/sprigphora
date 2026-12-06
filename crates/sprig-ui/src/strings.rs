@@ -113,6 +113,15 @@ pub const MENU_TOGGLE_SIDEBAR: &str = "Toggle Sidebar";
 pub const MENU_CYCLE_VIEW_MODE: &str = "Cycle View Mode";
 /// View menu: Swap the editor and the preview in a split (E-2c).
 pub const MENU_SWAP_SPLIT_SIDES: &str = "Swap Split Sides";
+/// View menu: turn split-mode scroll sync off or on (E-3), with a
+/// checkmark.
+pub const MENU_TOGGLE_SCROLL_SYNC: &str = "Scroll Sync";
+/// View menu: zoom in (⌘+, E-12).
+pub const MENU_ZOOM_IN: &str = "Zoom In";
+/// View menu: zoom out (⌘-, E-12).
+pub const MENU_ZOOM_OUT: &str = "Zoom Out";
+/// View menu: zoom back to 100 % (⌘0, E-12).
+pub const MENU_RESET_ZOOM: &str = "Actual Size";
 /// View menu: Enter or exit full screen.
 pub const MENU_TOGGLE_FULL_SCREEN: &str = "Toggle Full Screen";
 

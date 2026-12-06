@@ -68,7 +68,7 @@ pub fn default_settings_text() -> String {
     // Show line numbers next to the text.
     "line_numbers": {DEFAULT_LINE_NUMBERS},
     // In a split mode, scroll the preview with the editor, and the editor
-    // with the preview.
+    // with the preview. View > Scroll Sync turns it off or on in one window.
     "scroll_sync": {DEFAULT_SCROLL_SYNC},
     // Color the Markdown source. false: plain text in one color.
     "markdown_highlighting": {DEFAULT_MARKDOWN_HIGHLIGHTING}

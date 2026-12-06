@@ -44,6 +44,7 @@ use crate::{
     settings::SettingsStore,
     strings,
     theme::ThemeStore,
+    zoom::Zoom,
 };
 
 /// Time from the start of a file load to the loading indicator (#74). A
@@ -358,6 +359,12 @@ pub struct DocumentView {
     /// A large file has edits that the preview does not show: its preview
     /// updates only on save or ⌘R (TDD §11.4).
     preview_stale: bool,
+    /// Split-mode scroll sync (E-3). The window sets it (View ▸ Scroll
+    /// Sync); it starts from `editor.scroll_sync`.
+    scroll_sync: bool,
+    /// The zoom of the window (E-12): a multiplier on
+    /// `editor.font_size`. The preview has the same zoom.
+    zoom: Zoom,
     scroll_driver: Option<Side>,
     scroll_driver_task: Option<Task<()>>,
     /// The editor scroll position at the last check, to see when it scrolls.
@@ -365,6 +372,10 @@ pub struct DocumentView {
     /// The place that the panes get after the next layout.
     pending_place: Option<Place>,
     remembered: Remembered,
+    /// The pending place waits for the next render. A layout callback that
+    /// an earlier frame queued would see the old layout: after a zoom, the
+    /// old line height.
+    place_waits_for_render: bool,
     /// The editor got its place, which its next layout applies: that
     /// scroll is not one of the user.
     placing_editor: bool,
@@ -434,11 +445,14 @@ impl DocumentView {
             generation: 0,
             parse_task: None,
             preview_stale: false,
+            scroll_sync: SettingsStore::global(cx).settings().editor.scroll_sync,
+            zoom: Zoom::default(),
             scroll_driver: None,
             scroll_driver_task: None,
             editor_scroll_y: 0.,
             pending_place: None,
             remembered: Remembered::default(),
+            place_waits_for_render: false,
             placing_editor: false,
             pending_preview_top: None,
             pending_editor_view: None,
@@ -616,6 +630,61 @@ impl DocumentView {
     /// window.
     pub fn set_find_memory(&mut self, memory: FindMemory) {
         self.find_memory = memory;
+    }
+
+    /// Whether split-mode scroll sync is on for this document (E-3).
+    pub fn scroll_sync(&self) -> bool {
+        self.scroll_sync
+    }
+
+    /// Turn split-mode scroll sync off or on (E-3). Turned on in a split
+    /// mode, the preview goes to the place of the editor at once.
+    pub fn set_scroll_sync(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.scroll_sync {
+            return;
+        }
+        self.scroll_sync = on;
+        if self.scroll_sync_on() && self.pending_place.is_none() {
+            self.drive(Side::Editor, cx);
+            self.sync_preview_to_editor(cx);
+        }
+    }
+
+    /// The zoom of this document (E-12).
+    pub fn zoom(&self) -> Zoom {
+        self.zoom
+    }
+
+    /// Show the editor and the preview at `zoom` (E-12). Each pane that
+    /// shows keeps the source line at its top. The panes are hidden until
+    /// they have their place, as for a mode change, so the text does not
+    /// jump.
+    pub fn set_zoom(&mut self, zoom: Zoom, cx: &mut Context<Self>) {
+        if zoom == self.zoom {
+            return;
+        }
+        self.zoom = zoom;
+        // A place that waits for the layout is newer than the panes.
+        if self.pending_place.is_none() {
+            let editor = self
+                .mode
+                .shows_editor()
+                .then(|| self.editor_top_line(cx))
+                .flatten();
+            let preview = self
+                .mode
+                .shows_preview()
+                .then(|| self.preview_top_line(cx))
+                .flatten();
+            if editor.is_some() || preview.is_some() {
+                self.pending_place = Some(Place { editor, preview });
+            }
+        }
+        // Also a place that was pending: it needs the new line height.
+        self.place_waits_for_render = self.pending_place.is_some();
+        self.preview
+            .update(cx, |preview, cx| preview.set_zoom(zoom, cx));
+        cx.notify();
     }
 
     /// The find bar, while it is open.
@@ -1290,7 +1359,7 @@ impl DocumentView {
         if !mode.shows_preview() {
             self.remembered.preview = preview.and_then(|line| self.preview_block_at(line, cx));
         }
-        let sync = SettingsStore::global(cx).settings().editor.scroll_sync;
+        let sync = self.scroll_sync;
         let own_editor = self.remembered.editor.filter(|_| !sync);
         let own_preview =
             self.remembered
@@ -1593,8 +1662,8 @@ impl DocumentView {
         cx.stop_propagation();
     }
 
-    fn scroll_sync_on(&self, cx: &App) -> bool {
-        self.mode.is_split() && SettingsStore::global(cx).settings().editor.scroll_sync
+    fn scroll_sync_on(&self) -> bool {
+        self.mode.is_split() && self.scroll_sync
     }
 
     /// The user scrolls `side`: for a short time, scroll events of the other
@@ -1623,7 +1692,7 @@ impl DocumentView {
         }
         self.editor_scroll_y = y;
         self.remembered.preview = None;
-        if !self.scroll_sync_on(cx) || self.scroll_driver == Some(Side::Preview) {
+        if !self.scroll_sync_on() || self.scroll_driver == Some(Side::Preview) {
             return;
         }
         self.drive(Side::Editor, cx);
@@ -1651,6 +1720,9 @@ impl DocumentView {
         let Some(place) = self.pending_place else {
             return;
         };
+        if self.place_waits_for_render {
+            return;
+        }
         let editor = self.editor.clone().filter(|_| self.mode.shows_editor());
         // Wait for the first layout of a new editor.
         if self.mode.shows_editor()
@@ -1716,7 +1788,7 @@ impl DocumentView {
             PreviewEvent::Scrolled => {
                 self.remembered.editor = None;
                 if self.editor.is_none()
-                    || !self.scroll_sync_on(cx)
+                    || !self.scroll_sync_on()
                     || self.scroll_driver == Some(Side::Editor)
                 {
                     return;
@@ -1898,6 +1970,7 @@ impl DocumentView {
                         // No input box look (fill, border, corners): the pane is
                         // the editor.
                         Editor::new(editor)
+                            .text_size(self.zoom.apply(cx.theme().mono_font_size))
                             .h_full()
                             .appearance(false)
                             .readonly(self.is_read_only()),
@@ -1957,6 +2030,7 @@ impl DocumentView {
 
 impl Render for DocumentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.place_waits_for_render = false;
         if self.loaded.is_some() {
             // This frame draws the indicator without its spinner; the file
             // shows in the next one.

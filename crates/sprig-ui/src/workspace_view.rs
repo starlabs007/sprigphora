@@ -28,7 +28,8 @@ use crate::{
     actions::{
         ActivateTab, CloseTab, CycleViewMode, Find, FindAndReplace, FindNext, FindPrevious,
         NewFile, NextTab, OpenFolder, OpenFolderPaths, OpenSettings, PreviousTab, RefreshPreview,
-        ReopenClosedTab, Save, SaveAs, SwapSplitSides, ToggleSidebar,
+        ReopenClosedTab, ResetZoom, Save, SaveAs, SwapSplitSides, ToggleScrollSync, ToggleSidebar,
+        ZoomIn, ZoomOut,
     },
     assets::icons,
     document_view::{
@@ -41,7 +42,19 @@ use crate::{
     settings::{SettingsProblem, SettingsStore},
     strings,
     theme::ThemeStore,
+    zoom::Zoom,
 };
+
+/// The checkmarks of the menu bar, from the active window. The app makes
+/// the menus again when this global changes: macOS menu items have no
+/// checkmark callback.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct MenuChecks {
+    /// View ▸ Scroll Sync (E-3).
+    pub scroll_sync: bool,
+}
+
+impl gpui::Global for MenuChecks {}
 
 /// The panels of the left sidebar. Git (M3) and Search (M2) come later;
 /// until then the switch shows only Files.
@@ -132,6 +145,14 @@ pub struct WorkspaceView {
     /// The guard let the window close: the red button and ⌘⇧W close it
     /// with no new dialog.
     close_approved: bool,
+    /// Split-mode scroll sync of this window (E-3, #53 Q3). Starts from
+    /// `editor.scroll_sync`; View ▸ Scroll Sync turns it off or on.
+    scroll_sync: bool,
+    /// `editor.scroll_sync` as last read. When the setting changes, the
+    /// window takes the new value.
+    scroll_sync_setting: bool,
+    /// The editor and preview zoom of this window (E-12, #53 Q2).
+    zoom: Zoom,
     /// The next frame focuses the active document (a tab became active).
     focus_active: bool,
     /// The next frame scrolls the tab bar to the active tab.
@@ -153,11 +174,22 @@ impl WorkspaceView {
         window.focus(&focus_handle, cx);
         // K-1 in M0: the user edits settings.json in another app. Read it
         // again when the user comes back to a Sprigphora window.
-        let activation = cx.observe_window_activation(window, |_, window, cx| {
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 SettingsStore::reload(cx).detach();
+                this.publish_menu_checks(cx);
             }
         });
+        // A change of `editor.scroll_sync` in the settings file applies to
+        // the window: the user changed it on purpose.
+        let settings = cx.observe_global_in::<SettingsStore>(window, |this, window, cx| {
+            let setting = SettingsStore::global(cx).settings().editor.scroll_sync;
+            if setting != this.scroll_sync_setting {
+                this.scroll_sync_setting = setting;
+                this.set_scroll_sync(setting, window, cx);
+            }
+        });
+        let scroll_sync = SettingsStore::global(cx).settings().editor.scroll_sync;
         // A-2: with "follow macOS", the theme follows the appearance.
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
             ThemeStore::system_appearance_changed(window.appearance(), cx);
@@ -179,14 +211,19 @@ impl WorkspaceView {
             tab_scroll: ScrollHandle::new(),
             guarding: false,
             close_approved: false,
+            scroll_sync,
+            scroll_sync_setting: scroll_sync,
+            zoom: Zoom::default(),
             focus_active: false,
             reveal_active: false,
             sidebar_visible: true,
             sidebar_panel: SidebarPanel::default(),
             window_edited: false,
             focus_handle,
-            _subscriptions: vec![activation, appearance],
+            _subscriptions: vec![activation, settings, appearance],
         };
+        // A new window comes to the front.
+        this.publish_menu_checks(cx);
         if let Some(root) = root {
             this.set_root(root, window, cx);
         }
@@ -381,10 +418,13 @@ impl WorkspaceView {
         let root = self.root.clone();
         let check = self.other_tab_check(cx);
         let find_memory = self.find_memory.clone();
+        let (scroll_sync, zoom) = (self.scroll_sync, self.zoom);
         let document = cx.new(|cx| {
             let mut document = DocumentView::new(root, cx);
             document.set_other_tab_check(check);
             document.set_find_memory(find_memory);
+            document.set_scroll_sync(scroll_sync, cx);
+            document.set_zoom(zoom, cx);
             document
         });
         cx.subscribe(&document, Self::on_document_event).detach();
@@ -710,6 +750,73 @@ impl WorkspaceView {
         if let Some(document) = &self.active_document {
             document.update(cx, |document, cx| document.swap_sides(cx));
         }
+    }
+
+    /// Whether split-mode scroll sync is on in this window (E-3).
+    pub fn scroll_sync(&self) -> bool {
+        self.scroll_sync
+    }
+
+    /// Turn split-mode scroll sync of this window off or on, in all its
+    /// tabs (E-3). The app does not write `settings.json` (F-11).
+    pub fn set_scroll_sync(&mut self, on: bool, window: &Window, cx: &mut Context<Self>) {
+        self.scroll_sync = on;
+        for document in self.documents.values() {
+            document.update(cx, |document, cx| document.set_scroll_sync(on, cx));
+        }
+        // The menu bar shows the active window only. An inactive window
+        // publishes when it becomes active (see the activation observer).
+        if window.is_window_active() {
+            self.publish_menu_checks(cx);
+        }
+        cx.notify();
+    }
+
+    /// The editor and preview zoom of this window (E-12).
+    pub fn zoom(&self) -> Zoom {
+        self.zoom
+    }
+
+    /// Zoom the editor and the preview of all tabs of this window (E-12).
+    /// The app does not write `settings.json` (F-11).
+    pub fn set_zoom(&mut self, zoom: Zoom, cx: &mut Context<Self>) {
+        self.zoom = zoom;
+        for document in self.documents.values() {
+            document.update(cx, |document, cx| document.set_zoom(zoom, cx));
+        }
+        cx.notify();
+    }
+
+    /// Show the checkmarks of this window in the menu bar. Only a change
+    /// makes the menus again.
+    fn publish_menu_checks(&self, cx: &mut App) {
+        let checks = MenuChecks {
+            scroll_sync: self.scroll_sync,
+        };
+        if cx.try_global::<MenuChecks>() != Some(&checks) {
+            cx.set_global(checks);
+        }
+    }
+
+    fn toggle_scroll_sync(
+        &mut self,
+        _: &ToggleScrollSync,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_scroll_sync(!self.scroll_sync, window, cx);
+    }
+
+    fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_zoom(self.zoom.zoomed_in(), cx);
+    }
+
+    fn zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_zoom(self.zoom.zoomed_out(), cx);
+    }
+
+    fn reset_zoom(&mut self, _: &ResetZoom, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_zoom(Zoom::default(), cx);
     }
 
     /// Whether the left sidebar is visible.
@@ -1248,6 +1355,17 @@ impl Render for WorkspaceView {
             .id("workspace")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_scroll_sync))
+            // Zoom (E-12): a menu item is disabled where it changes nothing.
+            .when(self.zoom.can_zoom_in(), |this| {
+                this.on_action(cx.listener(Self::zoom_in))
+            })
+            .when(self.zoom.can_zoom_out(), |this| {
+                this.on_action(cx.listener(Self::zoom_out))
+            })
+            .when(!self.zoom.is_default(), |this| {
+                this.on_action(cx.listener(Self::reset_zoom))
+            })
             // Enabled only when a tab is open (menu items too).
             .when(self.active_document.is_some(), |this| {
                 this.on_action(cx.listener(Self::cycle_view_mode))
