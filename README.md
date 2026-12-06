@@ -22,6 +22,9 @@ cargo run -p sprigphora -- path/to/folder
   symbolic link stays: the save writes to its target.
 - **Save and extended attributes.** Extended attributes of a file (for
   example Finder tags and comments) are not kept when the file is saved.
+- **Network volumes.** macOS (FSEvents) does not report changes that
+  another computer makes to files on a network volume. The file tree and
+  open tabs do not show those changes until the folder is opened again.
 
 ## License
 

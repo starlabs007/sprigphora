@@ -28,6 +28,8 @@ icon_assets!(
         WholeWord,
         Regex,
         ReplaceAll,
+        // Save buttons (F-4, #54).
+        Save,
     ]
 );
 
@@ -90,9 +92,11 @@ pub mod icons {
     pub const REPLACE_ALL: IconName = IconName::ReplaceAll;
     /// Find bar: close.
     pub const FIND_CLOSE: IconName = IconName::Close;
+    /// Save button of the title bar (F-4, #54).
+    pub const SAVE: IconName = IconName::Save;
 
     /// All of them, for the test.
-    pub const ALL: [IconName; 26] = [
+    pub const ALL: [IconName; 27] = [
         ALERT_NOTE,
         ALERT_TIP,
         ALERT_IMPORTANT,
@@ -119,6 +123,7 @@ pub mod icons {
         REPLACE_ONE,
         REPLACE_ALL,
         FIND_CLOSE,
+        SAVE,
     ];
 }
 

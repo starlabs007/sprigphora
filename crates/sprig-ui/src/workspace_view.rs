@@ -22,7 +22,9 @@ use gpui_component::{
 
 use gpui_kit::assets::IconName;
 use sprig_settings::ModeSwitch;
-use sprig_workspace::{ClosedTabs, TabId, Workspace, WorkspaceState, same_file, tab_details};
+use sprig_workspace::{
+    ClosedTabs, FsEvent, TabId, Workspace, WorkspaceState, same_file, tab_details,
+};
 
 use crate::{
     actions::{
@@ -42,6 +44,7 @@ use crate::{
     settings::{SettingsProblem, SettingsStore},
     strings,
     theme::ThemeStore,
+    watch::WindowWatches,
     zoom::Zoom,
 };
 
@@ -153,6 +156,9 @@ pub struct WorkspaceView {
     scroll_sync_setting: bool,
     /// The editor and preview zoom of this window (E-12, #53 Q2).
     zoom: Zoom,
+    /// The watches of the workspace folder and of the folders of open
+    /// files outside it (W-7, F-5).
+    watches: WindowWatches,
     /// The next frame focuses the active document (a tab became active).
     focus_active: bool,
     /// The next frame scrolls the tab bar to the active tab.
@@ -214,6 +220,7 @@ impl WorkspaceView {
             scroll_sync,
             scroll_sync_setting: scroll_sync,
             zoom: Zoom::default(),
+            watches: WindowWatches::new(cx, Self::on_watch_batch),
             focus_active: false,
             reveal_active: false,
             sidebar_visible: true,
@@ -243,6 +250,7 @@ impl WorkspaceView {
         let workspace = cx.new(|_| Workspace::with_canonical_root(root.clone()));
         let file_tree = cx.new(|cx| FileTreeView::new(workspace.clone(), window, cx));
         cx.subscribe(&file_tree, Self::on_file_tree_event).detach();
+        self.watches.watch_root(&root, cx);
         self.root = Some(root);
         self.workspace = Some(workspace);
         self.file_tree = Some(file_tree);
@@ -463,7 +471,45 @@ impl WorkspaceView {
         self.active_document = active.and_then(|id| self.documents.get(&id).cloned());
         self.reveal_active = true;
         self.focus_active |= focus;
+        self.watch_outside_folders(cx);
         cx.notify();
+    }
+
+    /// Watch the folder of each open file outside the workspace (#54 Q2).
+    /// A watch stops when the last tab of its folder closes.
+    fn watch_outside_folders(&mut self, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        let folders = self
+            .state(cx)
+            .into_iter()
+            .flat_map(WorkspaceState::tabs)
+            .filter_map(|tab| tab.path.as_deref())
+            .filter(|path| root.as_deref().is_none_or(|root| !path.starts_with(root)))
+            .filter_map(|path| path.parent().map(Path::to_path_buf))
+            .collect();
+        self.watches.set_folders(folders, cx);
+    }
+
+    /// A batch of the watcher: the tree follows it (W-7), and each tab whose
+    /// file it touches checks the disk (F-5).
+    fn on_watch_batch(&mut self, batch: Vec<FsEvent>, cx: &mut Context<Self>) {
+        let documents: Vec<_> = self
+            .documents
+            .values()
+            .filter(|document| {
+                document.read(cx).path().is_some_and(|path| {
+                    let path = self.watches.event_path(path);
+                    batch.iter().any(|event| event.touches(&path))
+                })
+            })
+            .cloned()
+            .collect();
+        for document in documents {
+            document.update(cx, |document, cx| document.check_disk(cx));
+        }
+        if let Some(tree) = &self.file_tree {
+            tree.update(cx, |tree, cx| tree.apply_batch(batch, cx));
+        }
     }
 
     /// ⌘N: a new untitled document in a new tab.
@@ -907,14 +953,19 @@ impl WorkspaceView {
     /// The title bar Save button, while the document has unsaved changes
     /// (PRD §4.1).
     fn render_save_button(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let document = self.active_document.as_ref()?;
-        if !document.read(cx).is_dirty() {
+        let document = self.active_document.as_ref()?.read(cx);
+        // A file deleted on disk can be saved with no changes: the save
+        // creates it again (TDD §8.3 step 6, #54). Not a read-only one:
+        // it cannot be saved.
+        let deleted = document.is_deleted_on_disk() && !document.is_read_only();
+        if !document.is_dirty() && !deleted {
             return None;
         }
         Some(
             div().debug_selector(|| "save-button".into()).child(
                 Button::new("save")
                     .ghost()
+                    .icon(icons::SAVE)
                     .label(strings::SAVE_BUTTON)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(Save), cx)),
             ),
@@ -1065,9 +1116,15 @@ impl WorkspaceView {
         let doc = document.read(cx);
         let dirty = doc.is_dirty();
         let loading = doc.shows_spinner(cx);
-        let tooltip: Option<SharedString> = doc
-            .path()
-            .map(|path| path.to_string_lossy().into_owned().into());
+        let deleted = doc.is_deleted_on_disk();
+        let tooltip: Option<SharedString> = doc.path().map(|path| {
+            let path = path.to_string_lossy();
+            if deleted {
+                format!("{path} ({})", strings::DELETED_ON_DISK).into()
+            } else {
+                path.into_owned().into()
+            }
+        });
         let group = SharedString::from(format!("tab-{ix}"));
         let label = h_flex()
             .flex_1()
@@ -1082,7 +1139,17 @@ impl WorkspaceView {
                         .child(loading_spinner().xsmall()),
                 )
             })
-            .child(div().min_w_0().truncate().child(doc.name()))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    // A file deleted on disk (TDD §8.3 step 6).
+                    .when(deleted, |name| {
+                        name.line_through()
+                            .debug_selector(move || format!("tab-deleted-{ix}"))
+                    })
+                    .child(doc.name()),
+            )
             .when_some(detail, |label, detail| {
                 label.child(
                     div()
@@ -1281,6 +1348,8 @@ impl WorkspaceView {
                             div()
                                 .id("unsaved")
                                 .debug_selector(|| "unsaved".into())
+                                // A warning, as the settings warnings.
+                                .text_color(theme.warning)
                                 .child(strings::UNSAVED_CHANGES),
                         )
                     })

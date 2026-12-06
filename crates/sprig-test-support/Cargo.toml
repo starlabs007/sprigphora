@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 image.workspace = true
+sprig-workspace.workspace = true
 
 [lints]
 workspace = true

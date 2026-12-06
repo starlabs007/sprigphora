@@ -19,11 +19,14 @@ pub mod preview;
 pub mod settings;
 pub mod strings;
 pub mod theme;
+pub mod watch;
 mod workspace_view;
 pub mod zoom;
 
 pub use assets::SprigAssets;
-pub use document_view::{DocumentEvent, DocumentView, SplitLayout, ViewMode, ViewState};
+pub use document_view::{
+    DiskNotice, DocumentEvent, DocumentView, SplitLayout, ViewMode, ViewState,
+};
 pub use file_tree::{FileTreeEvent, FileTreeView};
 pub use find_bar::{FindBar, FindBarEvent, FindMemory, FindOption};
 pub use preview::{PreviewEvent, PreviewView};
@@ -31,5 +34,6 @@ pub use settings::{SettingsProblem, SettingsStore};
 pub use sprig_markdown::commands::MAX_HEADING_LEVEL;
 pub use sprig_workspace::{MAX_CLOSED_TABS, MAX_TAB_NUMBER, TabId};
 pub use theme::ThemeStore;
+pub use watch::FileWatcher;
 pub use workspace_view::{GuardResult, MenuChecks, SidebarPanel, WorkspaceView, workspace_name};
 pub use zoom::Zoom;

@@ -7,3 +7,6 @@
 #![forbid(unsafe_code)]
 
 pub mod golden;
+pub mod watcher;
+
+pub use watcher::FakeWatcher;

@@ -99,6 +99,13 @@ impl Document {
         self.disk.as_ref()
     }
 
+    /// Record a new state of the file with no change of the text: the file
+    /// was touched, or the user chose to keep the text over a change on
+    /// disk (TDD §8.3). Then a save overwrites that change with no alert.
+    pub fn set_disk(&mut self, disk: DiskState) {
+        self.disk = Some(disk);
+    }
+
     /// Why the document must not be edited, if it must not (C-5, F-10).
     pub fn read_only(&self) -> Option<ReadOnlyReason> {
         self.read_only

@@ -77,6 +77,41 @@ pub fn check_disk(path: &Path, known: Option<&DiskState>) -> io::Result<DiskChec
     })
 }
 
+/// The file compared with what we last read or wrote, for the watcher
+/// (TDD §8.3, F-5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskChange {
+    /// Same mtime and length: nothing to do. Our own saves end here.
+    Same,
+    /// The bytes are the same, but mtime changed (a `touch`): record the
+    /// new state only.
+    Touched(DiskState),
+    /// Another app changed the bytes. The new state, for "Keep mine".
+    Changed(DiskState),
+    /// The file is gone.
+    Missing,
+}
+
+/// Compare the file at `path` with `known` (TDD §8.3 steps 1 to 3): `stat`
+/// it; read and hash only if mtime or length differ. Blocks on file I/O.
+pub fn disk_change(path: &Path, known: &DiskState) -> io::Result<DiskChange> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(DiskChange::Missing),
+        Err(err) => return Err(err),
+    };
+    if metadata.len() == known.len && metadata.modified()? == known.mtime {
+        return Ok(DiskChange::Same);
+    }
+    let bytes = fs::read(path)?;
+    let state = DiskState::of(path, &bytes)?;
+    Ok(if state.hash == known.hash {
+        DiskChange::Touched(state)
+    } else {
+        DiskChange::Changed(state)
+    })
+}
+
 /// File mode of a new file, before the umask: read and write for all, as
 /// other apps make files. (A literal: it is the POSIX default for files.)
 const NEW_FILE_MODE: u32 = 0o666;
@@ -310,5 +345,30 @@ mod tests {
 
         fs::remove_file(&path).unwrap();
         assert_eq!(check_disk(&path, Some(&state)).unwrap(), DiskCheck::Missing);
+    }
+
+    #[test]
+    fn disk_change_for_the_watcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        let state = write_atomic(&path, b"one").unwrap();
+        assert_eq!(disk_change(&path, &state).unwrap(), DiskChange::Same);
+
+        let later = state.mtime + std::time::Duration::from_secs(5);
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_modified(later).unwrap();
+        let DiskChange::Touched(touched) = disk_change(&path, &state).unwrap() else {
+            panic!("a touch is not a change");
+        };
+        assert_eq!((touched.mtime, touched.hash), (later, state.hash));
+
+        fs::write(&path, b"two").unwrap();
+        let DiskChange::Changed(changed) = disk_change(&path, &state).unwrap() else {
+            panic!("other bytes are a change");
+        };
+        assert_eq!(changed.hash, hash(b"two"));
+
+        fs::remove_file(&path).unwrap();
+        assert_eq!(disk_change(&path, &state).unwrap(), DiskChange::Missing);
     }
 }
