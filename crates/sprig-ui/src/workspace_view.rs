@@ -15,7 +15,6 @@ use gpui_component::{
     breadcrumb::{Breadcrumb, BreadcrumbItem},
     button::{Button, ButtonVariants as _},
     h_flex,
-    spinner::Spinner,
     status_bar::StatusBar,
     tooltip::Tooltip,
     v_flex,
@@ -32,7 +31,9 @@ use crate::{
         ToggleSidebar,
     },
     assets::icons,
-    document_view::{DocumentEvent, DocumentView, OtherTabCheck, ViewMode, ViewState},
+    document_view::{
+        DocumentEvent, DocumentView, OtherTabCheck, ViewMode, ViewState, loading_spinner,
+    },
     file_tree::{FileTreeEvent, FileTreeView},
     layout,
     preview::PreviewView,
@@ -935,7 +936,7 @@ impl WorkspaceView {
                     div()
                         .debug_selector(move || format!("tab-loading-{ix}"))
                         .flex_none()
-                        .child(Spinner::new().xsmall()),
+                        .child(loading_spinner().xsmall()),
                 )
             })
             .child(div().min_w_0().truncate().child(doc.name()))

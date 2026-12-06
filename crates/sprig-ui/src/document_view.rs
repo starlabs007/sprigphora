@@ -31,6 +31,7 @@ use gpui_component::{
     v_flex,
 };
 
+use gpui_kit::assets::IconName;
 use sprig_document::{Document, LineEnding, ReadOnlyReason, SaveJob, SaveOutcome, Saved};
 use sprig_settings::LargeFileSettings;
 
@@ -45,6 +46,16 @@ use crate::{
 /// Time from the start of a file load to the loading indicator (#74). A
 /// load that ends sooner shows no indicator, so small files do not flash.
 pub const LOADING_INDICATOR_DELAY: Duration = Duration::from_millis(150);
+
+/// The icon of the loading spinner (#74). An open circle: its turn is
+/// easy to see. The default icon has 8 equal rays, so its turn looks
+/// like a small shake.
+pub const LOADING_ICON: IconName = IconName::LoaderCircle;
+
+/// The loading spinner of the pane and the tab (#74).
+pub fn loading_spinner() -> Spinner {
+    Spinner::new().icon(LOADING_ICON)
+}
 
 /// The delay of the loading indicator, instead of
 /// [`LOADING_INDICATOR_DELAY`]. For tests: the test executor runs the load
@@ -311,6 +322,9 @@ pub struct DocumentView {
     /// [`LOADING_INDICATOR_DELAY`], the pane, the tab and the status bar
     /// show that it loads (#74).
     loading_since: Option<Instant>,
+    /// The file that loads: the tab shows its name before the document
+    /// is there.
+    loading_path: Option<PathBuf>,
     /// Draws again when the delay ends, so that the indicator shows.
     loading_delay_task: Option<Task<()>>,
     /// The running save, save panel or alert. ⌘S does nothing meanwhile.
@@ -390,6 +404,7 @@ impl DocumentView {
             pending_doc: None,
             load_task: None,
             loading_since: None,
+            loading_path: None,
             loading_delay_task: None,
             save_task: None,
             writing: false,
@@ -423,12 +438,17 @@ impl DocumentView {
         self.document.as_ref()
     }
 
-    /// The name of the document: the file name, or "Untitled".
+    /// The name of the document: the file name, or "Untitled". While a
+    /// file loads, the name of that file (#74).
     pub fn name(&self) -> String {
-        self.path().and_then(Path::file_name).map_or_else(
-            || strings::UNTITLED.into(),
-            |name| name.to_string_lossy().into_owned(),
-        )
+        self.loading_path
+            .as_deref()
+            .or(self.path())
+            .and_then(Path::file_name)
+            .map_or_else(
+                || strings::UNTITLED.into(),
+                |name| name.to_string_lossy().into_owned(),
+            )
     }
 
     /// The preview.
@@ -633,6 +653,7 @@ impl DocumentView {
         let reload = self.path() == Some(path.as_path());
         let opens_in_source = self.mode == ViewMode::Source || (!reopened && !reload);
         let limits = SettingsStore::global(cx).settings().large_files;
+        self.loading_path = Some(path.clone());
         let load = cx.background_spawn(async move {
             load_file(path, root.as_deref(), version, |bytes| {
                 opens_in_source && limits.preview_on_save(bytes)
@@ -670,6 +691,7 @@ impl DocumentView {
         self.load_task = None;
         self.loading_delay_task = None;
         self.loading_since = None;
+        self.loading_path = None;
     }
 
     fn show_file(&mut self, loaded: LoadedFile, anchor: Option<String>, cx: &mut Context<Self>) {
@@ -1659,7 +1681,7 @@ impl DocumentView {
                 .gap(px(layout::BAR_GAP))
                 .bg(theme.background)
                 .text_color(theme.muted_foreground)
-                .child(Spinner::new().small().color(theme.muted_foreground))
+                .child(loading_spinner().small().color(theme.muted_foreground))
                 .child(strings::LOADING)
         })
     }

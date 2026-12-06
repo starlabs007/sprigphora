@@ -1059,7 +1059,10 @@ How it works (M1-04):
 - A load that runs for longer than `LOADING_INDICATOR_DELAY` (150 ms)
   shows a spinner and "Loading…" over the document pane, a spinner in its
   tab, and "Loading…" in the status bar (#74). A shorter load shows
-  nothing, so small files do not flash.
+  nothing, so small files do not flash. The spinner icon is
+  `LoaderCircle` (`LOADING_ICON`): the default icon has 8 equal rays, so
+  its turn is hard to see. The tab shows the name of the file that loads
+  from the start of the load.
 
 Measured in #49 (release build, M-class Mac,
 `crates/sprig-ui/examples/preview_timing.rs`): the preview parse after

@@ -1134,12 +1134,18 @@ fn a_slow_load_shows_the_loading_indicator(cx: &mut TestAppContext) {
     // shows the indicator.
     cx.update(|cx| cx.set_global(LoadingIndicatorDelay(Duration::ZERO)));
     let flow = open_without_frame("# Hi\n", "{}", cx);
+    // The tab has the file name before the document is there.
+    let document = flow.document(cx);
+    cx.read(|cx| {
+        let document = document.read(cx);
+        assert!(document.path().is_none());
+        assert_eq!(document.name(), "doc.md");
+    });
     flow.draw_only(cx);
     assert_eq!(flow.loading_indicators(cx), [true; 3]);
 
     // The load ends: the indicators go away.
     flow.draw(cx);
-    let document = flow.document(cx);
     assert!(!cx.read(|cx| document.read(cx).is_loading(cx)));
     assert_eq!(flow.loading_indicators(cx), [false; 3]);
     assert_eq!(flow.preview_items(cx).len(), 1);
