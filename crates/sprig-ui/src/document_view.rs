@@ -47,6 +47,11 @@ use crate::{
 /// load that ends sooner shows no indicator, so small files do not flash.
 pub const LOADING_INDICATOR_DELAY: Duration = Duration::from_millis(150);
 
+/// Time after a load ends with its indicator shown, after which the file
+/// shows even if the view was not drawn (#74). A drawn view shows it in the
+/// next frame, much sooner.
+const LOADED_SHOW_FALLBACK: Duration = Duration::from_millis(250);
+
 /// The icon of the loading spinner (#74). An open circle: its turn is
 /// easy to see. The default icon has 8 equal rays, so its turn looks
 /// like a small shake.
@@ -675,6 +680,12 @@ impl DocumentView {
                 if this.is_loading(cx) {
                     // `render` shows it after a frame without the spinner.
                     this.loaded = Some((loaded, anchor));
+                    // A view that is not drawn (a tab that is not shown) has
+                    // no next frame: show the file after a time instead.
+                    this.loading_delay_task = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(LOADED_SHOW_FALLBACK).await;
+                        let _ = this.update(cx, |this, cx| this.show_loaded(cx));
+                    }));
                     cx.notify();
                 } else {
                     this.end_loading();
