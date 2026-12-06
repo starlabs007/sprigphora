@@ -104,6 +104,10 @@ encoding_rs = "0.8.44"
 # Hash of the file bytes in `DiskState` (TDD §5.2).
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 
+# File watcher (W-7, F-5, TDD §8.2). The same version as gpui-component
+# uses; FSEvents on macOS (default feature).
+notify = "9.0.0"
+
 # File walk for the tree filter (W-4). The file index (M1) uses it too.
 ignore = "0.4.35"
 

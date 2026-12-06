@@ -14,13 +14,13 @@
 use std::{
     borrow::Cow,
     cmp::Ordering,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     fs, io,
     path::{Component, Path, PathBuf},
 };
 
-use crate::sort::compare_entries;
+use crate::{sort::compare_entries, tree_update::TreeChange};
 
 /// Name of the git folder. The tree never shows it (issue #24). In a git
 /// worktree or a submodule, `.git` is a file; the tree hides it too.
@@ -230,17 +230,26 @@ impl FileTree {
         Some(id)
     }
 
+    /// The child of `parent` with this name. The children are in tree
+    /// order, so this is a binary search for each kind: a folder can hold
+    /// many thousands of entries, and each watch event looks up its path.
     fn child_named(&self, parent: NodeId, name: &OsStr) -> Option<NodeId> {
-        self.node(parent)?
-            .children
-            .as_ref()?
-            .iter()
-            .copied()
-            .find(|&child| self.node(child).is_some_and(|n| n.name == name))
+        let children = self.node(parent)?.children.as_ref()?;
+        [NodeKind::Folder, NodeKind::File]
+            .into_iter()
+            .find_map(|kind| {
+                let ix = children
+                    .binary_search_by(|&child| match self.node(child) {
+                        Some(n) => compare_entries((n.kind, &n.name), (kind, name)),
+                        None => Ordering::Less,
+                    })
+                    .ok()?;
+                Some(children[ix])
+            })
     }
 
     /// Set the children of a loaded or not loaded folder from a listing
-    /// ([`read_folder`]). A child that has the same name and kind as before
+    /// ([`read_folder`]), which must be in tree order. A child that has the same name and kind as before
     /// keeps its id and its loaded children; other old children are removed.
     /// Returns false if `id` is not a folder of this tree.
     pub fn set_children(&mut self, id: NodeId, entries: Vec<Entry>) -> bool {
@@ -272,7 +281,12 @@ impl FileTree {
         for child in reusable.into_values() {
             self.free(child);
         }
-        self.sort_ids(&mut children);
+        // The listing is in tree order already. A check in release builds
+        // would cost 2 ms for 11,000 entries on the UI thread (#54).
+        debug_assert!(
+            children.is_sorted_by(|&a, &b| self.cmp_nodes(a, b).is_le()),
+            "set_children needs entries in tree order (read_folder)"
+        );
         if let Some(node) = self.node_mut(id) {
             node.children = Some(children);
         }
@@ -386,6 +400,76 @@ impl FileTree {
         Some(id)
     }
 
+    /// The full paths of all loaded folders, the root included. The watcher
+    /// uses them to drop the events that the tree does not show (#54).
+    pub fn loaded_folders(&self) -> HashSet<PathBuf> {
+        let mut folders = HashSet::new();
+        let mut stack = vec![(ROOT, self.root_path.clone())];
+        while let Some((id, path)) = stack.pop() {
+            let Some(children) = self.node(id).and_then(|n| n.children.as_ref()) else {
+                continue;
+            };
+            for &child in children {
+                if let Some(node) = self.node(child).filter(|n| n.is_folder()) {
+                    stack.push((child, path.join(&node.name)));
+                }
+            }
+            folders.insert(path);
+        }
+        folders
+    }
+
+    /// The loaded folders at `path` and below it, parents first. A rescan
+    /// (W-7) reads them again.
+    pub fn loaded_folders_at(&self, path: &Path) -> Vec<NodeId> {
+        let Some(start) = self.find(path) else {
+            return Vec::new();
+        };
+        let mut folders = Vec::new();
+        let mut queue = std::collections::VecDeque::from([start]);
+        while let Some(id) = queue.pop_front() {
+            let Some(children) = self.node(id).and_then(|n| n.children.as_ref()) else {
+                continue;
+            };
+            folders.push(id);
+            queue.extend(
+                children
+                    .iter()
+                    .copied()
+                    .filter(|&child| self.node(child).is_some_and(Node::is_folder)),
+            );
+        }
+        folders
+    }
+
+    /// Apply one change from the watcher (W-7). Returns the loaded folders
+    /// to read again (for [`TreeChange::Rescan`]), parents first.
+    pub fn apply_change(&mut self, change: &TreeChange) -> Vec<NodeId> {
+        match change {
+            TreeChange::Exists { path, kind } => {
+                self.add_path(path, *kind);
+            }
+            TreeChange::Gone(path) => {
+                self.remove_path(path);
+            }
+            TreeChange::Renamed { from, to, kind } => {
+                // An item at `to` that the tree shows keeps its node (and
+                // the selection): for example a file that an app saved with
+                // a temp file and a rename.
+                let to_shown = self
+                    .find(to)
+                    .is_some_and(|id| self.node(id).is_some_and(|n| n.kind == *kind));
+                if to_shown {
+                    self.remove_path(from);
+                } else if self.rename_path(from, to).is_none() {
+                    self.add_path(to, *kind);
+                }
+            }
+            TreeChange::Rescan(path) => return self.loaded_folders_at(path),
+        }
+        Vec::new()
+    }
+
     fn push_node(&mut self, name: OsString, kind: NodeKind, parent: NodeId) -> NodeId {
         let id = NodeId(self.nodes.len());
         self.nodes.push(Some(Node {
@@ -428,10 +512,6 @@ impl FileTree {
                 stack.extend(node.children.into_iter().flatten());
             }
         }
-    }
-
-    fn sort_ids(&self, ids: &mut [NodeId]) {
-        ids.sort_by(|&a, &b| self.cmp_nodes(a, b));
     }
 
     fn cmp_nodes(&self, a: NodeId, b: NodeId) -> Ordering {

@@ -31,6 +31,8 @@ mod theme_tests;
 #[cfg(test)]
 mod tree_flow_tests;
 #[cfg(test)]
+mod watch_flow_tests;
+#[cfg(test)]
 mod zoom_flow_tests;
 
 use std::path::PathBuf;
@@ -48,6 +50,9 @@ fn main() {
     application.on_reopen(app::reopen);
     application.run(move |cx| {
         app::init(cx);
+        // FSEvents (W-7, F-5), before the first window. Tests set the fake
+        // watcher instead, or none.
+        cx.set_global(sprig_ui::FileWatcher::system());
         #[cfg(target_os = "macos")]
         terminate::install(cx);
         open_start_windows(folders, cx);

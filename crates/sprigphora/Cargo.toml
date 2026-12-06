@@ -19,6 +19,8 @@ tracing-subscriber.workspace = true
 objc2.workspace = true
 
 [dev-dependencies]
+sprig-test-support.workspace = true
+sprig-document.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 # For `#[gpui::test]` (same crate as gpui-kit uses).
 gpui = { workspace = true, features = ["test-support"] }

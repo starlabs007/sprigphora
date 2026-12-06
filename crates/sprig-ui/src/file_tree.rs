@@ -9,10 +9,14 @@
 //! lazy load), shows a folder with no children as a file, clears the
 //! selection when the items change, and clones the rows on each expand.
 //!
+//! The watcher (W-7, M1-09) gives its batches to [`FileTreeView::apply_batch`]:
+//! the disk is read on the background executor, and only loaded folders
+//! change. Expansion and selection stay (they are kept by node id).
+//!
 //! The tree never writes to disk (F-11).
 
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
@@ -29,7 +33,9 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     v_flex,
 };
-use sprig_workspace::{NodeId, Row, Workspace, filter_files, read_folder, walk_files};
+use sprig_workspace::{
+    FsEvent, NodeId, Row, Workspace, filter_files, read_folder, resolve_tree_changes, walk_files,
+};
 
 use crate::{
     actions::{CollapseSelected, ExpandSelected, OpenSelected, SelectNext, SelectPrevious},
@@ -79,6 +85,10 @@ pub struct FileTreeView {
     files: Option<Arc<Vec<PathBuf>>>,
     walk_task: Option<Task<()>>,
     match_task: Option<Task<()>>,
+    /// Watch batches that wait for the one that is applied now. Batches
+    /// apply in order.
+    pending_batches: VecDeque<Vec<FsEvent>>,
+    batch_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -113,6 +123,8 @@ impl FileTreeView {
             files: None,
             walk_task: None,
             match_task: None,
+            pending_batches: VecDeque::new(),
+            batch_task: None,
             _subscriptions: subscriptions,
         };
         let root = this.workspace.read(cx).tree().root();
@@ -184,7 +196,64 @@ impl FileTreeView {
         }
     }
 
+    /// Apply a batch of the watcher (W-7). The disk is read on the
+    /// background executor; the UI thread only changes the loaded part of
+    /// the tree (#54). Rescanned folders load again in the background.
+    pub fn apply_batch(&mut self, batch: Vec<FsEvent>, cx: &mut Context<Self>) {
+        self.pending_batches.push_back(batch);
+        if self.batch_task.is_none() {
+            self.next_batch(cx);
+        }
+    }
+
+    /// Whether watch batches wait or are applied now.
+    pub fn is_applying_batches(&self) -> bool {
+        self.batch_task.is_some()
+    }
+
+    fn next_batch(&mut self, cx: &mut Context<Self>) {
+        let Some(batch) = self.pending_batches.pop_front() else {
+            self.batch_task = None;
+            return;
+        };
+        let tree = self.workspace.read(cx).tree();
+        let loaded = tree.loaded_folders();
+        let root = tree.root_path().to_path_buf();
+        let resolve =
+            cx.background_spawn(async move { resolve_tree_changes(&batch, &root, &loaded) });
+        self.batch_task = Some(cx.spawn(async move |this, cx| {
+            let changes = resolve.await;
+            let _ = this.update(cx, |this, cx| {
+                let rescans = this.workspace.update(cx, |ws, cx| {
+                    let tree = ws.tree_mut();
+                    let rescans: Vec<NodeId> = changes
+                        .iter()
+                        .flat_map(|change| tree.apply_change(change))
+                        .collect();
+                    if !changes.is_empty() {
+                        cx.notify();
+                    }
+                    rescans
+                        .into_iter()
+                        .filter_map(|id| Some((id, tree.path(id)?)))
+                        .collect::<Vec<_>>()
+                });
+                for (id, path) in rescans {
+                    this.read(id, path, true, cx);
+                }
+                this.next_batch(cx);
+            });
+        }));
+    }
+
     fn load(&mut self, id: NodeId, path: PathBuf, cx: &mut Context<Self>) {
+        self.read(id, path, false, cx);
+    }
+
+    /// Read a folder in the background and set its children. A `rescan`
+    /// (W-7) that fails changes nothing: the folder may be gone, and its
+    /// parent's events remove it.
+    fn read(&mut self, id: NodeId, path: PathBuf, rescan: bool, cx: &mut Context<Self>) {
         self.loading.insert(id);
         let read = cx.background_spawn({
             let path = path.clone();
@@ -196,6 +265,10 @@ impl FileTreeView {
                 this.loading.remove(&id);
                 let entries = match entries {
                     Ok(entries) => entries,
+                    Err(err) if rescan => {
+                        tracing::debug!(path = %path.display(), "cannot read the folder again: {err}");
+                        return;
+                    }
                     Err(err) => {
                         // For example no read permission. The folder stays
                         // not loaded and closes, so the next expand reads

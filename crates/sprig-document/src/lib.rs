@@ -29,7 +29,7 @@ mod document;
 pub mod find;
 mod format;
 
-pub use disk::{DiskCheck, DiskState, check_disk, hash, write_atomic};
+pub use disk::{DiskChange, DiskCheck, DiskState, check_disk, disk_change, hash, write_atomic};
 pub use document::{Document, LoadError, SaveJob, SaveOutcome, Saved, load};
 pub use format::{
     BOM, ByteFormat, Decoded, LineEnding, ReadOnlyReason, decode, encode, normalize_line_endings,

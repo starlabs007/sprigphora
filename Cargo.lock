@@ -6931,6 +6931,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "serde_json",
+ "sprig-workspace",
  "tempfile",
 ]
 
@@ -6995,7 +6996,10 @@ name = "sprig-workspace"
 version = "0.1.0"
 dependencies = [
  "ignore",
+ "notify",
+ "sprig-test-support",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -7008,7 +7012,9 @@ dependencies = [
  "gpui-pre",
  "objc2 0.6.5",
  "ropey",
+ "sprig-document",
  "sprig-settings",
+ "sprig-test-support",
  "sprig-theme",
  "sprig-ui",
  "sprig-workspace",

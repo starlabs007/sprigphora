@@ -25,15 +25,19 @@ use gpui::{
 };
 use gpui_base::input::InputHighlighterFactory;
 use gpui_component::{
-    ActiveTheme as _, Sizable as _, h_flex,
+    ActiveTheme as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
     input::{Editor, EditorState, InputEvent, Paste, Position},
     spinner::Spinner,
     v_flex,
 };
 
 use gpui_kit::assets::IconName;
+use ropey::{LineType, Rope};
 use sprig_document::{
-    Document, LineEnding, ReadOnlyReason, SaveJob, SaveOutcome, Saved, find::Matcher,
+    DiskChange, DiskState, Document, LineEnding, ReadOnlyReason, SaveJob, SaveOutcome, Saved,
+    disk_change, find::Matcher,
 };
 use sprig_settings::LargeFileSettings;
 
@@ -221,6 +225,26 @@ pub enum DocumentEvent {
     },
 }
 
+/// A change of the file on disk that the tab shows in a bar (F-5, TDD
+/// §8.3).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DiskNotice {
+    /// Another app changed the file while the tab has unsaved changes: the
+    /// new state of the file. Reload or Keep Mine.
+    Changed(DiskState),
+    /// The file is gone. The text stays; a save creates the file again.
+    Deleted,
+}
+
+/// What a reload keeps (TDD §8.3 step 4): the cursor and the top lines of
+/// the panes, as line numbers, clamped to the new text.
+#[derive(Clone, Copy, Debug)]
+struct ReloadPlace {
+    /// Selection start and end as (line, byte in the line).
+    selection: Option<((usize, usize), (usize, usize))>,
+    place: Place,
+}
+
 /// The pane that the user scrolls (scroll sync, TDD §9.2).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Side {
@@ -281,7 +305,7 @@ impl EditorOptions {
 
 /// The top source lines (with a fraction) that the panes get after a
 /// layout.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Debug)]
 struct Place {
     /// `None`: the line at the top of the preview after the layout.
     editor: Option<f64>,
@@ -386,6 +410,14 @@ pub struct DocumentView {
     pending_editor_view: Option<EditorView>,
     /// Asks the window about other tabs (Save As).
     other_tab: Option<OtherTabCheck>,
+    /// A change of the file on disk that the tab shows (F-5).
+    disk_notice: Option<DiskNotice>,
+    /// The running disk check of a watch event.
+    disk_task: Option<Task<()>>,
+    /// A watch event came during a save: check the disk after it.
+    disk_recheck: bool,
+    /// The cursor and place to keep in a reload.
+    pending_reload: Option<ReloadPlace>,
     /// The find bar above the editor, while it is open (E-8).
     find_bar: Option<Entity<FindBar>>,
     /// The last query and options of the window's find bars (#51 Q3).
@@ -457,6 +489,10 @@ impl DocumentView {
             pending_preview_top: None,
             pending_editor_view: None,
             other_tab: None,
+            disk_notice: None,
+            disk_task: None,
+            disk_recheck: false,
+            pending_reload: None,
             find_bar: None,
             find_memory: FindMemory::default(),
             find_bar_subscription: None,
@@ -819,6 +855,117 @@ impl DocumentView {
         Some(bar)
     }
 
+    /// The change on disk that the tab shows, if any (F-5).
+    pub fn disk_notice(&self) -> Option<DiskNotice> {
+        self.disk_notice
+    }
+
+    /// Whether the file of the tab was deleted on disk (TDD §8.3 step 6).
+    pub fn is_deleted_on_disk(&self) -> bool {
+        self.disk_notice == Some(DiskNotice::Deleted)
+    }
+
+    /// A watch event for the file (F-5, TDD §8.3): compare it with what we
+    /// last read or wrote, on the background executor. A clean document
+    /// reloads; a dirty one shows a bar; a deleted file shows a bar. This
+    /// never writes (F-11).
+    pub fn check_disk(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let (Some(path), Some(known)) = (document.path(), document.disk().copied()) else {
+            return;
+        };
+        // A load reads the new bytes anyway.
+        if self.load_task.is_some() {
+            return;
+        }
+        // Our own write: its events come before the save records the new
+        // state. Check again when the save is done.
+        if self.writing {
+            self.disk_recheck = true;
+            return;
+        }
+        let path = path.to_path_buf();
+        let check = cx.background_spawn(async move { disk_change(&path, &known) });
+        self.disk_task = Some(cx.spawn(async move |this, cx| {
+            let change = check.await;
+            let _ = this.update(cx, |this, cx| {
+                this.disk_task = None;
+                // A load or save changed the known state meanwhile.
+                let same = this.document.as_ref().and_then(Document::disk) == Some(&known);
+                match change {
+                    _ if !same => this.check_disk(cx),
+                    Ok(change) => this.disk_checked(change, cx),
+                    Err(err) => tracing::warn!("cannot check the file on disk: {err}"),
+                }
+            });
+        }));
+    }
+
+    fn disk_checked(&mut self, change: DiskChange, cx: &mut Context<Self>) {
+        match change {
+            DiskChange::Same => {
+                if self.is_deleted_on_disk() {
+                    self.disk_notice = None;
+                }
+            }
+            DiskChange::Touched(state) => {
+                if let Some(document) = &mut self.document {
+                    document.set_disk(state);
+                }
+                if self.is_deleted_on_disk() {
+                    self.disk_notice = None;
+                }
+            }
+            DiskChange::Changed(_) if !self.is_dirty() => return self.reload(cx),
+            DiskChange::Changed(state) => self.disk_notice = Some(DiskNotice::Changed(state)),
+            DiskChange::Missing => self.disk_notice = Some(DiskNotice::Deleted),
+        }
+        cx.notify();
+    }
+
+    /// Open the file from disk again (F-5). Unsaved changes are dropped:
+    /// call it for a clean document, or when the user chose Reload. The
+    /// cursor and the top lines of the panes stay at the same line numbers
+    /// (clamped). Reload only reads (F-11).
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.path().map(Path::to_path_buf) else {
+            return;
+        };
+        let selection = self.editor.as_ref().map(|editor| {
+            let editor = editor.read(cx);
+            let range = editor.selected_range();
+            let text = editor.text();
+            (
+                line_and_column(text, range.start),
+                line_and_column(text, range.end),
+            )
+        });
+        let place = Place {
+            editor: self
+                .editor_top_line(cx)
+                .filter(|_| self.mode.shows_editor()),
+            preview: self
+                .preview_top_line(cx)
+                .filter(|_| self.mode.shows_preview()),
+        };
+        self.pending_reload = Some(ReloadPlace { selection, place });
+        self.disk_notice = None;
+        self.open_file(path, None, cx);
+    }
+
+    /// Keep Mine (F-5): keep the text in the tab. The changed file becomes
+    /// the known state, so a save overwrites it with no alert.
+    pub fn keep_mine(&mut self, cx: &mut Context<Self>) {
+        if let Some(DiskNotice::Changed(state)) = self.disk_notice.take()
+            && let Some(document) = &mut self.document
+        {
+            document.set_disk(state);
+        }
+        cx.notify();
+    }
+
     /// The mode, layouts, cursor and scroll, to bring a closed tab back.
     pub fn view_state(&self, cx: &App) -> ViewState {
         ViewState {
@@ -873,6 +1020,11 @@ impl DocumentView {
     /// file in a document that has one.
     pub fn open_file(&mut self, path: PathBuf, anchor: Option<String>, cx: &mut Context<Self>) {
         self.version += 1;
+        self.disk_task = None;
+        if self.path() != Some(path.as_path()) {
+            self.disk_notice = None;
+            self.pending_reload = None;
+        }
         let version = self.version;
         self.parse_task = None;
         self.pending_doc = None;
@@ -995,6 +1147,16 @@ impl DocumentView {
         // The editor follows the preview. A reopened tab brings its own
         // editor scroll.
         self.pending_place = self.pending_editor_view.is_none().then(Place::default);
+        if let Some(kept) = self.pending_reload.take().filter(|_| reload) {
+            if let (Some((start, end)), Some(document)) = (kept.selection, &self.document) {
+                let text = document.text();
+                self.pending_editor_view = Some(EditorView {
+                    selection: (byte_at(text, start), byte_at(text, end)),
+                    scroll_y: self.editor_scroll_y,
+                });
+            }
+            self.pending_place = Some(kept.place);
+        }
         self.remembered = Remembered::default();
         if !parsed {
             // The load skipped the preview parse (#74): the word count and
@@ -1009,6 +1171,8 @@ impl DocumentView {
     /// type at once. Its first save asks for a path.
     pub fn new_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.version += 1;
+        self.disk_notice = None;
+        self.disk_task = None;
         self.end_loading();
         self.parse_task = None;
         self.pending_doc = None;
@@ -1048,7 +1212,9 @@ impl DocumentView {
         if document.path().is_none() {
             return self.save_as(window, cx);
         }
-        if self.save_task.is_some() || !document.is_dirty() {
+        // A deleted file is saved also with no changes: the save creates
+        // it again (TDD §8.3 step 6).
+        if self.save_task.is_some() || !(document.is_dirty() || self.is_deleted_on_disk()) {
             return;
         }
         if let Some(job) = document.save_job(None) {
@@ -1239,7 +1405,12 @@ impl DocumentView {
                     cx,
                 ));
             });
-            let _ = this.update(cx, |this, _| this.settle_save());
+            let _ = this.update(cx, |this, cx| {
+                this.settle_save();
+                if !this.writing && std::mem::take(&mut this.disk_recheck) {
+                    this.check_disk(cx);
+                }
+            });
         }));
         cx.notify();
     }
@@ -1253,6 +1424,8 @@ impl DocumentView {
         let old = document.path().map(Path::to_path_buf);
         let new = saved.path.clone();
         document.mark_saved(saved);
+        // The file on disk is the text now.
+        self.disk_notice = None;
         let moved = old.as_deref() != Some(new.as_path());
         // Save As changed the folder of relative links. A large file gets
         // its preview on save (TDD §11.4).
@@ -1293,11 +1466,7 @@ impl DocumentView {
                             this.run_save(job.overwrite(), window, cx);
                         }
                     }
-                    Some(1) => {
-                        if let Some(path) = this.path().map(Path::to_path_buf) {
-                            this.open_file(path, None, cx);
-                        }
-                    }
+                    Some(1) => this.reload(cx),
                     _ => {}
                 }
             });
@@ -1979,6 +2148,45 @@ impl DocumentView {
             )
     }
 
+    /// The bar for a change of the file on disk (F-5, TDD §8.3): changed
+    /// with unsaved changes (Reload, Keep Mine), or deleted.
+    fn render_disk_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let notice = self.disk_notice?;
+        let theme = cx.theme();
+        let bar = h_flex()
+            .id("disk-bar")
+            .debug_selector(|| "disk-bar".into())
+            .w_full()
+            .flex_none()
+            .gap(px(layout::BAR_GAP))
+            .px(px(layout::BAR_PADDING_X))
+            .py(px(layout::FIND_BAR_PADDING_Y))
+            .bg(theme.tab_bar)
+            .border_b_1()
+            .border_color(theme.border)
+            .text_color(theme.foreground);
+        Some(match notice {
+            DiskNotice::Deleted => bar.child(strings::DELETED_ON_DISK_BAR),
+            DiskNotice::Changed(_) => bar
+                .child(div().flex_1().child(strings::CHANGED_ON_DISK_BAR))
+                .child(
+                    Button::new("disk-reload")
+                        .debug_selector(|| "disk-reload".into())
+                        .small()
+                        .label(strings::RELOAD_FROM_DISK)
+                        .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                )
+                .child(
+                    Button::new("disk-keep-mine")
+                        .debug_selector(|| "disk-keep-mine".into())
+                        .small()
+                        .ghost()
+                        .label(strings::KEEP_MINE)
+                        .on_click(cx.listener(|this, _, _, cx| this.keep_mine(cx))),
+                ),
+        })
+    }
+
     /// While a file loads: a cover over the panes with a spinner and
     /// "Loading…" (#74). The old content does not show meanwhile.
     fn render_loading(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -2040,24 +2248,27 @@ impl Render for DocumentView {
             });
         }
         self.prepare_editor(window, cx);
-        let root = div()
+        // The disk bar above the panes; the panes take the rest.
+        let root = v_flex()
             .id("document")
             .track_focus(&self.focus_handle)
             .relative()
-            .size_full();
+            .size_full()
+            .children(self.render_disk_bar(cx));
+        let body = |content: gpui::AnyElement| div().flex_1().min_h_0().w_full().child(content);
         if let Some(editor) = self
             .editor
             .clone()
             .filter(|_| self.mode == ViewMode::Source)
         {
             return root
-                .child(self.render_editor(&editor, cx))
+                .child(body(self.render_editor(&editor, cx).into_any_element()))
                 .children(self.after_layout(cx))
                 .children(self.render_loading(cx));
         }
         let (Some(editor), Some(layout)) = (self.editor.clone(), self.layout_mut().copied()) else {
             return root
-                .child(self.render_preview(cx))
+                .child(body(self.render_preview(cx).into_any_element()))
                 .children(self.after_layout(cx))
                 .children(self.render_loading(cx));
         };
@@ -2104,8 +2315,30 @@ impl Render for DocumentView {
             .on_drag_move(cx.listener(Self::drag_divider))
             .child(self.render_divider(vertical, cx))
             .child(second);
-        root.child(split)
+        root.child(body(split.into_any_element()))
             .children(self.after_layout(cx))
             .children(self.render_loading(cx))
     }
+}
+
+/// The line and the byte in the line of byte `offset` of `text`.
+fn line_and_column(text: &Rope, offset: usize) -> (usize, usize) {
+    let offset = offset.min(text.len());
+    let line = text.byte_to_line_idx(offset, LineType::LF_CR);
+    (line, offset - text.line_to_byte_idx(line, LineType::LF_CR))
+}
+
+/// The byte offset of (line, byte in the line) in `text`, clamped to the
+/// text and to the line, at a character boundary (a reload, TDD §8.3).
+fn byte_at(text: &Rope, (line, column): (usize, usize)) -> usize {
+    let last_line = text.len_lines(LineType::LF_CR).saturating_sub(1);
+    let line = line.min(last_line);
+    let start = text.line_to_byte_idx(line, LineType::LF_CR);
+    let end = if line < last_line {
+        // Before the line break.
+        text.line_to_byte_idx(line + 1, LineType::LF_CR) - 1
+    } else {
+        text.len()
+    };
+    text.floor_char_boundary((start + column).min(end))
 }

@@ -1,0 +1,444 @@
+//! UI flows of the file watcher (issue #54, W-7, F-5, TDD §8.3, §13.2
+//! flows 3 and 4), with the fake watcher of `sprig-test-support`: a change
+//! on disk reloads a clean tab and keeps the cursor line; a dirty tab shows
+//! a bar; our own save and a `touch` change nothing; a deleted file shows
+//! in the tab; the tree follows; files outside the workspace are watched.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+
+use gpui::{TestAppContext, VisualTestContext};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, Entity};
+use sprig_test_support::FakeWatcher;
+use sprig_ui::{DiskNotice, DocumentView, FileWatcher, WorkspaceView};
+use sprig_workspace::{FsEvent, Recursion};
+use tempfile::TempDir;
+
+use crate::app::{AppPaths, init_with, open_folders, open_workspace_window};
+
+/// The text of `doc.md` at the start.
+const TEXT: &str = "line0\nline1\nline2\nline3\n";
+
+struct Flow {
+    _dir: TempDir,
+    handle: AnyWindowHandle,
+    view: Entity<WorkspaceView>,
+    root: PathBuf,
+    watcher: FakeWatcher,
+}
+
+/// Open a workspace with `doc.md` and `docs/a.md`, watched by a fake
+/// watcher, and open `doc.md` in a split (so the editor exists).
+fn open(cx: &mut TestAppContext) -> Flow {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("doc.md"), TEXT).unwrap();
+    fs::create_dir(dir.path().join("docs")).unwrap();
+    fs::write(dir.path().join("docs/a.md"), "a").unwrap();
+    let watcher = FakeWatcher::new();
+    let paths = AppPaths {
+        settings: None,
+        default_settings: None,
+    };
+    cx.update(|cx| {
+        init_with(paths, cx);
+        cx.set_global(FileWatcher(Arc::new(watcher.clone())));
+    });
+    let (handle, view) = cx
+        .update(|cx| open_workspace_window(None, cx))
+        .expect("the window opens");
+    cx.update(|cx| open_folders(vec![dir.path().to_path_buf()], cx));
+    cx.run_until_parked();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let flow = Flow {
+        _dir: dir,
+        handle,
+        view,
+        root,
+        watcher,
+    };
+    flow.open_file(flow.path(), cx);
+    flow.keys("cmd-e", cx);
+    flow
+}
+
+impl Flow {
+    fn path(&self) -> PathBuf {
+        self.root.join("doc.md")
+    }
+
+    fn open_file(&self, path: PathBuf, cx: &mut TestAppContext) {
+        self.view
+            .update(cx, |view, cx| view.open_file(path, None, cx));
+        self.draw(cx);
+    }
+
+    fn draw(&self, cx: &mut TestAppContext) {
+        cx.run_until_parked();
+        cx.update(|cx| {
+            self.handle
+                .update(cx, |_, window, cx| window.render_frame(cx))
+                .unwrap()
+        });
+        cx.run_until_parked();
+    }
+
+    /// The fake watcher reports `events`, as FSEvents would.
+    fn send(&self, events: Vec<FsEvent>, cx: &mut TestAppContext) {
+        self.watcher.send(events);
+        self.draw(cx);
+    }
+
+    fn document(&self, cx: &TestAppContext) -> Entity<DocumentView> {
+        cx.read(|cx| self.view.read(cx).document().cloned())
+            .expect("a document is open")
+    }
+
+    fn keys(&self, keys: &str, cx: &mut TestAppContext) {
+        cx.simulate_keystrokes(self.handle, keys);
+        self.draw(cx);
+    }
+
+    fn visual(&self, cx: &TestAppContext) -> VisualTestContext {
+        VisualTestContext::from_window(self.handle, cx)
+    }
+
+    fn shows(&self, selector: &'static str, cx: &TestAppContext) -> bool {
+        self.visual(cx).debug_bounds(selector).is_some()
+    }
+
+    fn click(&self, selector: &'static str, cx: &mut TestAppContext) {
+        let bounds = self
+            .visual(cx)
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} shows"));
+        self.visual(cx)
+            .simulate_click(bounds.center(), gpui::Modifiers::none());
+        self.draw(cx);
+    }
+
+    fn type_text(&self, text: &str, cx: &mut TestAppContext) {
+        self.visual(cx).simulate_input(text);
+        self.draw(cx);
+    }
+
+    fn editor_text(&self, cx: &TestAppContext) -> String {
+        let document = self.document(cx);
+        cx.read(|cx| {
+            let editor = document.read(cx).editor().expect("the editor exists");
+            editor.read(cx).text().to_string()
+        })
+    }
+
+    fn cursor(&self, cx: &TestAppContext) -> usize {
+        let document = self.document(cx);
+        cx.read(|cx| {
+            let editor = document.read(cx).editor().expect("the editor exists");
+            editor.read(cx).selected_range().start
+        })
+    }
+
+    fn set_cursor(&self, offset: usize, cx: &mut TestAppContext) {
+        let document = self.document(cx);
+        let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+        editor.update(cx, |editor, cx| {
+            editor.set_selected_range(offset..offset, cx)
+        });
+        self.draw(cx);
+    }
+
+    fn dirty(&self, cx: &TestAppContext) -> bool {
+        self.document(cx).read_with(cx, |d, _| d.is_dirty())
+    }
+
+    fn notice(&self, cx: &TestAppContext) -> Option<DiskNotice> {
+        self.document(cx).read_with(cx, |d, _| d.disk_notice())
+    }
+
+    fn version(&self, cx: &TestAppContext) -> u64 {
+        self.document(cx).read_with(cx, |d, _| d.version())
+    }
+
+    fn mtime(&self) -> SystemTime {
+        fs::metadata(self.path()).unwrap().modified().unwrap()
+    }
+
+    /// The visible tree rows, as paths relative to the root.
+    fn tree_rows(&self, cx: &TestAppContext) -> Vec<PathBuf> {
+        cx.read(|cx| {
+            let tree = self.view.read(cx).file_tree().unwrap().read(cx);
+            let model = tree.workspace().read(cx).tree();
+            tree.rows()
+                .iter()
+                .filter_map(|row| model.relative_path(row.id))
+                .collect()
+        })
+    }
+}
+
+/// Flow 3: another app changes the file of a clean tab. The tab reloads,
+/// the cursor stays on its line, and nothing is written (F-11).
+#[gpui::test]
+fn clean_tab_reloads_and_keeps_the_cursor_line(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.set_cursor("line0\nline1\nlin".len(), cx);
+    let new = "NEW0\nline1\nline2 changed\nline3\nline4\n";
+    fs::write(flow.path(), new).unwrap();
+    let mtime = flow.mtime();
+    flow.send(vec![FsEvent::Modified(flow.path())], cx);
+
+    assert_eq!(flow.editor_text(cx), new);
+    assert_eq!(
+        flow.cursor(cx),
+        "NEW0\nline1\nlin".len(),
+        "same line and column"
+    );
+    assert!(!flow.dirty(cx));
+    assert_eq!(flow.notice(cx), None);
+    assert!(!flow.shows("disk-bar", cx));
+    assert_eq!(flow.mtime(), mtime, "a reload does not write");
+    assert_eq!(fs::read_to_string(flow.path()).unwrap(), new);
+}
+
+/// The cursor is clamped when its line is gone after the reload.
+#[gpui::test]
+fn reload_clamps_the_cursor(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    // Line 3, column 2. The new text has one line, and its "é" is two
+    // bytes long: the cursor goes to line 0, column 2 (after "é").
+    flow.set_cursor("line0\nline1\nline2\nli".len(), cx);
+    fs::write(flow.path(), "é").unwrap();
+    flow.send(vec![FsEvent::Modified(flow.path())], cx);
+    assert_eq!(flow.editor_text(cx), "é");
+    assert_eq!(flow.cursor(cx), "é".len());
+
+    // Column 1 is inside "é": the cursor goes back to its start.
+    flow.set_cursor(0, cx);
+    fs::write(
+        flow.path(),
+        "x
+ab
+",
+    )
+    .unwrap();
+    flow.send(vec![FsEvent::Modified(flow.path())], cx);
+    flow.set_cursor(1, cx);
+    fs::write(
+        flow.path(),
+        "é
+",
+    )
+    .unwrap();
+    flow.send(vec![FsEvent::Modified(flow.path())], cx);
+    assert_eq!(flow.cursor(cx), 0);
+}
+
+/// Flow 4: the tab has unsaved changes. A bar asks; Reload takes the file.
+#[gpui::test]
+fn dirty_tab_shows_the_bar_and_reload_takes_the_file(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.set_cursor(0, cx);
+    flow.type_text("mine ", cx);
+    assert!(flow.dirty(cx));
+    fs::write(flow.path(), "theirs\n").unwrap();
+    flow.send(vec![FsEvent::Modified(flow.path())], cx);
+
+    assert!(matches!(flow.notice(cx), Some(DiskNotice::Changed(_))));
+    assert!(flow.shows("disk-bar", cx));
+    assert_eq!(
+        flow.editor_text(cx),
+        format!("mine {TEXT}"),
+        "no reload yet"
+    );
+
+    flow.click("disk-reload", cx);
+    assert_eq!(flow.editor_text(cx), "theirs\n");
+    assert!(!flow.dirty(cx));
+    assert!(!flow.shows("disk-bar", cx));
+}
+
+/// Flow 4: Keep Mine keeps the text, and a save then overwrites the file
+/// with no alert.
+#[gpui::test]
+fn keep_mine_keeps_the_text_and_save_overwrites(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.set_cursor(0, cx);
+    flow.type_text("mine ", cx);
+    fs::write(flow.path(), "theirs\n").unwrap();
+    flow.send(vec![FsEvent::Modified(flow.path())], cx);
+
+    flow.click("disk-keep-mine", cx);
+    assert!(!flow.shows("disk-bar", cx));
+    assert!(flow.dirty(cx));
+    assert_eq!(fs::read_to_string(flow.path()).unwrap(), "theirs\n");
+    // The same change again (another event) shows no bar.
+    flow.send(vec![FsEvent::Modified(flow.path())], cx);
+    assert_eq!(flow.notice(cx), None);
+
+    flow.keys("cmd-s", cx);
+    assert!(!cx.has_pending_prompt(), "no save-conflict alert");
+    assert_eq!(
+        fs::read_to_string(flow.path()).unwrap(),
+        format!("mine {TEXT}")
+    );
+    assert!(!flow.dirty(cx));
+}
+
+/// Our own save gives watch events too: they change nothing.
+#[gpui::test]
+fn own_save_shows_no_bar_and_does_not_reload(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.set_cursor(0, cx);
+    flow.type_text("x", cx);
+    flow.keys("cmd-s", cx);
+    let version = flow.version(cx);
+    flow.send(
+        vec![
+            FsEvent::Created(flow.root.join(".doc.md.sprig-0123456789abcdef")),
+            FsEvent::Renamed {
+                from: flow.root.join(".doc.md.sprig-0123456789abcdef"),
+                to: flow.path(),
+            },
+        ],
+        cx,
+    );
+    assert_eq!(flow.version(cx), version, "no reload");
+    assert_eq!(flow.notice(cx), None);
+    assert_eq!(flow.cursor(cx), 1);
+}
+
+/// A `touch` (same bytes, new mtime) is not a change: no reload. The new
+/// mtime is recorded, so the next event costs only a `stat`.
+#[gpui::test]
+fn touch_changes_nothing(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let version = flow.version(cx);
+    let later = flow.mtime() + Duration::from_secs(5);
+    fs::File::options()
+        .write(true)
+        .open(flow.path())
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    flow.send(vec![FsEvent::Modified(flow.path())], cx);
+    assert_eq!(flow.version(cx), version, "no reload");
+    assert_eq!(flow.notice(cx), None);
+    let document = flow.document(cx);
+    let known = cx.read(|cx| document.read(cx).document().unwrap().disk().unwrap().mtime);
+    assert_eq!(known, later);
+}
+
+/// A deleted file: the tab shows it, keeps the text, and Save creates the
+/// file again (TDD §8.3 step 6).
+#[gpui::test]
+fn deleted_file_shows_in_the_tab_and_save_creates_it(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    fs::remove_file(flow.path()).unwrap();
+    flow.send(vec![FsEvent::Removed(flow.path())], cx);
+    assert_eq!(flow.notice(cx), Some(DiskNotice::Deleted));
+    assert!(flow.shows("disk-bar", cx));
+    assert!(flow.shows("tab-deleted-0", cx));
+    assert_eq!(flow.editor_text(cx), TEXT, "the text stays");
+
+    flow.keys("cmd-s", cx);
+    assert_eq!(fs::read_to_string(flow.path()).unwrap(), TEXT);
+    assert_eq!(flow.notice(cx), None);
+    assert!(!flow.shows("tab-deleted-0", cx));
+}
+
+/// A file that comes back with the same bytes clears the deleted state.
+#[gpui::test]
+fn file_that_comes_back_clears_the_deleted_state(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let bytes = fs::read(flow.path()).unwrap();
+    fs::remove_file(flow.path()).unwrap();
+    flow.send(vec![FsEvent::Removed(flow.path())], cx);
+    fs::write(flow.path(), &bytes).unwrap();
+    flow.send(vec![FsEvent::Created(flow.path())], cx);
+    assert_eq!(flow.notice(cx), None);
+    assert_eq!(flow.editor_text(cx), TEXT);
+}
+
+/// The tree follows changes by other apps (W-7); an expanded folder stays
+/// expanded and the selection stays.
+#[gpui::test]
+fn tree_follows_changes_and_keeps_expansion(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let tree = cx.read(|cx| flow.view.read(cx).file_tree().cloned().unwrap());
+    let docs = cx.read(|cx| {
+        tree.read(cx)
+            .workspace()
+            .read(cx)
+            .tree()
+            .find(Path::new("docs"))
+            .unwrap()
+    });
+    tree.update(cx, |tree, cx| tree.expand(docs, cx));
+    flow.draw(cx);
+    assert!(flow.tree_rows(cx).contains(&PathBuf::from("docs/a.md")));
+
+    fs::write(flow.root.join("new.md"), "n").unwrap();
+    fs::rename(flow.root.join("docs/a.md"), flow.root.join("docs/b.md")).unwrap();
+    flow.send(
+        vec![
+            FsEvent::Created(flow.root.join("new.md")),
+            FsEvent::Renamed {
+                from: flow.root.join("docs/a.md"),
+                to: flow.root.join("docs/b.md"),
+            },
+        ],
+        cx,
+    );
+    let rows = flow.tree_rows(cx);
+    assert!(rows.contains(&PathBuf::from("new.md")));
+    assert!(
+        rows.contains(&PathBuf::from("docs/b.md")),
+        "docs stays expanded"
+    );
+    assert!(!rows.contains(&PathBuf::from("docs/a.md")));
+
+    // A burst becomes a rescan: the folder is read again.
+    fs::write(flow.root.join("docs/c.md"), "c").unwrap();
+    flow.send(vec![FsEvent::Rescan(flow.root.join("docs"))], cx);
+    assert!(flow.tree_rows(cx).contains(&PathBuf::from("docs/c.md")));
+    assert!(tree.read_with(cx, |tree, _| tree.is_expanded(docs)));
+}
+
+/// A file outside the workspace: its folder is watched (not recursive)
+/// while a tab shows the file (#54 Q2), and a change reloads it.
+#[gpui::test]
+fn file_outside_the_workspace_is_watched(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let other = tempfile::tempdir().unwrap();
+    let folder = fs::canonicalize(other.path()).unwrap();
+    let outside = folder.join("outside.md");
+    fs::write(&outside, "old\n").unwrap();
+    assert_eq!(
+        flow.watcher.watched(),
+        [(flow.root.clone(), Recursion::Recursive)]
+    );
+
+    flow.open_file(outside.clone(), cx);
+    assert_eq!(
+        flow.watcher.watched(),
+        [
+            (flow.root.clone(), Recursion::Recursive),
+            (folder.clone(), Recursion::NonRecursive),
+        ]
+    );
+    fs::write(&outside, "new text\n").unwrap();
+    flow.send(vec![FsEvent::Modified(outside.clone())], cx);
+    let document = flow.document(cx);
+    let text = cx.read(|cx| document.read(cx).document().unwrap().text().to_string());
+    assert_eq!(text, "new text\n");
+
+    flow.keys("cmd-w", cx);
+    assert_eq!(
+        flow.watcher.watched(),
+        [(flow.root.clone(), Recursion::Recursive)]
+    );
+}

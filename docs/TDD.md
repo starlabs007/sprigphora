@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.30 (zoom §7.1, scroll sync toggle §9.2, #53) |
+| Status | Draft v0.31 (watcher and live reload §8.2, §8.3, #54) |
 | Date | 2026-12-06 |
 | Based on | `docs/PRD.md` v0.14 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -730,7 +730,8 @@ Tabs (T-1, T-2; M1-02, issue #47):
   uses `on_window_should_close`; quit (⌘Q, app menu) runs
   `app::quit_guard` before `cx.quit()`. Dock ▸ Quit, logout and restart:
   C-13. The save-conflict alert (§5.4: Overwrite, Reload, Cancel) is the
-  guard for its Reload; the M1-09 Reload calls the guard.
+  guard for its Reload, and so is the M1-09 disk bar (§8.3) for its
+  Reload: no second dialog.
 - Save As onto a file that another tab shows asks first; a yes closes that
   tab after the write. A dirty other tab is not replaced.
 - A tab that stops drawing while it has the focus (a ⌘-click on a link
@@ -742,42 +743,90 @@ Tabs (T-1, T-2; M1-02, issue #47):
 
 ```rust
 pub trait Watcher: Send + Sync {
-    fn watch(&self, root: &Path) -> Result<WatchHandle>;
+    fn watch(&self, path: &Path, recursion: Recursion, sink: BatchSink)
+        -> io::Result<WatchHandle>;            // dropping the handle stops it
 }
+pub type BatchSink = Arc<dyn Fn(Vec<FsEvent>) + Send + Sync>;
+pub enum Recursion { Recursive, NonRecursive }
 pub enum FsEvent { Created(PathBuf), Removed(PathBuf), Modified(PathBuf),
                    Renamed { from: PathBuf, to: PathBuf }, Rescan(PathBuf) }
 ```
 
-The real implementation uses `notify` with the FSEvents backend, one
-recursive watch per workspace root. A debouncer collects events for 100 ms
-and gives one batch. The fake implementation in `sprig-test-support` lets
-tests send batches by hand.
+The real implementation (`NotifyWatcher`, M1-09, #54) uses `notify` with
+the FSEvents backend. FSEvents watches a whole folder tree with one
+stream, so the size of the workspace costs nothing at start and nothing
+when idle; the cost grows with the number of changes. Watches:
+
+- The workspace root: one recursive watch per window.
+- Each open file outside the workspace: a non-recursive watch on its
+  folder, stopped when the last tab of that folder closes (#54 Q2).
+
+Debounce (#54): a thread per watch. The first event starts a fixed
+`DEBOUNCE_WINDOW` (100 ms); at its end all events of the window go out as
+one batch. So a long burst (a build) still gives a batch each 100 ms. The
+batch (`Batcher`) has one entry per path. While it has more than
+`MAX_BATCH_PATHS` (200) entries, the deepest paths become a `Rescan` of
+their folder, one level at a time (at most a `Rescan` of the root).
+FSEvents gives the two sides of a rename as separate events: a gone path
+followed by a path that exists is taken as one `Renamed`; other sides are
+`Modified`. Events in `.git/objects/` are dropped.
+
+The UI gets the batches of all watches of a window through one channel
+(`sprig-ui/src/watch.rs`), in order. The app sets the `FileWatcher`
+global in `main`; tests set the fake watcher of `sprig-test-support`, which
+sends batches by hand.
 
 Batch handling (W-7, F-5):
 
-- **Tree:** for each path, update only the loaded part of the tree. Keep
-  expansion and selection. On `Rescan` (FSEvents dropped events), reload
-  that subtree from disk.
-- **Open documents:** see §8.3.
+- **Tree:** on the background executor, `resolve_tree_changes` drops the
+  events whose folder is not loaded (and `.git`), and `stat`s the rest.
+  The UI thread then applies the result (`FileTree::apply_change`) to the
+  loaded part of the tree. Nodes keep their ids, so expansion and
+  selection stay; a rename keeps the node (a moved folder keeps its loaded
+  children), but a rename onto an item that the tree shows keeps that item
+  (a save through a temp file). On `Rescan`, the loaded folders at and
+  below that folder are read again in the background. Batches apply in
+  order.
+- **Open documents:** each tab whose file an event touches checks the
+  disk (§8.3).
 - **Git:** events under `.git/` are not shown in the tree. Changes to
-  `.git/index`, `.git/HEAD` and `.git/refs/**` start a git refresh (§9.4).
-  Events in `.git/objects/` are ignored.
+  `.git/index`, `.git/HEAD` and `.git/refs/**` start a git refresh (§9.4,
+  M3).
+
+Measured cost (`sprig-workspace/examples/watch_timing.rs`, release,
+100,000 files in 100 loaded folders): the UI-thread time of a batch is
+0.25 ms for 10,000 new files in a folder that is not loaded, 0.7 ms for
+10,000 new files in a loaded folder (a rescan of 11,000 entries), and
+0.9 ms for 200 single updates. Goal: < 2 ms. For this, `set_children`
+trusts that a listing from `read_folder` is in tree order (checked only in
+debug builds), and a child lookup is a binary search.
+
+Known limit: FSEvents does not report changes that another computer
+makes on a network volume (README).
 
 ### 8.3 External changes to open files (F-5)
 
-1. On an event for an open file, `stat` it. If mtime and length are equal
-   to `DiskState`, ignore it.
+1. On an event for an open file, `stat` it (`disk_change`, on the
+   background executor). If mtime and length are equal to `DiskState`,
+   ignore it.
 2. **Own writes:** after our own save, `DiskState` already has the new
-   mtime, length and hash, so step 1 drops our own events.
+   mtime, length and hash, so step 1 drops our own events. An event that
+   comes while our write runs is checked again after the save.
 3. Otherwise read and hash. If the hash is equal, update `DiskState` only
    (a `touch` is not a change).
-4. If the document is clean: reload. Keep the cursor and scroll at the
-   same line numbers (clamped). Reload does not change the file (F-11).
+4. If the document is clean: reload. Keep the cursor (line and byte in the
+   line) and the top lines of the panes at the same line numbers
+   (clamped). Reload does not change the file (F-11).
 5. If the document is dirty: show a bar in the tab: "This file changed on
-   disk. Reload / Keep mine / Compare". Compare opens the source diff of
-   disk vs. buffer (uses §9.5).
-6. If the file was deleted: mark the tab "deleted on disk". Keep the
-   buffer. Save creates the file again.
+   disk. Reload / Keep Mine". Reload drops the unsaved changes (the bar is
+   the guard: no second dialog). Keep Mine records the changed file as the
+   known `DiskState`, so a later save overwrites it with no alert, and
+   more events for the same change show no bar. Compare (source diff of
+   disk vs. buffer, §9.5) is added in M3 (#54 Q1).
+6. If the file was deleted (or moved away): show "This file was deleted on
+   disk. Save creates it again." The tab name is struck through. Keep the
+   buffer. Save creates the file again, also with no unsaved changes. If
+   the file comes back with the same bytes, the mark goes away.
 
 ## 9. Rendering
 

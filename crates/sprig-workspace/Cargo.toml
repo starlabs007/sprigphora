@@ -9,8 +9,11 @@ repository.workspace = true
 
 [dependencies]
 ignore.workspace = true
+notify.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
+sprig-test-support.workspace = true
 tempfile.workspace = true
 
 [lints]

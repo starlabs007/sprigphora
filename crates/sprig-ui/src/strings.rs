@@ -254,6 +254,18 @@ pub const RELOAD: &str = "Reload";
 /// Alert button: do nothing.
 pub const CANCEL: &str = "Cancel";
 
+/// Bar in a tab whose file another app changed while the tab has unsaved
+/// changes (F-5, TDD §8.3).
+pub const CHANGED_ON_DISK_BAR: &str = "This file changed on disk.";
+/// Bar button: drop the unsaved changes and open the file from disk.
+pub const RELOAD_FROM_DISK: &str = "Reload";
+/// Bar button: keep the text in the tab; a save overwrites the file.
+pub const KEEP_MINE: &str = "Keep Mine";
+/// Bar in a tab whose file was deleted or moved away (TDD §8.3 step 6).
+pub const DELETED_ON_DISK_BAR: &str = "This file was deleted on disk. Save creates it again.";
+/// Tab tooltip and status bar: the file of the tab is gone.
+pub const DELETED_ON_DISK: &str = "Deleted on disk";
+
 /// Alert: a save failed (no permission, disk full, folder gone). `name` is
 /// the file name. The changes stay in the editor.
 pub fn save_failed(name: &str) -> String {
