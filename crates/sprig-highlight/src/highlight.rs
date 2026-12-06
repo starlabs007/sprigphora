@@ -40,6 +40,8 @@ pub struct Embedded {
     /// The language: the first word of a fence info string, or [`YAML`] or
     /// [`TOML`] for front matter.
     pub language: String,
+    /// True for front matter, false for a fence (a fence can be YAML too).
+    pub front_matter: bool,
 }
 
 /// Makes the token runs of a [`BlockTree`]. Holds the compiled queries, the
@@ -272,6 +274,7 @@ fn fence(node: Node, text: &Rope) -> Option<Embedded> {
     Some(Embedded {
         range: content?,
         language: language?,
+        front_matter: false,
     })
 }
 
@@ -285,6 +288,7 @@ fn front_matter(node: Node, text: &Rope, language: &str) -> Option<Embedded> {
     Some(Embedded {
         range: base + start..base + end.max(start),
         language: language.to_string(),
+        front_matter: true,
     })
 }
 

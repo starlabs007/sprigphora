@@ -54,6 +54,8 @@ pub mod icons {
     pub const IMAGE: IconName = IconName::ImageOff;
     /// Close button of a tab (T-1).
     pub const TAB_CLOSE: IconName = IconName::Close;
+    /// Copy button of a preview code block (M-8).
+    pub const COPY: IconName = IconName::Copy;
 
     /// Mode switch: Read mode (E-1).
     pub const MODE_READ: IconName = IconName::Glasses;
@@ -65,7 +67,7 @@ pub mod icons {
     pub const MODE_SOURCE: IconName = IconName::CodeXml;
 
     /// All of them, for the test.
-    pub const ALL: [IconName; 15] = [
+    pub const ALL: [IconName; 16] = [
         ALERT_NOTE,
         ALERT_TIP,
         ALERT_IMPORTANT,
@@ -77,6 +79,7 @@ pub mod icons {
         COLLAPSED,
         IMAGE,
         TAB_CLOSE,
+        COPY,
         MODE_READ,
         MODE_SPLIT_VERTICAL,
         MODE_SPLIT_HORIZONTAL,

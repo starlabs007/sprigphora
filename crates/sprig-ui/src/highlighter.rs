@@ -3,14 +3,17 @@
 //! [`MdHighlighter`] is our `InputHighlighter` for the gpui-component editor.
 //! The parse and the tokens come from `sprig-highlight`; this module adds
 //! what needs gpui: the token styles of the active theme, the front matter
-//! colors (the gpui-component highlighter for YAML or TOML), and the runs
-//! in the form the editor wants (ordered, covering the painted range).
+//! colors (the gpui-component highlighter for YAML or TOML), the code fence
+//! colors (M-8, through [`crate::code`], as the preview), and the runs in
+//! the form the editor wants (ordered, covering the painted range).
 //!
 //! The highlighter only reads the editor text (F-11).
 
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
-use gpui::{AppContext as _, Context, HighlightStyle, SharedString, Task, Window};
+use gpui::{
+    AppContext as _, AsyncApp, Context, HighlightStyle, SharedString, Task, WeakEntity, Window,
+};
 use gpui_base::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit as EditorEdit, InputHighlighter,
     InputHighlighterFactory,
@@ -22,7 +25,10 @@ use sprig_highlight::{
 };
 use sprig_settings::LargeFileSettings;
 
-use crate::theme::{SharedTheme, highlight_style};
+use crate::{
+    code::{self, CodeKey, Pending},
+    theme::{SharedTheme, highlight_style},
+};
 
 /// The editor language name. Empty, as for an editor with no language:
 /// gpui-component then keeps its default editing rules (no auto pairs), so
@@ -31,7 +37,7 @@ use crate::theme::{SharedTheme, highlight_style};
 pub const EDITOR_LANGUAGE: &str = "";
 
 /// Languages of front matter that get code colors here (M-10). Fences
-/// (M-8) come in M1-05.
+/// (M-8) get theirs through [`crate::code`].
 const FRONT_MATTER_LANGUAGES: [&str; 2] = [sprig_highlight::YAML, sprig_highlight::TOML];
 
 /// A factory that makes an [`MdHighlighter`] for each editor, with the
@@ -83,6 +89,11 @@ pub struct MdHighlighter {
     /// inline styles (TDD §11.4).
     limits: LargeFileSettings,
     front_matter: RefCell<Option<FrontMatter>>,
+    /// Fences whose colors are made in the background.
+    pending: Pending,
+    /// The editor and its app, to make fence colors in the background and
+    /// paint again when they are ready. Set by the first update.
+    editor: RefCell<Option<(WeakEntity<EditorState>, AsyncApp)>>,
 }
 
 impl MdHighlighter {
@@ -95,6 +106,8 @@ impl MdHighlighter {
             theme,
             limits,
             front_matter: RefCell::new(None),
+            pending: Pending::default(),
+            editor: RefCell::new(None),
         }
     }
 
@@ -155,6 +168,45 @@ impl MdHighlighter {
         parse_on_ui_thread(&self.state, cx);
     }
 
+    /// Styles of the fence `embedded` (M-8), clipped to `range`, if its
+    /// colors are ready. Else they are made in the background, and the
+    /// fence is plain until then.
+    fn fence_styles(
+        &self,
+        embedded: &Embedded,
+        text: &Rope,
+        range: &Range<usize>,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        let Some(language) = code::fence_language(&embedded.language) else {
+            return Vec::new();
+        };
+        let theme = self.theme.code();
+        let slice = text.slice(embedded.range.clone());
+        let key = CodeKey::new(language, slice.chunks(), &theme);
+        let Some(runs) = code::cached(&key) else {
+            if let Some((editor, cx)) = &*self.editor.borrow() {
+                let editor = editor.clone();
+                code::request(
+                    key,
+                    slice.to_string(),
+                    theme,
+                    &self.pending,
+                    cx,
+                    move |cx| {
+                        editor.update(cx, |_, cx| cx.notify()).ok();
+                    },
+                );
+            }
+            return Vec::new();
+        };
+        let base = embedded.range.start;
+        runs.iter()
+            .map(|(r, style)| (r.start + base..r.end + base, *style))
+            .filter(|(r, _)| r.start < range.end && range.start < r.end)
+            .map(|(r, style)| (r.start.max(range.start)..r.end.min(range.end), style))
+            .collect()
+    }
+
     /// Styles of the code in `embedded`, clipped to `range`. Front matter
     /// only (M-10); the highlighter of the last front matter is kept.
     fn code_styles(
@@ -209,6 +261,9 @@ impl InputHighlighter for MdHighlighter {
         _window: &mut Window,
         cx: &mut Context<EditorState>,
     ) {
+        self.editor
+            .borrow_mut()
+            .get_or_insert_with(|| (cx.weak_entity(), cx.to_async()));
         self.text_changed(edit.as_ref(), text, cx);
     }
 
@@ -230,7 +285,12 @@ impl InputHighlighter for MdHighlighter {
             .collect();
         let mut code = Vec::new();
         for embedded in sprig_highlight::embedded(tree, range.clone()) {
-            code.extend(self.code_styles(&embedded, tree.text(), range, resolver));
+            if embedded.front_matter {
+                code.extend(self.code_styles(&embedded, tree.text(), range, resolver));
+            } else if inline {
+                // Over the plain source limit, fences are plain too.
+                code.extend(self.fence_styles(&embedded, tree.text(), range));
+            }
         }
         cover(range, overlay(markdown, code))
     }

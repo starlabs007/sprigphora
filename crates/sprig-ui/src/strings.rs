@@ -131,6 +131,9 @@ pub const FRONT_MATTER_TOML: &str = "TOML";
 
 /// Preview: placeholder of an image with no alt text.
 pub const IMAGE_NO_ALT: &str = "Image";
+
+/// Tooltip of the copy button of a preview code block (M-8).
+pub const COPY_CODE: &str = "Copy code";
 /// Preview: placeholder of a remote image (M0 does not load them, M1 does).
 pub fn image_remote(alt: &str) -> String {
     format!("{alt} (remote image not loaded)")

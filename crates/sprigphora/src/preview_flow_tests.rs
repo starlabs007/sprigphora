@@ -13,7 +13,8 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_ui::{
-    FileTreeView, PreviewView, WorkspaceView,
+    FileTreeView, PreviewView, ThemeStore, WorkspaceView,
+    code::{self, CodeKey},
     preview::{LinkTarget, Node},
     strings,
 };
@@ -405,4 +406,33 @@ fn read_only_notices(cx: &mut TestAppContext) {
     flow.open_file("missing.md", cx);
     assert!(notice(&flow, cx).is_some_and(|n| n.starts_with("Cannot open")));
     assert_eq!(disk_state(dir.path()), before, "F-11: no write to disk");
+}
+
+#[gpui::test]
+fn a_code_block_gets_colors_a_label_and_a_copy_button(cx: &mut TestAppContext) {
+    // M-8, #50 Q1. The code is in no other test, so its colors are not in
+    // the cache before the preview asks for them.
+    let code = "fn preview_colors() -> u32 { 7 } // M1-05 preview";
+    let markdown = format!("```Rust\n{code}\n```\n");
+    let dir = workspace(&[("code.md", markdown.as_bytes())]);
+    let flow = open(&dir, cx);
+    let theme = cx.read(|cx| ThemeStore::global(cx).shared().code());
+    let key = CodeKey::new("rust", [code, "\n"], &theme);
+    assert!(code::cached(&key).is_none());
+
+    flow.open_file("code.md", cx);
+    assert!(code::cached(&key).is_some(), "the preview made the colors");
+    let mut visual = flow.visual(cx);
+    assert!(visual.debug_bounds("code-language").is_some());
+
+    // The copy button shows on hover and copies the code.
+    let copy = visual
+        .debug_bounds("code-copy")
+        .expect("the button is there");
+    visual.simulate_mouse_move(copy.center(), None, Modifiers::none());
+    flow.draw(cx);
+    visual.simulate_click(copy.center(), Modifiers::none());
+    flow.draw(cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(code));
 }
