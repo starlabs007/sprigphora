@@ -40,15 +40,15 @@ fn disk_state(root: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
     files
 }
 
-struct Flow {
+pub(crate) struct Flow {
     _dir: TempDir,
-    handle: AnyWindowHandle,
-    view: Entity<WorkspaceView>,
-    root: PathBuf,
+    pub(crate) handle: AnyWindowHandle,
+    pub(crate) view: Entity<WorkspaceView>,
+    pub(crate) root: PathBuf,
 }
 
 /// Open a workspace with `files` (name, text).
-fn open(files: &[(&str, &str)], cx: &mut TestAppContext) -> Flow {
+pub(crate) fn open(files: &[(&str, &str)], cx: &mut TestAppContext) -> Flow {
     let dir = tempfile::tempdir().unwrap();
     for (name, text) in files {
         let path = dir.path().join(name);
@@ -78,14 +78,14 @@ fn open(files: &[(&str, &str)], cx: &mut TestAppContext) -> Flow {
 
 impl Flow {
     /// Open `name` (a file in the workspace folder) as the tree does.
-    fn open_file(&self, name: &str, cx: &mut TestAppContext) {
+    pub(crate) fn open_file(&self, name: &str, cx: &mut TestAppContext) {
         let path = self.root.join(name);
         self.view
             .update(cx, |view, cx| view.open_file(path, None, cx));
         self.draw(cx);
     }
 
-    fn draw(&self, cx: &mut TestAppContext) {
+    pub(crate) fn draw(&self, cx: &mut TestAppContext) {
         cx.run_until_parked();
         cx.update(|cx| {
             self.handle
@@ -95,17 +95,17 @@ impl Flow {
         cx.run_until_parked();
     }
 
-    fn keys(&self, keys: &str, cx: &mut TestAppContext) {
+    pub(crate) fn keys(&self, keys: &str, cx: &mut TestAppContext) {
         cx.simulate_keystrokes(self.handle, keys);
         self.draw(cx);
     }
 
-    fn visual(&self, cx: &TestAppContext) -> VisualTestContext {
+    pub(crate) fn visual(&self, cx: &TestAppContext) -> VisualTestContext {
         VisualTestContext::from_window(self.handle, cx)
     }
 
     /// The file names of the tabs, in bar order ("-" for untitled).
-    fn tabs(&self, cx: &TestAppContext) -> Vec<String> {
+    pub(crate) fn tabs(&self, cx: &TestAppContext) -> Vec<String> {
         cx.read(|cx| {
             self.view
                 .read(cx)
@@ -119,42 +119,42 @@ impl Flow {
         })
     }
 
-    fn active(&self, cx: &TestAppContext) -> Option<usize> {
+    pub(crate) fn active(&self, cx: &TestAppContext) -> Option<usize> {
         cx.read(|cx| self.view.read(cx).active_tab_index(cx))
     }
 
-    fn document(&self, cx: &TestAppContext) -> Entity<DocumentView> {
+    pub(crate) fn document(&self, cx: &TestAppContext) -> Entity<DocumentView> {
         cx.read(|cx| self.view.read(cx).document().cloned())
             .expect("a tab is open")
     }
 
-    fn active_name(&self, cx: &TestAppContext) -> String {
+    pub(crate) fn active_name(&self, cx: &TestAppContext) -> String {
         let document = self.document(cx);
         cx.read(|cx| document.read(cx).name())
     }
 
-    fn mode(&self, cx: &TestAppContext) -> ViewMode {
+    pub(crate) fn mode(&self, cx: &TestAppContext) -> ViewMode {
         let document = self.document(cx);
         cx.read(|cx| document.read(cx).mode())
     }
 
-    fn preview_top(&self, cx: &TestAppContext) -> usize {
+    pub(crate) fn preview_top(&self, cx: &TestAppContext) -> usize {
         let document = self.document(cx);
         cx.read(|cx| document.read(cx).preview().read(cx).scroll_top().item_ix)
     }
 
-    fn scroll_preview_to(&self, item_ix: usize, cx: &mut TestAppContext) {
+    pub(crate) fn scroll_preview_to(&self, item_ix: usize, cx: &mut TestAppContext) {
         let document = self.document(cx);
         let preview = cx.read(|cx| document.read(cx).preview().clone());
         preview.update(cx, |preview, cx| preview.scroll_to_item(item_ix, cx));
         self.draw(cx);
     }
 
-    fn shows(&self, selector: &'static str, cx: &TestAppContext) -> bool {
+    pub(crate) fn shows(&self, selector: &'static str, cx: &TestAppContext) -> bool {
         self.visual(cx).debug_bounds(selector).is_some()
     }
 
-    fn type_text(&self, text: &str, cx: &mut TestAppContext) {
+    pub(crate) fn type_text(&self, text: &str, cx: &mut TestAppContext) {
         if !self.mode(cx).is_split() {
             self.keys("cmd-e", cx);
         }
@@ -162,7 +162,7 @@ impl Flow {
         self.draw(cx);
     }
 
-    fn dirty(&self, cx: &TestAppContext) -> bool {
+    pub(crate) fn dirty(&self, cx: &TestAppContext) -> bool {
         let document = self.document(cx);
         cx.read(|cx| document.read(cx).is_dirty())
     }
@@ -387,30 +387,6 @@ fn each_tab_keeps_its_mode_split_and_scroll(cx: &mut TestAppContext) {
     flow.keys("cmd-2", cx);
     assert_eq!(flow.mode(cx), ViewMode::SplitHorizontal);
     assert_eq!(flow.preview_top(cx), b_top);
-}
-
-#[gpui::test]
-fn a_dirty_tab_does_not_close(cx: &mut TestAppContext) {
-    let flow = open(&[("a.md", "a\n"), ("b.md", "b\n")], cx);
-    flow.open_file("a.md", cx);
-    flow.open_file("b.md", cx);
-    flow.keys("cmd-1", cx);
-    flow.type_text("x", cx);
-    assert!(flow.dirty(cx));
-    assert!(flow.shows("tab-dirty-0", cx));
-    assert!(!flow.shows("tab-dirty-1", cx));
-
-    flow.keys("cmd-w", cx);
-    assert_eq!(flow.tabs(cx), ["a.md", "b.md"]);
-    assert_eq!(flow.active(cx), Some(0));
-    assert!(flow.shows("close-blocked", cx));
-    assert_eq!(fs::read(flow.root.join("a.md")).unwrap(), b"a\n");
-
-    // After a save it closes.
-    flow.keys("cmd-s", cx);
-    assert!(!flow.shows("close-blocked", cx));
-    flow.keys("cmd-w", cx);
-    assert_eq!(flow.tabs(cx), ["b.md"]);
 }
 
 #[gpui::test]

@@ -14,6 +14,8 @@ use std::{
     time::Duration,
 };
 
+use futures_channel::oneshot;
+
 use gpui::{
     App, AppContext as _, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, ListOffset, MouseButton,
@@ -290,6 +292,9 @@ pub struct DocumentView {
     save_task: Option<Task<()>>,
     /// `save_task` is a write. A new document must not cancel it.
     writing: bool,
+    /// Callers of [`Self::save_and_wait`]. Each gets `true` when the save
+    /// ends with no unsaved changes left, else `false`.
+    save_waiters: Vec<oneshot::Sender<bool>>,
     /// +1 for each new document, to tell that a write result is for an old
     /// one.
     generation: u64,
@@ -361,6 +366,7 @@ impl DocumentView {
             load_task: None,
             save_task: None,
             writing: false,
+            save_waiters: Vec::new(),
             generation: 0,
             parse_task: None,
             preview_stale: false,
@@ -692,6 +698,35 @@ impl DocumentView {
         }
     }
 
+    /// Save as [`Self::save`] does, for the unsaved-changes guard (F-6).
+    /// The answer is `true` when the save chain (save panel, alerts, write)
+    /// ends and the document has no unsaved changes, else `false`: the user
+    /// cancelled, or the write failed.
+    pub fn save_and_wait(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<bool> {
+        let (sender, receiver) = oneshot::channel();
+        self.save_waiters.push(sender);
+        self.save(window, cx);
+        self.settle_save();
+        receiver
+    }
+
+    /// If no save, save panel or save alert runs, tell the waiters of
+    /// [`Self::save_and_wait`] whether unsaved changes are left.
+    fn settle_save(&mut self) {
+        if self.save_task.is_some() {
+            return;
+        }
+        let clean = !self.is_dirty();
+        for waiter in self.save_waiters.drain(..) {
+            // The waiter may have stopped waiting: that is not an error.
+            let _ = waiter.send(clean);
+        }
+    }
+
     /// Save the document to a path from the macOS save panel (⌘⇧S). The
     /// byte form (BOM, line endings) stays. The panel asks before it
     /// replaces a file.
@@ -721,6 +756,7 @@ impl DocumentView {
                     this.save_to(path, window, cx);
                 }
             });
+            let _ = this.update(cx, |this, _| this.settle_save());
         }));
     }
 
@@ -774,6 +810,7 @@ impl DocumentView {
                             this.run_save(job, window, cx);
                         }
                     });
+                    let _ = this.update(cx, |this, _| this.settle_save());
                 }));
             }
         }
@@ -787,6 +824,10 @@ impl DocumentView {
             && std::mem::take(&mut self.writing)
         {
             task.detach();
+        }
+        // The changes of the old document were not saved by this chain.
+        for waiter in self.save_waiters.drain(..) {
+            let _ = waiter.send(false);
         }
     }
 
@@ -840,6 +881,7 @@ impl DocumentView {
                     cx,
                 ));
             });
+            let _ = this.update(cx, |this, _| this.settle_save());
         }));
         cx.notify();
     }
@@ -901,6 +943,7 @@ impl DocumentView {
                     _ => {}
                 }
             });
+            let _ = this.update(cx, |this, _| this.settle_save());
         }));
     }
 

@@ -85,6 +85,16 @@ struct Workspaces(Vec<(AnyWindowHandle, WeakEntity<WorkspaceView>)>);
 
 impl Global for Workspaces {}
 
+/// The state of a quit with the unsaved-changes guard (F-6).
+#[derive(Default)]
+struct QuitState {
+    /// The guard asks about the dirty documents. A second quit does
+    /// nothing meanwhile.
+    asking: bool,
+}
+
+impl Global for QuitState {}
+
 /// Initialize the app: components, theme, settings, app-level actions and
 /// keys. All of this is fast; call it before the first window opens (TDD
 /// §11.2).
@@ -104,6 +114,7 @@ pub fn init_with(paths: AppPaths, cx: &mut App) {
     cx.set_global(paths);
     cx.set_global(FileOpener::system());
     cx.set_global(Workspaces::default());
+    cx.set_global(QuitState::default());
     register_actions(cx);
     keymap::bind_default_keys(cx);
 }
@@ -116,7 +127,7 @@ pub fn reopen(cx: &mut App) {
 }
 
 fn register_actions(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| quit(cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
@@ -129,7 +140,7 @@ fn register_actions(cx: &mut App) {
         // Deferred: see `with_active_window`.
         cx.defer(move |cx| open_folders_for(paths, target, cx));
     });
-    cx.on_action(|_: &CloseWindow, cx| with_active_window(cx, |window, _| window.remove_window()));
+    cx.on_action(|_: &CloseWindow, cx| with_active_window(cx, close_window));
     cx.on_action(|_: &Minimize, cx| with_active_window(cx, |window, _| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_active_window(cx, |window, _| window.zoom_window()));
     cx.on_action(|_: &ToggleFullScreen, cx| {
@@ -369,6 +380,82 @@ fn open_folder(root: PathBuf, target: Option<AnyWindowHandle>, cx: &mut App) {
             open_workspace_window(Some(root), cx);
         }
     }
+}
+
+/// ⌘⇧W: close `window` if the unsaved-changes guard (F-6) lets it.
+fn close_window(window: &mut Window, cx: &mut App) {
+    let handle = window.window_handle();
+    let view = live_workspaces(cx)
+        .into_iter()
+        .find_map(|(other, view)| (other == handle).then_some(view));
+    let close = match view {
+        Some(view) => view.update(cx, |view, cx| view.should_close_window(window, cx)),
+        None => true,
+    };
+    if close {
+        window.remove_window();
+    }
+}
+
+/// Quit (⌘Q, app menu): first the unsaved-changes guard (F-6), see
+/// [`quit_guard`]. The Dock menu, logout and restart come through
+/// [`crate::terminate`].
+pub fn quit(cx: &mut App) {
+    let guard = quit_guard(cx);
+    cx.spawn(async move |cx| {
+        if guard.await {
+            cx.update(approve_quit);
+        }
+    })
+    .detach();
+}
+
+/// The unsaved-changes guard (F-6) for a quit: ask about each dirty
+/// document, window by window (the active window first), tabs in tab order.
+/// `true`: the app can quit. `false`: the user cancelled, a save failed, or
+/// a guard runs already.
+pub fn quit_guard(cx: &mut App) -> Task<bool> {
+    if cx.global::<QuitState>().asking {
+        return Task::ready(false);
+    }
+    let mut windows = live_workspaces(cx);
+    let active = cx.active_window();
+    // The active window first; the rest keep their order.
+    windows.sort_by_key(|(handle, _)| Some(*handle) != active);
+    let dirty: Vec<_> = windows
+        .into_iter()
+        .filter(|(_, view)| view.read(cx).is_dirty(cx))
+        .collect();
+    if dirty.is_empty() {
+        return Task::ready(true);
+    }
+    cx.global_mut::<QuitState>().asking = true;
+    cx.spawn(async move |cx| {
+        let mut approved = true;
+        for (handle, view) in dirty {
+            let guard = handle.update(cx, |_, window, cx| {
+                window.activate_window();
+                view.update(cx, |view, cx| view.confirm_close_all(window, cx))
+            });
+            let Ok(guard) = guard else {
+                // The window closed meanwhile.
+                continue;
+            };
+            if !guard.await {
+                approved = false;
+                break;
+            }
+        }
+        cx.update(|cx| cx.global_mut::<QuitState>().asking = false);
+        approved
+    })
+}
+
+/// The guard let the app quit: quit with no new dialog.
+fn approve_quit(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    crate::terminate::approve();
+    cx.quit();
 }
 
 fn live_workspaces(cx: &App) -> Vec<(AnyWindowHandle, Entity<WorkspaceView>)> {

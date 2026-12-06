@@ -4,6 +4,8 @@
 
 mod app;
 #[cfg(test)]
+mod guard_flow_tests;
+#[cfg(test)]
 mod highlight_tests;
 mod keymap;
 mod logging;
@@ -18,6 +20,8 @@ mod settings_tests;
 mod split_flow_tests;
 #[cfg(test)]
 mod tab_flow_tests;
+#[cfg(target_os = "macos")]
+mod terminate;
 #[cfg(test)]
 mod theme_tests;
 #[cfg(test)]
@@ -38,6 +42,8 @@ fn main() {
     application.on_reopen(app::reopen);
     application.run(move |cx| {
         app::init(cx);
+        #[cfg(target_os = "macos")]
+        terminate::install(cx);
         open_start_windows(folders, cx);
         // Start-up (TDD §11.2): the window first, then the rest.
         menus::set_menus(cx);

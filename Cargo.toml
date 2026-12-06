@@ -34,6 +34,14 @@ gpui-kit = "=0.12.0"
 # Same crate as gpui-kit uses, under its lib name `gpui` (for `#[gpui::test]`).
 gpui = { package = "gpui-pre", version = "=0.3.15" }
 
+# The unsaved-changes guard waits for a save to end (F-6). Same version as
+# gpui uses.
+futures-channel = "0.3.34"
+
+# The quit guard for the Dock menu and logout (F-6): a method on gpui's app
+# delegate. Same version as gpui uses.
+objc2 = "0.6.5"
+
 # Errors and logs.
 anyhow = "1"
 thiserror = "2"

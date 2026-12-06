@@ -6,9 +6,9 @@ use std::{
 
 use gpui::{
     App, AppContext as _, Context, ElementId, Entity, ExternalPaths, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, PromptButton, PromptLevel, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _, TitleBar,
@@ -66,6 +66,33 @@ struct ClosedTab {
     view: ViewState,
 }
 
+/// An answer to the unsaved-changes dialog (F-6). The order of the
+/// variants is the order of the buttons in [`WorkspaceView::guard_tabs`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum GuardAnswer {
+    Save,
+    Cancel,
+    DontSave,
+    DontSaveAll,
+}
+
+impl GuardAnswer {
+    const BUTTONS: [GuardAnswer; 4] = [
+        GuardAnswer::Save,
+        GuardAnswer::Cancel,
+        GuardAnswer::DontSave,
+        GuardAnswer::DontSaveAll,
+    ];
+
+    /// The answer of the button at `index`. No answer (the dialog went
+    /// away) is Cancel: nothing is lost.
+    fn from_index(index: Option<usize>) -> Self {
+        index
+            .and_then(|ix| Self::BUTTONS.get(ix).copied())
+            .unwrap_or(GuardAnswer::Cancel)
+    }
+}
+
 /// The root view of a workspace window (PRD §6): title bar, left sidebar,
 /// content area with the tab bar, and status bar. A window has at most one
 /// workspace folder (W-1). With no folder it shows the empty state with an
@@ -81,9 +108,12 @@ pub struct WorkspaceView {
     active_document: Option<Entity<DocumentView>>,
     closed_tabs: ClosedTabs<ClosedTab>,
     tab_scroll: ScrollHandle,
-    /// ⌘W did not close this tab: it has unsaved changes. The status bar
-    /// says why while the tab is active and dirty.
-    close_blocked: Option<TabId>,
+    /// The unsaved-changes guard (F-6) shows its dialogs. A second close
+    /// or quit does nothing meanwhile.
+    guarding: bool,
+    /// The guard let the window close: the red button and ⌘⇧W close it
+    /// with no new dialog.
+    close_approved: bool,
     /// The next frame focuses the active document (a tab became active).
     focus_active: bool,
     /// The next frame scrolls the tab bar to the active tab.
@@ -114,6 +144,12 @@ impl WorkspaceView {
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
             ThemeStore::system_appearance_changed(window.appearance(), cx);
         });
+        // F-6: the red button asks first if a tab has unsaved changes.
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |this, cx| this.should_close_window(window, cx))
+                .unwrap_or(true)
+        });
         let mut this = Self {
             root: None,
             workspace: None,
@@ -122,7 +158,8 @@ impl WorkspaceView {
             active_document: None,
             closed_tabs: ClosedTabs::default(),
             tab_scroll: ScrollHandle::new(),
-            close_blocked: None,
+            guarding: false,
+            close_approved: false,
             focus_active: false,
             reveal_active: false,
             sidebar_visible: true,
@@ -194,15 +231,14 @@ impl WorkspaceView {
         self.closed_tabs.len()
     }
 
-    /// Whether ⌘W last failed to close the active tab, because it has
-    /// unsaved changes (the status bar says so).
-    pub fn close_blocked(&self, cx: &App) -> bool {
-        let active = self.state(cx).and_then(WorkspaceState::active_tab);
-        active.is_some_and(|tab| Some(tab.id) == self.close_blocked)
-            && self
-                .active_document
-                .as_ref()
-                .is_some_and(|d| d.read(cx).is_dirty())
+    /// Whether a tab has unsaved changes.
+    pub fn is_dirty(&self, cx: &App) -> bool {
+        self.documents.values().any(|d| d.read(cx).is_dirty())
+    }
+
+    /// Whether the unsaved-changes guard (F-6) shows its dialogs.
+    pub fn is_guarding(&self) -> bool {
+        self.guarding
     }
 
     /// The preview of the active tab, if a tab is open.
@@ -356,9 +392,6 @@ impl WorkspaceView {
             .and_then(WorkspaceState::active_tab)
             .map(|tab| tab.id);
         self.active_document = active.and_then(|id| self.documents.get(&id).cloned());
-        if self.close_blocked != active {
-            self.close_blocked = None;
-        }
         self.reveal_active = true;
         self.focus_active |= focus;
         cx.notify();
@@ -375,26 +408,156 @@ impl WorkspaceView {
     }
 
     /// ⌘W: close the active tab.
-    fn close_tab(&mut self, _: &CloseTab, _: &mut Window, cx: &mut Context<Self>) {
+    fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.state(cx).and_then(WorkspaceState::active_tab);
         if let Some(id) = active.map(|tab| tab.id) {
-            self.close_tab_id(id, cx);
+            self.close_tab_id(id, window, cx);
         }
     }
 
-    /// Close the tab `id`. A tab with unsaved changes stays open and
-    /// becomes active, and the status bar says why (the unsaved-changes
-    /// guard F-6 comes in M1-03).
-    pub fn close_tab_id(&mut self, id: TabId, cx: &mut Context<Self>) {
+    /// Close the tab `id`. For a tab with unsaved changes the guard (F-6)
+    /// asks first: Save, Don't Save or Cancel.
+    pub fn close_tab_id(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.documents.get(&id) else {
+            return;
+        };
+        if !document.read(cx).is_dirty() {
+            return self.remove_tab(id, cx);
+        }
+        let guard = self.confirm_close(vec![id], window, cx);
+        cx.spawn(async move |this, cx| {
+            if guard.await {
+                let _ = this.update(cx, |this, cx| this.remove_tab(id, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Close the window (⌘⇧W, the red button) if the guard (F-6) lets it.
+    /// Returns `true` if it can close now. Else the guard asks about each
+    /// tab with unsaved changes, and closes the window if no answer is
+    /// Cancel.
+    pub fn should_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.close_approved || !self.is_dirty(cx) {
+            return true;
+        }
+        let guard = self.confirm_close_all(window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if guard.await {
+                let _ = this.update_in(cx, |this, window, _| {
+                    this.close_approved = true;
+                    window.remove_window();
+                });
+            }
+        })
+        .detach();
+        false
+    }
+
+    /// The guard (F-6) for all tabs, in tab order: for each tab with unsaved
+    /// changes, ask Save, Don't Save or Cancel. `true`: all changes are
+    /// saved or dropped, and the tabs can close. `false`: the user
+    /// cancelled, a save failed, or a guard runs already.
+    pub fn confirm_close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        let ids = self
+            .state(cx)
+            .map(|state| state.tabs().iter().map(|tab| tab.id).collect())
+            .unwrap_or_default();
+        self.confirm_close(ids, window, cx)
+    }
+
+    /// The guard (F-6) for the tabs `ids`, as [`Self::confirm_close_all`].
+    fn confirm_close(
+        &mut self,
+        ids: Vec<TabId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        if self.guarding {
+            return Task::ready(false);
+        }
+        let dirty: Vec<TabId> = ids
+            .into_iter()
+            .filter(|id| {
+                self.documents
+                    .get(id)
+                    .is_some_and(|d| d.read(cx).is_dirty())
+            })
+            .collect();
+        if dirty.is_empty() {
+            return Task::ready(true);
+        }
+        self.guarding = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = Self::guard_tabs(this.clone(), dirty, cx).await;
+            let _ = this.update(cx, |this, _| this.guarding = false);
+            result
+        })
+    }
+
+    /// Ask about each tab of `dirty` in turn (F-6). With 2 or more tabs
+    /// left, the dialog also has "Don't Save All".
+    async fn guard_tabs(
+        this: WeakEntity<Self>,
+        dirty: Vec<TabId>,
+        cx: &mut gpui::AsyncWindowContext,
+    ) -> bool {
+        for (ix, id) in dirty.iter().copied().enumerate() {
+            let left = dirty.len() - ix;
+            // The tab may be closed or saved meanwhile.
+            let asked = this.update_in(cx, |this, window, cx| {
+                let document = this.documents.get(&id)?.clone();
+                if !document.read(cx).is_dirty() {
+                    return Some(None);
+                }
+                this.activate_tab_id(id, cx);
+                let mut answers = vec![
+                    PromptButton::new(strings::SAVE),
+                    PromptButton::cancel(strings::CANCEL),
+                    PromptButton::new(strings::DONT_SAVE),
+                ];
+                if left > 1 {
+                    answers.push(PromptButton::new(strings::DONT_SAVE_ALL));
+                }
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    &strings::save_changes(&document.read(cx).name()),
+                    Some(strings::SAVE_CHANGES_DETAIL),
+                    &answers,
+                    cx,
+                );
+                Some(Some((document, answer)))
+            });
+            let Ok(Some(Some((document, answer)))) = asked else {
+                // Gone or clean now: nothing to ask.
+                continue;
+            };
+            match GuardAnswer::from_index(answer.await.ok()) {
+                GuardAnswer::Save => {
+                    let saved = cx.update(|window, cx| {
+                        document.update(cx, |document, cx| document.save_and_wait(window, cx))
+                    });
+                    let Ok(saved) = saved else {
+                        return false;
+                    };
+                    // A dropped sender (the document is gone) is not a save.
+                    if !saved.await.unwrap_or(false) {
+                        return false;
+                    }
+                }
+                GuardAnswer::DontSave => {}
+                GuardAnswer::DontSaveAll => return true,
+                GuardAnswer::Cancel => return false,
+            }
+        }
+        true
+    }
+
+    /// Close the tab `id` now, with no guard. It goes on the ⌘⇧T stack.
+    fn remove_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
         let Some(document) = self.documents.get(&id).cloned() else {
             return;
         };
-        if document.read(cx).is_dirty() {
-            self.update_state(cx, |state| state.activate(id));
-            self.tab_changed(true, cx);
-            self.close_blocked = Some(id);
-            return;
-        }
         // The path of the tab state: the document may still be loading.
         let path = self
             .state(cx)
@@ -762,9 +925,9 @@ impl WorkspaceView {
             .hover(|style| style.bg(theme.secondary_hover))
             .child(Icon::new(icons::TAB_CLOSE).xsmall())
             .tooltip(|window, cx| Tooltip::new(strings::CLOSE_TAB).build(window, cx))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.close_tab_id(id, cx);
+                this.close_tab_id(id, window, cx);
             }))
             .when(dirty || !active, |close| {
                 close
@@ -900,7 +1063,6 @@ impl WorkspaceView {
         let encoding = document.and_then(DocumentView::encoding_label);
         let dirty = document.is_some_and(DocumentView::is_dirty);
         let large_file = document.and_then(|document| document.large_file_notice(cx));
-        let blocked = self.close_blocked(cx);
         StatusBar::new()
             .h(px(layout::STATUS_BAR_HEIGHT))
             .px(px(layout::BAR_PADDING_X))
@@ -937,15 +1099,6 @@ impl WorkspaceView {
                                 .id("large-file")
                                 .debug_selector(|| "large-file".into())
                                 .child(notice),
-                        )
-                    })
-                    .when(blocked, |bar| {
-                        bar.child(
-                            div()
-                                .id("close-blocked")
-                                .debug_selector(|| "close-blocked".into())
-                                .text_color(theme.warning)
-                                .child(strings::CLOSE_TAB_BLOCKED),
                         )
                     }),
             )
@@ -997,7 +1150,7 @@ impl Render for WorkspaceView {
         }
         // The dot in the close button of the window (macOS): some tab has
         // unsaved changes.
-        let dirty = self.documents.values().any(|d| d.read(cx).is_dirty());
+        let dirty = self.is_dirty(cx);
         if dirty != self.window_edited {
             self.window_edited = dirty;
             window.set_window_edited(dirty);
