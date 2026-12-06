@@ -26,15 +26,16 @@ use sprig_workspace::{ClosedTabs, TabId, Workspace, WorkspaceState, same_file, t
 
 use crate::{
     actions::{
-        ActivateTab, CloseTab, CycleViewMode, NewFile, NextTab, OpenFolder, OpenFolderPaths,
-        OpenSettings, PreviousTab, RefreshPreview, ReopenClosedTab, Save, SaveAs, SwapSplitSides,
-        ToggleSidebar,
+        ActivateTab, CloseTab, CycleViewMode, Find, FindAndReplace, FindNext, FindPrevious,
+        NewFile, NextTab, OpenFolder, OpenFolderPaths, OpenSettings, PreviousTab, RefreshPreview,
+        ReopenClosedTab, Save, SaveAs, SwapSplitSides, ToggleSidebar, UseSelectionForFind,
     },
     assets::icons,
     document_view::{
         DocumentEvent, DocumentView, OtherTabCheck, ViewMode, ViewState, loading_spinner,
     },
     file_tree::{FileTreeEvent, FileTreeView},
+    find_bar::FindMemory,
     layout,
     preview::PreviewView,
     settings::{SettingsProblem, SettingsStore},
@@ -121,6 +122,9 @@ pub struct WorkspaceView {
     /// The document of the active tab.
     active_document: Option<Entity<DocumentView>>,
     closed_tabs: ClosedTabs<ClosedTab>,
+    /// The last find query and options, shared by the find bars of all
+    /// tabs (E-8, #51 Q3).
+    find_memory: FindMemory,
     tab_scroll: ScrollHandle,
     /// The unsaved-changes guard (F-6) shows its dialogs. A second close
     /// or quit does nothing meanwhile.
@@ -171,6 +175,7 @@ impl WorkspaceView {
             documents: HashMap::new(),
             active_document: None,
             closed_tabs: ClosedTabs::default(),
+            find_memory: FindMemory::default(),
             tab_scroll: ScrollHandle::new(),
             guarding: false,
             close_approved: false,
@@ -375,9 +380,11 @@ impl WorkspaceView {
     fn make_document(&mut self, id: TabId, cx: &mut Context<Self>) -> Entity<DocumentView> {
         let root = self.root.clone();
         let check = self.other_tab_check(cx);
+        let find_memory = self.find_memory.clone();
         let document = cx.new(|cx| {
             let mut document = DocumentView::new(root, cx);
             document.set_other_tab_check(check);
+            document.set_find_memory(find_memory);
             document
         });
         cx.subscribe(&document, Self::on_document_event).detach();
@@ -661,6 +668,48 @@ impl WorkspaceView {
     fn cycle_view_mode(&mut self, _: &CycleViewMode, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(document) = &self.active_document {
             document.update(cx, |document, cx| document.cycle_mode(window, cx));
+        }
+    }
+
+    fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(document) = &self.active_document {
+            document.update(cx, |document, cx| document.show_find(false, window, cx));
+        }
+    }
+
+    fn find_and_replace(
+        &mut self,
+        _: &FindAndReplace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(document) = &self.active_document {
+            document.update(cx, |document, cx| document.show_find(true, window, cx));
+        }
+    }
+
+    fn find_next(&mut self, _: &FindNext, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(document) = &self.active_document {
+            document.update(cx, |document, cx| document.find_next(window, cx));
+        }
+    }
+
+    fn find_previous(&mut self, _: &FindPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(document) = &self.active_document {
+            document.update(cx, |document, cx| document.find_previous(window, cx));
+        }
+    }
+
+    fn use_selection_for_find(
+        &mut self,
+        _: &UseSelectionForFind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(document) = &self.active_document {
+            document.update(cx, |document, cx| {
+                document.use_selection_for_find(window, cx)
+            });
         }
     }
 
@@ -1222,6 +1271,11 @@ impl Render for WorkspaceView {
                     .on_action(cx.listener(Self::next_tab))
                     .on_action(cx.listener(Self::previous_tab))
                     .on_action(cx.listener(Self::activate_tab))
+                    .on_action(cx.listener(Self::find))
+                    .on_action(cx.listener(Self::find_and_replace))
+                    .on_action(cx.listener(Self::find_next))
+                    .on_action(cx.listener(Self::find_previous))
+                    .on_action(cx.listener(Self::use_selection_for_find))
             })
             // ⌘R only for a large file (TDD §11.4).
             .when(preview_on_save, |this| {

@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.26 (code fences §7.3, #50; F-3 in v1.0, #77) |
+| Status | Draft v0.27 (find bar §7.1, #51) |
 | Date | 2026-12-05 |
-| Based on | `docs/PRD.md` v0.10 |
+| Based on | `docs/PRD.md` v0.11 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -371,7 +371,8 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
   - Matcher: `regex` crate on the rope snapshot (Unicode case folding,
     `^`/`$` per line, literal mode escapes the query). Whole word is a check
     on the chars around each match. Empty matches are skipped; a bad regex
-    shows an error. Regex replace expands `$1`.
+    shows an error. Regex replace expands `$1`. The matcher is
+    `sprig_document::find` (no gpui); the bar is `sprig-ui/src/find_bar.rs`.
   - Highlight: two `EditorState` range decoration collections (fill for all
     matches, frame for the current one). They follow edits; we re-scan on
     each new snapshot while the bar is open.
@@ -382,6 +383,19 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
   - `Editor` is not `searchable`, so ⌘F and ⌥⌘F reach `EditorView`.
     `replace` ignores read-only, so the bar disables replace for read-only
     documents. Set read-only on the `Editor` element, not only on the state.
+  - M1-06 (#51): texts up to `FIND_BACKGROUND_BYTES` (256 KiB) are scanned
+    on the UI thread, so the count changes in the same frame as the query;
+    larger texts on the background executor (a result for an old scan is
+    dropped). Over `MAX_HIGHLIGHTED_MATCHES` (10,000) only the current match
+    is highlighted. Highlight colors: the theme `warning` color (a light fill
+    for all matches, a strong fill and a frame for the current one). A new
+    query selects the first match at or after the selection start. ⌘G with
+    no bar opens it with the last query. Replace one replaces the selected
+    match and selects the next; if the selection is not a match, it selects
+    the next match only. The last query and options are kept per window
+    (`FindMemory`); find history is E-13 (v1.1). ⌘F in Read mode goes to the
+    last split mode. Use Selection for Find (one-line selection) is a menu
+    command with no default key: user key bindings are K-4 (v1.1).
 - Zoom (E-12): a font size multiplier in settings state, applied to the
   editor and the preview.
 - Git gutter marks (G-4): see §9.6.

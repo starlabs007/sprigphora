@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.10 (F-3 in v1.0, M-8 label and copy button) |
+| Status | Draft v0.11 (E-8 details, E-13 find history in v1.1) |
 | Date | 2026-12-05 |
 | License | MIT (public, free, open source) |
 | Platform | macOS 13 Ventura or later (Apple silicon and Intel) |
@@ -245,11 +245,12 @@ with the title bar control or shortcuts. The choice is per tab, and a default is
 | E-5 | **Live mode** (WYSIWYG-like, as in Typora/Moeka): one editable surface. Blocks show rendered; the block (or inline span) under the cursor shows its Markdown source. | v1.1 |
 | E-6 | Live mode: tables, task lists, code blocks and Mermaid render in place. Click a task box to toggle it. | v1.1 |
 | E-7 | Source editor: line numbers, soft wrap, current line highlight, auto indent, bracket pairs. | P0 |
-| E-8 | Undo/redo, find and replace in file (⌘F / ⌥⌘F) with regex and case options. | P0 |
+| E-8 | Undo/redo, find and replace in file (⌘F / ⌥⌘F) with case, whole word and regex options. ⌘F in Read mode goes to the last split mode. Edit ▸ Find ▸ Use Selection for Find has no default key (macOS uses ⌘E, which is Cycle view mode); the user can give it a key with K-4. The find bar keeps the last query and options per window. | P0 |
 | E-9 | Multiple cursors (⌥-click, ⌘D add next match). | v1.1 |
 | E-10 | Markdown commands: bold, italic, code, link, heading level, list, task, quote. List continuation on Enter. | P0 |
 | E-11 | Folding of headings and code blocks. | P2 |
 | E-12 | Zoom editor and preview (⌘+ / ⌘- / ⌘0). | P0 |
+| E-13 | Find history: ↑ / ↓ in the find field show earlier queries. | v1.1 |
 
 ### 7.5 Markdown support and syntax highlighting
 
@@ -402,6 +403,7 @@ Default shortcuts (draft):
 | Toggle scroll sync | View menu |
 | Toggle outline / minimap (v1.1) | ⌥⌘O / ⌥⌘M |
 | Find / Replace / Search workspace | ⌘F / ⌥⌘F / ⌘⇧F |
+| Find next / previous | ⌘G / ⌘⇧G |
 | Git panel / Diff current file | ⌃⇧G / ⌘D |
 | Save / Save As | ⌘S / ⌘⇧S |
 | Close tab / Reopen closed tab | ⌘W / ⌘⇧T |

@@ -36,6 +36,7 @@ use sprig_document::{Document, LineEnding, ReadOnlyReason, SaveJob, SaveOutcome,
 use sprig_settings::LargeFileSettings;
 
 use crate::{
+    find_bar::{FindBar, FindBarEvent, FindMemory},
     highlighter, layout,
     preview::{Item, LoadedFile, PreviewDoc, PreviewEvent, PreviewView, load_file, parse_preview},
     settings::SettingsStore,
@@ -372,6 +373,11 @@ pub struct DocumentView {
     pending_editor_view: Option<EditorView>,
     /// Asks the window about other tabs (Save As).
     other_tab: Option<OtherTabCheck>,
+    /// The find bar above the editor, while it is open (E-8).
+    find_bar: Option<Entity<FindBar>>,
+    /// The last query and options of the window's find bars (#51 Q3).
+    find_memory: FindMemory,
+    find_bar_subscription: Option<Subscription>,
     focus_handle: FocusHandle,
     editor_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -435,6 +441,9 @@ impl DocumentView {
             pending_preview_top: None,
             pending_editor_view: None,
             other_tab: None,
+            find_bar: None,
+            find_memory: FindMemory::default(),
+            find_bar_subscription: None,
             focus_handle: cx.focus_handle(),
             editor_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
@@ -599,6 +608,130 @@ impl DocumentView {
     /// Let the document ask the window about other tabs (Save As).
     pub fn set_other_tab_check(&mut self, check: OtherTabCheck) {
         self.other_tab = Some(check);
+    }
+
+    /// Share the last find query and options with the other tabs of the
+    /// window.
+    pub fn set_find_memory(&mut self, memory: FindMemory) {
+        self.find_memory = memory;
+    }
+
+    /// The find bar, while it is open.
+    pub fn find_bar(&self) -> Option<&Entity<FindBar>> {
+        self.find_bar.as_ref()
+    }
+
+    /// Show the find bar (⌘F) and focus its find field. With `replace`
+    /// (⌥⌘F) the replace field shows too, and gets the focus if the find
+    /// field has text. In Read mode the tab goes to its last split mode
+    /// first (#51 Q1). Nothing happens before the file is loaded.
+    pub fn show_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bar) = self.open_find_bar(window, cx) else {
+            return;
+        };
+        bar.update(cx, |bar, cx| {
+            if replace {
+                bar.set_replace_shown(true, cx);
+            }
+            if replace && !bar.query().text.is_empty() {
+                bar.focus_replace(window, cx);
+            } else {
+                bar.focus_query(window, cx);
+            }
+        });
+    }
+
+    /// Select the next match (⌘G). With no find bar, open it with the last
+    /// query: it selects the first match after the cursor. The focus stays.
+    pub fn find_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_step(true, window, cx);
+    }
+
+    /// Select the previous match (⌘⇧G). With no find bar, as
+    /// [`Self::find_next`].
+    pub fn find_previous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_step(false, window, cx);
+    }
+
+    fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bar) = self.find_bar.clone() {
+            bar.update(cx, |bar, cx| {
+                if forward {
+                    bar.find_next(cx);
+                } else {
+                    bar.find_previous(cx);
+                }
+            });
+            return;
+        }
+        let Some(bar) = self.open_find_bar(window, cx) else {
+            return;
+        };
+        if bar.read(cx).query().text.is_empty() {
+            bar.update(cx, |bar, cx| bar.focus_query(window, cx));
+        }
+    }
+
+    /// Put the selected editor text in the find field and show the find
+    /// bar (#51 Q2). Only a selection on one line: a longer one is not a
+    /// usual query. The focus stays in the editor.
+    pub fn use_selection_for_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_ref().filter(|_| self.mode.shows_editor()) else {
+            return;
+        };
+        let text = editor.read(cx).selected_text().to_string();
+        if text.is_empty() || text.contains('\n') {
+            return;
+        }
+        let Some(bar) = self.open_find_bar(window, cx) else {
+            return;
+        };
+        bar.update(cx, |bar, cx| bar.set_query_text(&text, window, cx));
+    }
+
+    /// Close the find bar and focus the editor (Esc). The buffer does not
+    /// change (F-11).
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bar) = self.find_bar.take() else {
+            return;
+        };
+        self.find_bar_subscription = None;
+        bar.update(cx, |bar, cx| bar.clear(cx));
+        if let Some(editor) = self.editor.as_ref().filter(|_| self.mode.shows_editor()) {
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The find bar, made if needed. Goes to a mode with the editor first.
+    fn open_find_bar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<FindBar>> {
+        self.document.as_ref()?;
+        if !self.mode.shows_editor() {
+            self.set_mode(self.last_split, window, cx);
+        }
+        // The editor gets a new file's text before the bar scans it.
+        self.prepare_editor(window, cx);
+        if let Some(bar) = &self.find_bar {
+            return Some(bar.clone());
+        }
+        let editor = self.editor.clone()?;
+        let memory = self.find_memory.clone();
+        let read_only = self.is_read_only();
+        let bar = cx.new(|cx| FindBar::new(editor, memory, read_only, window, cx));
+        self.find_bar_subscription = Some(cx.subscribe_in(
+            &bar,
+            window,
+            |this, _, event: &FindBarEvent, window, cx| match event {
+                FindBarEvent::Close => this.close_find(window, cx),
+            },
+        ));
+        self.find_bar = Some(bar.clone());
+        cx.notify();
+        Some(bar)
     }
 
     /// The mode, layouts, cursor and scroll, to bring a closed tab back.
@@ -1292,6 +1425,13 @@ impl DocumentView {
         self.editor_scroll_y = 0.;
         if text_set {
             self.apply_editor_view(cx);
+            // A new text comes with no `Change` event: find in it again.
+            if let Some(bar) = &self.find_bar {
+                bar.update(cx, |bar, cx| {
+                    bar.set_read_only(read_only, cx);
+                    bar.rescan(cx);
+                });
+            }
         }
     }
 
@@ -1710,20 +1850,23 @@ impl DocumentView {
     }
 
     fn render_editor(&self, editor: &Entity<EditorState>, cx: &Context<Self>) -> impl IntoElement {
-        div()
+        v_flex()
             .id("editor-pane")
             .debug_selector(|| "editor-pane".into())
             .size_full()
             .capture_action(cx.listener(Self::paste_guard))
             .bg(cx.theme().background)
+            .children(self.find_bar.clone())
             .child(
-                self.hidden_until_placed(
-                    // No input box look (fill, border, corners): the pane is
-                    // the editor.
-                    Editor::new(editor)
-                        .h_full()
-                        .appearance(false)
-                        .readonly(self.is_read_only()),
+                div().flex_1().min_h_0().child(
+                    self.hidden_until_placed(
+                        // No input box look (fill, border, corners): the pane is
+                        // the editor.
+                        Editor::new(editor)
+                            .h_full()
+                            .appearance(false)
+                            .readonly(self.is_read_only()),
+                    ),
                 ),
             )
     }

@@ -66,6 +66,20 @@ sprig_actions!(
     NextTab,
     /// Activate the previous tab (⌃⇧Tab, ⌘⇧[, T-2).
     PreviousTab,
+    /// Show the find bar and focus its find field (⌘F, E-8). In Read mode
+    /// the tab goes to its last split mode first (#51 Q1).
+    Find,
+    /// Show the find bar with its replace field (⌥⌘F, E-8).
+    FindAndReplace,
+    /// Select the next match, with wrap (⌘G, E-8).
+    FindNext,
+    /// Select the previous match, with wrap (⌘⇧G, E-8).
+    FindPrevious,
+    /// Put the selected text (one line) in the find field and show the find
+    /// bar. No default key (#51 Q2): user key bindings are K-4 (v1.1).
+    UseSelectionForFind,
+    /// Close the find bar and focus the editor (Esc in the find bar).
+    CloseFindBar,
     /// Enter or exit full screen.
     ToggleFullScreen,
     /// Minimize the active window.
