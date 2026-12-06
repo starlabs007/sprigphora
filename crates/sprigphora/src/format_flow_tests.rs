@@ -5,7 +5,7 @@
 
 use std::{fs, ops::Range, path::PathBuf};
 
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Focusable as _, TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_ui::{DocumentView, WorkspaceView, actions::RemoveHeading};
@@ -400,4 +400,38 @@ fn remove_heading_is_disabled_in_a_read_only_document(cx: &mut TestAppContext) {
     let flow = open(b"# a\r\nb\n", cx);
     flow.select(2..2, cx);
     assert!(!flow.can_remove_heading(cx));
+}
+
+/// With the focus in the find field, the Format keys, Enter and Tab do
+/// not change the editor text (the editor pane also holds the find bar).
+#[gpui::test]
+fn format_keys_in_the_find_field_leave_the_editor_alone(cx: &mut TestAppContext) {
+    let flow = open(b"- one two\n", cx);
+    flow.select(2..5, cx);
+    flow.keys("cmd-f", cx);
+    let document = flow.document(cx);
+    let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+    let editor_focused = |cx: &mut TestAppContext| {
+        VisualTestContext::from_window(flow.handle, cx)
+            .update(|window, cx| editor.read(cx).focus_handle(cx).is_focused(window))
+    };
+    assert!(!editor_focused(cx), "the find field has the focus");
+    for keys in [
+        "cmd-shift-b",
+        "cmd-i",
+        "cmd-shift-c",
+        "cmd-k",
+        "alt-cmd-1",
+        "alt-cmd-0",
+        "cmd-shift-8",
+        "cmd-shift-7",
+        "cmd-shift-9",
+        "cmd-shift-.",
+        "enter",
+        "tab",
+        "shift-tab",
+    ] {
+        flow.keys(keys, cx);
+        assert_eq!(flow.text(cx), "- one two\n", "after {keys}");
+    }
 }
