@@ -12,13 +12,14 @@ use std::{
 
 use gpui::{
     ClipboardItem, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, point, px,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_ui::{
     DocumentView, PreviewView, SplitLayout, ViewMode, WorkspaceView,
     document_view::{PARSE_DEBOUNCE, SCROLL_DRIVER_HOLD},
+    preview::MeasureAllLimit,
 };
 use tempfile::TempDir;
 
@@ -33,6 +34,12 @@ fn long_text() -> String {
         ));
     }
     text
+}
+
+/// Make the preview measure only the visible items, as it does for a
+/// large document (#67), also for the small documents of these tests.
+fn measure_only_visible_items(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(MeasureAllLimit(0)));
 }
 
 /// Bytes and modification time of every file below `root`.
@@ -428,6 +435,16 @@ fn read_only_file_has_a_read_only_editor(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn scroll_sync_both_ways(cx: &mut TestAppContext) {
+    scroll_sync_both_ways_flow(cx);
+}
+
+#[gpui::test]
+fn scroll_sync_both_ways_without_measure_all(cx: &mut TestAppContext) {
+    measure_only_visible_items(cx);
+    scroll_sync_both_ways_flow(cx);
+}
+
+fn scroll_sync_both_ways_flow(cx: &mut TestAppContext) {
     let flow = open(&long_text(), cx);
     flow.keys("cmd-e", cx);
     let document = flow.document(cx);
@@ -549,6 +566,16 @@ fn source_mode_does_not_update_the_preview(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn source_and_read_keep_the_top_line(cx: &mut TestAppContext) {
+    source_and_read_keep_the_top_line_flow(cx);
+}
+
+#[gpui::test]
+fn source_and_read_keep_the_top_line_without_measure_all(cx: &mut TestAppContext) {
+    measure_only_visible_items(cx);
+    source_and_read_keep_the_top_line_flow(cx);
+}
+
+fn source_and_read_keep_the_top_line_flow(cx: &mut TestAppContext) {
     // Scroll sync off: switching modes still keeps the place.
     let flow = open_with_settings(&long_text(), r#"{"editor": {"scroll_sync": false}}"#, cx);
     let document = flow.document(cx);
@@ -601,6 +628,18 @@ fn source_and_read_keep_the_top_line(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn read_to_split_keeps_the_top_line_with_scroll_sync_off(cx: &mut TestAppContext) {
+    read_to_split_keeps_the_top_line_with_scroll_sync_off_flow(cx);
+}
+
+#[gpui::test]
+fn read_to_split_keeps_the_top_line_with_scroll_sync_off_without_measure_all(
+    cx: &mut TestAppContext,
+) {
+    measure_only_visible_items(cx);
+    read_to_split_keeps_the_top_line_with_scroll_sync_off_flow(cx);
+}
+
+fn read_to_split_keeps_the_top_line_with_scroll_sync_off_flow(cx: &mut TestAppContext) {
     let flow = open_with_settings(
         &long_text().replace("\n\n", &format!("\n\n{}\n\n", "wrap ".repeat(40))),
         r#"{"editor": {"scroll_sync": false}}"#,
@@ -643,6 +682,16 @@ fn read_to_split_keeps_the_top_line_with_scroll_sync_off(cx: &mut TestAppContext
 
 #[gpui::test]
 fn mode_cycles_do_not_move_the_place(cx: &mut TestAppContext) {
+    mode_cycles_do_not_move_the_place_flow(cx);
+}
+
+#[gpui::test]
+fn mode_cycles_do_not_move_the_place_without_measure_all(cx: &mut TestAppContext) {
+    measure_only_visible_items(cx);
+    mode_cycles_do_not_move_the_place_flow(cx);
+}
+
+fn mode_cycles_do_not_move_the_place_flow(cx: &mut TestAppContext) {
     // Long lines, so that each width wraps them differently.
     let text = long_text().replace("\n\n", &format!("\n\n{}\n\n", "wrap ".repeat(40)));
     for sync in [false, true] {
@@ -705,6 +754,18 @@ fn mode_cycles_do_not_move_the_place(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn with_scroll_sync_off_the_pane_scrolled_last_decides(cx: &mut TestAppContext) {
+    with_scroll_sync_off_the_pane_scrolled_last_decides_flow(cx);
+}
+
+#[gpui::test]
+fn with_scroll_sync_off_the_pane_scrolled_last_decides_without_measure_all(
+    cx: &mut TestAppContext,
+) {
+    measure_only_visible_items(cx);
+    with_scroll_sync_off_the_pane_scrolled_last_decides_flow(cx);
+}
+
+fn with_scroll_sync_off_the_pane_scrolled_last_decides_flow(cx: &mut TestAppContext) {
     let flow = open_with_settings(&long_text(), r#"{"editor": {"scroll_sync": false}}"#, cx);
     let document = flow.document(cx);
     let preview = flow.preview(cx);
@@ -953,5 +1014,76 @@ fn a_file_over_the_plain_source_limit_only(cx: &mut TestAppContext) {
     assert_eq!(
         flow.large_file_notice(cx),
         Some(sprig_ui::strings::LARGE_FILE_PLAIN_SOURCE)
+    );
+}
+
+/// How much the estimated scroll height may differ from the measured one
+/// in [`without_measure_all_the_scroll_height_is_estimated`]: the estimate
+/// has no line wraps (#67).
+const SCROLL_HEIGHT_TOLERANCE: f32 = 0.25;
+/// How much the scroll height may change in one scroll step there.
+const SCROLL_STEP_HEIGHT_CHANGE: f32 = 0.05;
+
+#[gpui::test]
+fn without_measure_all_the_scroll_height_is_estimated(cx: &mut TestAppContext) {
+    let flow = open(&long_text(), cx);
+    let preview = flow.preview(cx);
+    let height =
+        |cx: &TestAppContext| f32::from(cx.read(|cx| preview.read(cx).max_scroll_offset()));
+    // Few items: all are measured, so this is the real height.
+    assert!(cx.read(|cx| preview.read(cx).measures_all()));
+    let measured = height(cx);
+    let near = |estimate: f32| (estimate - measured).abs() < measured * SCROLL_HEIGHT_TOLERANCE;
+
+    // The same document, as if it were large (#67).
+    measure_only_visible_items(cx);
+    preview.update(cx, |preview, cx| {
+        let path = preview.path().unwrap().to_path_buf();
+        let doc = preview.document().clone();
+        preview.set_document(path, doc, None, cx);
+    });
+    flow.draw(cx);
+    assert!(!cx.read(|cx| preview.read(cx).measures_all()));
+    let estimate = height(cx);
+    assert!(near(estimate), "estimate {estimate}, measured {measured}");
+
+    // The thumb does not jump while the user scrolls to the end: the items
+    // that get measured change the height only a little each step.
+    let pane = flow.visual(cx).debug_bounds("preview-list").unwrap();
+    let mut last = estimate;
+    while cx.read(|cx| preview.read(cx).scroll_top().item_ix)
+        < cx.read(|cx| preview.read(cx).document().items.len()) - 1
+        && f32::from(pane.size.height) > 0.
+    {
+        let before = cx.read(|cx| preview.read(cx).scroll_top());
+        flow.visual(cx).simulate_event(ScrollEvent {
+            position: pane.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), -pane.size.height)),
+            ..ScrollEvent::default()
+        });
+        flow.draw(cx);
+        let now = height(cx);
+        assert!(
+            (now - last).abs() < measured * SCROLL_STEP_HEIGHT_CHANGE,
+            "{last} → {now}"
+        );
+        last = now;
+        if cx.read(|cx| preview.read(cx).scroll_top()) == before {
+            break;
+        }
+    }
+
+    // A new width: gpui clears the hints; the items get them again in the
+    // same frame.
+    let window = cx
+        .update(|cx| flow.handle.update(cx, |_, window, _| window.bounds().size))
+        .unwrap();
+    flow.visual(cx)
+        .simulate_resize(size(window.width * 0.75, window.height));
+    flow.draw(cx);
+    let resized = height(cx);
+    assert!(
+        resized > estimate * (1. - SCROLL_HEIGHT_TOLERANCE),
+        "{resized}"
     );
 }

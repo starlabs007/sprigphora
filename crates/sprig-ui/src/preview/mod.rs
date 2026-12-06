@@ -9,12 +9,16 @@ mod load;
 mod model;
 mod render;
 
-use std::path::{Path, PathBuf};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ListAlignment, ListOffset, ListState, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window, div, list, prelude::FluentBuilder as _, px,
+    ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, Render, SharedString,
+    Styled as _, Subscription, Window, canvas, div, list, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{ActiveTheme as _, scroll::ScrollableElement as _, v_flex};
 
@@ -49,6 +53,15 @@ pub struct PreviewView {
     /// A notice above the preview, for example "read-only" (F-10, C-5).
     notice: Option<SharedString>,
     list: ListState,
+    /// Whether `list` measures all items (`measure_all`): only for
+    /// documents with at most [`MeasureAllLimit`] items (#67).
+    measures_all: bool,
+    /// Without `measure_all`: the height that items not measured yet count
+    /// for (the scrollbar and scrollbar drags use it).
+    height_hint: Option<Pixels>,
+    /// The list width at which the items last got `height_hint`. gpui
+    /// clears the hints when the width changes.
+    hinted_width: Rc<Cell<Option<Pixels>>>,
     /// The scroll position at the last frame, to see when the view scrolls.
     last_scroll_top: ListOffset,
     front_matter_open: bool,
@@ -69,7 +82,21 @@ impl PreviewView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         // Fonts, sizes and token styles change the height of the items.
         let remeasure = |this: &mut Self, cx: &mut Context<Self>| {
-            this.list.remeasure();
+            let hint = this
+                .height_hint
+                .filter(|_| !this.doc.items.is_empty())
+                .map(|_| average_item_height(&this.doc, cx));
+            if hint == this.height_hint {
+                this.list.remeasure();
+            } else {
+                // gpui keeps the old hint of each item, also through
+                // `remeasure`. Only `reset` removes them.
+                let top = this.list.logical_scroll_top();
+                this.list.reset(this.doc.items.len());
+                this.list.scroll_to(top);
+                this.height_hint = hint;
+                this.hinted_width.set(None);
+            }
             cx.notify();
         };
         let subscriptions = vec![
@@ -80,12 +107,10 @@ impl PreviewView {
             path: None,
             doc: PreviewDoc::default(),
             notice: None,
-            // Measure every block on the first frame (and each new block
-            // after), so the scrollbar has the right size from the start.
-            // With the default (visible blocks only), blocks not measured
-            // yet count as 0 high and the thumb shrinks while the user
-            // scrolls. Cost: about 1 ms for a 65 KB file (release build).
-            list: ListState::new(0, ListAlignment::Top, px(layout::PREVIEW_OVERDRAW)).measure_all(),
+            list: new_list_state(true),
+            measures_all: true,
+            height_hint: None,
+            hinted_width: Rc::default(),
             last_scroll_top: ListOffset::default(),
             front_matter_open: true,
             focus_handle: cx.focus_handle(),
@@ -114,7 +139,7 @@ impl PreviewView {
         let anchor = top_item
             .filter(|_| same_file)
             .map(|item| doc.find_item(item));
-        self.list.reset(doc.items.len());
+        self.reset_list(&doc, cx);
         if let Some((item_ix, same_block)) = anchor {
             // Keep the offset only inside the same block.
             self.list.scroll_to(ListOffset {
@@ -131,6 +156,43 @@ impl PreviewView {
         self.notice = notice;
         self.last_scroll_top = self.list.logical_scroll_top();
         cx.notify();
+    }
+
+    /// Whether the list measures all items, not only the visible ones.
+    pub fn measures_all(&self) -> bool {
+        self.measures_all
+    }
+
+    /// Make the list empty for `doc` (TDD §9.1, #67).
+    ///
+    /// Up to [`MeasureAllLimit`] items, every item is measured on the
+    /// first frame (and each new item after), so the scrollbar has the
+    /// right size from the start. Cost: about 4 µs per item (release
+    /// build).
+    ///
+    /// With more items, measuring all of them blocks the UI thread for too
+    /// long (10 MB of small blocks: 1.5 s). Then only the visible items are
+    /// measured, and the items not measured yet count with the average of
+    /// their estimated heights ([`render::estimated_item_height`]). Without
+    /// an estimate they count as 0 high and the thumb shrinks while the
+    /// user scrolls. gpui has one hint height for all items, not one for
+    /// each item.
+    fn reset_list(&mut self, doc: &PreviewDoc, cx: &App) {
+        let count = doc.items.len();
+        let limit = cx
+            .try_global::<MeasureAllLimit>()
+            .map_or(MEASURE_ALL_MAX_ITEMS, |limit| limit.0);
+        let measures_all = count <= limit;
+        if measures_all == self.measures_all {
+            self.list.reset(count);
+        } else {
+            // gpui cannot turn `measure_all` off or on in a list state.
+            self.list = new_list_state(measures_all);
+            self.list.reset(count);
+            self.measures_all = measures_all;
+        }
+        self.height_hint = (!measures_all && count > 0).then(|| average_item_height(doc, cx));
+        self.hinted_width.set(None);
     }
 
     /// Show `doc`, a new version of the same file after an edit (E-4).
@@ -155,6 +217,8 @@ impl PreviewView {
         let new_count = new.len() - suffix - prefix;
         if !old_range.is_empty() || new_count > 0 {
             self.list.splice(old_range, new_count);
+            // The new items have no hint yet.
+            self.hinted_width.set(None);
         }
         self.doc = doc;
         self.last_scroll_top = self.list.logical_scroll_top();
@@ -342,6 +406,27 @@ impl Render for PreviewView {
         let view = cx.entity().downgrade();
         let count = self.doc.items.len();
         let front_matter_open = self.front_matter_open;
+        // Without `measure_all`, give the items not measured yet their hint
+        // after the list layout and before the scrollbar reads the content
+        // height: in the same frame, also after gpui cleared the hints for
+        // a new width. Only when the width changed: a hint costs a pass
+        // over all items.
+        let hint = self.height_hint.map(|height| {
+            let list = self.list.clone();
+            let hinted_width = self.hinted_width.clone();
+            canvas(
+                move |_, _, _| {
+                    let width = list.viewport_bounds().size.width;
+                    if hinted_width.get() != Some(width) {
+                        list.clone().with_uniform_item_height(height);
+                        hinted_width.set(Some(width));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0()
+        });
         let items = list(
             self.list.clone(),
             cx.processor(move |this, ix: usize, window, cx| {
@@ -377,11 +462,50 @@ impl Render for PreviewView {
             .child(
                 div()
                     .id("preview-list")
+                    .debug_selector(|| "preview-list".into())
                     .flex_1()
                     .min_h_0()
                     .child(items)
+                    .children(hint)
                     .vertical_scrollbar(&self.list),
             )
+    }
+}
+
+/// The average of the estimated heights of the items of `doc`, which must
+/// have at least one item.
+fn average_item_height(doc: &PreviewDoc, cx: &App) -> Pixels {
+    let font_size = px(SettingsStore::global(cx).settings().preview.font_size);
+    let total: Pixels = doc
+        .items
+        .iter()
+        .map(|item| render::estimated_item_height(item.lines.len() as u32, font_size))
+        .sum();
+    total / doc.items.len() as f32
+}
+
+/// Up to this many items, the preview measures all items on the first
+/// frame (#67). About 12 ms at 4 µs per item (release build), inside one
+/// frame (P-4). Documents of normal text have about 2,700 items per MB.
+pub const MEASURE_ALL_MAX_ITEMS: usize = 3_000;
+
+/// The item count above which the preview measures only the visible
+/// items, instead of [`MEASURE_ALL_MAX_ITEMS`]. For tests and
+/// measurements: the app does not set it. A preview reads it at each new
+/// document.
+#[derive(Clone, Copy, Debug)]
+pub struct MeasureAllLimit(pub usize);
+
+impl gpui::Global for MeasureAllLimit {}
+
+/// A list state for the preview, with `measure_all` or with only the
+/// visible items measured.
+fn new_list_state(measure_all: bool) -> ListState {
+    let state = ListState::new(0, ListAlignment::Top, px(layout::PREVIEW_OVERDRAW));
+    if measure_all {
+        state.measure_all()
+    } else {
+        state
     }
 }
 

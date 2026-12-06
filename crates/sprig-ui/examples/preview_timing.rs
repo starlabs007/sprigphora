@@ -1,5 +1,5 @@
 //! Preview cost of large files (issue #49, TDD §11.4): the parse, the first
-//! frame (every block is measured), and one edit in the middle of the file.
+//! frame, and one edit in the middle of the file.
 //!
 //! A measurement tool, not part of the app: the release build makes only
 //! the `sprigphora` binary (`cargo build -p sprigphora`), and Cargo builds
@@ -15,6 +15,10 @@
 //! The default text is the fixture corpus `fixtures/markdown/`: very small
 //! blocks, so it is the worst case. `SPRIG_CORPUS` (a comma-separated list
 //! of files) gives a text that is more like a real document.
+//! `SPRIG_MEASURE_ALL=1` measures all blocks on the first frame, as the
+//! preview did before #67 (it now measures all only up to
+//! `MEASURE_ALL_MAX_ITEMS` blocks). "Scroll height" is the content height
+//! minus the view height: an estimate when not all blocks are measured.
 
 #![allow(missing_docs)]
 
@@ -29,7 +33,10 @@ use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, HeadlessAppContext, WindowBounds, WindowOptions, px,
     size,
 };
-use sprig_ui::{PreviewView, SettingsStore, ThemeStore, preview::parse_preview};
+use sprig_ui::{
+    PreviewView, SettingsStore, ThemeStore,
+    preview::{MeasureAllLimit, parse_preview},
+};
 
 const MB: usize = 1024 * 1024;
 /// File sizes to measure, in MB: the two large-file limits (TDD §11.4),
@@ -42,6 +49,9 @@ const WINDOW_WIDTH: f32 = 800.;
 const WINDOW_HEIGHT: f32 = 900.;
 /// Environment variable: files to repeat instead of the fixture corpus.
 const CORPUS_VAR: &str = "SPRIG_CORPUS";
+/// Environment variable: if set, the preview measures all items at every
+/// size (as before #67), to compare times and the estimated height.
+const MEASURE_ALL_VAR: &str = "SPRIG_MEASURE_ALL";
 /// The text that the edit inserts at the start of a line.
 const EDIT_TEXT: &str = "x";
 /// The path the preview gets. Nothing is read from it or written to it:
@@ -101,8 +111,11 @@ fn main() {
         ThemeStore::init(cx);
     });
     let path = PathBuf::from(DOC_PATH);
-    println!("| Size | Blocks | Parse | First frame | Edit parse | Edit frame |");
-    println!("| --- | --- | --- | --- | --- | --- |");
+    if std::env::var_os(MEASURE_ALL_VAR).is_some() {
+        cx.update(|cx| cx.set_global(MeasureAllLimit(usize::MAX)));
+    }
+    println!("| Size | Blocks | Parse | First frame | Scroll height | Edit parse | Edit frame |");
+    println!("| --- | --- | --- | --- | --- | --- | --- |");
     for mb in SIZES_MB {
         let text = text_of_size(mb * MB);
         let mid = text[..text.len() / 2].rfind('\n').map_or(0, |i| i + 1);
@@ -127,6 +140,7 @@ fn main() {
                 .expect("window opens");
             cx.update(|cx| view.update(cx, |v, cx| v.set_document(path.clone(), doc, None, cx)));
             let first = render(&mut cx, handle);
+            let height = cx.update(|cx| view.read(cx).max_scroll_offset());
 
             let start = Instant::now();
             let doc = parse_preview(&edited, 1, &path, None);
@@ -134,7 +148,7 @@ fn main() {
             cx.update(|cx| view.update(cx, |v, cx| v.update_document(doc, cx)));
             let edit_frame = render(&mut cx, handle);
             println!(
-                "| {mb} MB | {blocks} | {parse:.0} ms | {first:.0} ms | {edit_parse:.0} ms | {edit_frame:.1} ms |"
+                "| {mb} MB | {blocks} | {parse:.0} ms | {first:.0} ms | {height:.0} | {edit_parse:.0} ms | {edit_frame:.1} ms |"
             );
             cx.update_window(handle, |_, window, _| window.remove_window())
                 .expect("window is open");
