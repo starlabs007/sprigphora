@@ -11,7 +11,7 @@
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_channel::oneshot;
@@ -25,8 +25,9 @@ use gpui::{
 };
 use gpui_base::input::InputHighlighterFactory;
 use gpui_component::{
-    ActiveTheme as _, h_flex,
+    ActiveTheme as _, Sizable as _, h_flex,
     input::{Editor, EditorState, InputEvent, Paste, Position},
+    spinner::Spinner,
     v_flex,
 };
 
@@ -40,6 +41,24 @@ use crate::{
     strings,
     theme::ThemeStore,
 };
+
+/// Time from the start of a file load to the loading indicator (#74). A
+/// load that ends sooner shows no indicator, so small files do not flash.
+pub const LOADING_INDICATOR_DELAY: Duration = Duration::from_millis(150);
+
+/// The delay of the loading indicator, instead of
+/// [`LOADING_INDICATOR_DELAY`]. For tests: the test executor runs the load
+/// when the test moves its clock, so a test sets 0 to see the indicator.
+/// The app does not set it.
+#[derive(Clone, Copy, Debug)]
+pub struct LoadingIndicatorDelay(pub Duration);
+
+impl gpui::Global for LoadingIndicatorDelay {}
+
+fn loading_indicator_delay(cx: &App) -> Duration {
+    cx.try_global::<LoadingIndicatorDelay>()
+        .map_or(LOADING_INDICATOR_DELAY, |delay| delay.0)
+}
 
 /// Time from the last edit to the parse of the new text (E-4, TDD §6.3).
 pub const PARSE_DEBOUNCE: Duration = Duration::from_millis(100);
@@ -288,6 +307,12 @@ pub struct DocumentView {
     /// preview shows again.
     pending_doc: Option<PreviewDoc>,
     load_task: Option<Task<()>>,
+    /// When the running load started (executor clock). After
+    /// [`LOADING_INDICATOR_DELAY`], the pane, the tab and the status bar
+    /// show that it loads (#74).
+    loading_since: Option<Instant>,
+    /// Draws again when the delay ends, so that the indicator shows.
+    loading_delay_task: Option<Task<()>>,
     /// The running save, save panel or alert. ⌘S does nothing meanwhile.
     save_task: Option<Task<()>>,
     /// `save_task` is a write. A new document must not cancel it.
@@ -364,6 +389,8 @@ impl DocumentView {
             horizontal: SplitLayout::HORIZONTAL,
             pending_doc: None,
             load_task: None,
+            loading_since: None,
+            loading_delay_task: None,
             save_task: None,
             writing: false,
             save_waiters: Vec::new(),
@@ -599,17 +626,54 @@ impl DocumentView {
         self.pending_doc = None;
         self.leave_save();
         let root = self.root.clone();
-        let load = cx.background_spawn(async move { load_file(path, root.as_deref(), version) });
+        // A large file that opens in Source mode needs no preview yet: it
+        // shows sooner if the parse runs after it shows (#74). See
+        // `show_file` for when a file opens in Source mode.
+        let reopened = self.pending_preview_top.is_some() || self.pending_editor_view.is_some();
+        let reload = self.path() == Some(path.as_path());
+        let opens_in_source = self.mode == ViewMode::Source || (!reopened && !reload);
+        let limits = SettingsStore::global(cx).settings().large_files;
+        let load = cx.background_spawn(async move {
+            load_file(path, root.as_deref(), version, |bytes| {
+                opens_in_source && limits.preview_on_save(bytes)
+            })
+        });
         self.load_task = Some(cx.spawn(async move |this, cx| {
             let loaded = load.await;
             let _ = this.update(cx, |this, cx| {
-                this.load_task = None;
+                this.end_loading();
                 this.show_file(loaded, anchor, cx);
             });
         }));
+        self.loading_since = Some(cx.background_executor().now());
+        let delay = loading_indicator_delay(cx);
+        // Dropping the task (the load ends) cancels it.
+        self.loading_delay_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }));
+    }
+
+    /// Whether a file load shows its indicator: it runs for longer than
+    /// [`LOADING_INDICATOR_DELAY`] (#74).
+    pub fn is_loading(&self, cx: &App) -> bool {
+        self.loading_since.is_some_and(|since| {
+            cx.background_executor()
+                .now()
+                .saturating_duration_since(since)
+                >= loading_indicator_delay(cx)
+        })
+    }
+
+    /// No load runs any more: remove the indicator.
+    fn end_loading(&mut self) {
+        self.load_task = None;
+        self.loading_delay_task = None;
+        self.loading_since = None;
     }
 
     fn show_file(&mut self, loaded: LoadedFile, anchor: Option<String>, cx: &mut Context<Self>) {
+        let parsed = loaded.parsed;
         let top = self.pending_preview_top.take();
         // A reopened tab keeps its mode, and so does a reload.
         let reopened = top.is_some() || self.pending_editor_view.is_some();
@@ -643,6 +707,11 @@ impl DocumentView {
         // editor scroll.
         self.pending_place = self.pending_editor_view.is_none().then(Place::default);
         self.remembered = Remembered::default();
+        if !parsed {
+            // The load skipped the preview parse (#74): the word count and
+            // the preview get it now, on the background executor.
+            self.parse_now(cx);
+        }
         cx.notify();
     }
 
@@ -651,7 +720,7 @@ impl DocumentView {
     /// type at once. Its first save asks for a path.
     pub fn new_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.version += 1;
-        self.load_task = None;
+        self.end_loading();
         self.parse_task = None;
         self.pending_doc = None;
         self.leave_save();
@@ -1575,6 +1644,26 @@ impl DocumentView {
             )
     }
 
+    /// While a file loads: a cover over the panes with a spinner and
+    /// "Loading…" (#74). The old content does not show meanwhile.
+    fn render_loading(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let theme = cx.theme();
+        self.is_loading(cx).then(|| {
+            h_flex()
+                .id("loading")
+                .debug_selector(|| "loading".into())
+                .absolute()
+                .inset_0()
+                .justify_center()
+                .items_center()
+                .gap(px(layout::BAR_GAP))
+                .bg(theme.background)
+                .text_color(theme.muted_foreground)
+                .child(Spinner::new().small().color(theme.muted_foreground))
+                .child(strings::LOADING)
+        })
+    }
+
     fn render_preview(&self, cx: &Context<Self>) -> impl IntoElement {
         div()
             .size_full()
@@ -1604,6 +1693,7 @@ impl Render for DocumentView {
         let root = div()
             .id("document")
             .track_focus(&self.focus_handle)
+            .relative()
             .size_full();
         if let Some(editor) = self
             .editor
@@ -1612,12 +1702,14 @@ impl Render for DocumentView {
         {
             return root
                 .child(self.render_editor(&editor, cx))
-                .children(self.after_layout(cx));
+                .children(self.after_layout(cx))
+                .children(self.render_loading(cx));
         }
         let (Some(editor), Some(layout)) = (self.editor.clone(), self.layout_mut().copied()) else {
             return root
                 .child(self.render_preview(cx))
-                .children(self.after_layout(cx));
+                .children(self.after_layout(cx))
+                .children(self.render_loading(cx));
         };
         let vertical = self.mode == ViewMode::SplitVertical;
         let editor_pane = div()
@@ -1662,6 +1754,8 @@ impl Render for DocumentView {
             .on_drag_move(cx.listener(Self::drag_divider))
             .child(self.render_divider(vertical, cx))
             .child(second);
-        root.child(split).children(self.after_layout(cx))
+        root.child(split)
+            .children(self.after_layout(cx))
+            .children(self.render_loading(cx))
     }
 }

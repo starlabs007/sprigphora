@@ -17,8 +17,12 @@ pub struct LoadedFile {
     /// The document, with `"\n"` line endings only (C-7). `None` if the
     /// file cannot be read.
     pub document: Option<Document>,
-    /// The preview model. Empty if the file cannot be read.
+    /// The preview model. Empty if the file cannot be read, or if the
+    /// parse was skipped (see [`Self::parsed`]).
     pub doc: PreviewDoc,
+    /// Whether `doc` is the parse of the document. `false` for a large
+    /// file that opens with no preview (#74): it is parsed after it shows.
+    pub parsed: bool,
     /// A notice for the user: the file is read-only, or cannot be opened.
     pub notice: Option<SharedString>,
 }
@@ -36,15 +40,30 @@ pub fn read_only_notice(reason: ReadOnlyReason) -> SharedString {
 ///
 /// `root` is the workspace folder, for links that start with `/`.
 /// `version` is the document version for the parse (TDD §6.3).
-pub fn load_file(path: PathBuf, root: Option<&Path>, version: u64) -> LoadedFile {
+///
+/// `skip_parse` gets the text size in bytes; if it returns `true`, the
+/// preview parse is not done here (#74), so a large file that opens in
+/// Source mode shows sooner.
+pub fn load_file(
+    path: PathBuf,
+    root: Option<&Path>,
+    version: u64,
+    skip_parse: impl FnOnce(u64) -> bool,
+) -> LoadedFile {
     match sprig_document::load(&path) {
         Ok(document) => {
-            let doc = parse_preview(&document.text().to_string(), version, &path, root);
+            let parsed = !skip_parse(document.text().len() as u64);
+            let doc = if parsed {
+                parse_preview(&document.text().to_string(), version, &path, root)
+            } else {
+                PreviewDoc::default()
+            };
             LoadedFile {
                 path,
                 notice: document.read_only().map(read_only_notice),
                 document: Some(document),
                 doc,
+                parsed,
             }
         }
         Err(err) => {
@@ -53,6 +72,7 @@ pub fn load_file(path: PathBuf, root: Option<&Path>, version: u64) -> LoadedFile
                 path,
                 document: None,
                 doc: PreviewDoc::default(),
+                parsed: true,
                 notice: Some(strings::file_open_failed(&err.to_string()).into()),
             }
         }

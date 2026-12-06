@@ -176,6 +176,9 @@ pub const LARGE_FILE_PLAIN_SOURCE: &str = "Large file: no inline styles in the s
 pub const LARGE_FILE_BOTH: &str =
     "Large file: the preview updates on save or ⌘R, no inline styles in the source";
 
+/// The document pane and the status bar, while a file loads (#74).
+pub const LOADING: &str = "Loading…";
+
 /// Status bar: the document has changes that are not saved (F-4).
 pub const UNSAVED_CHANGES: &str = "Unsaved changes";
 /// Title bar: the Save button, when the document has unsaved changes.

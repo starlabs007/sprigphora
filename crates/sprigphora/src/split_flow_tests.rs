@@ -5,8 +5,10 @@
 //! and a new tab that shows its content (#69).
 
 use std::{
+    cell::Cell,
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
     time::{Duration, SystemTime},
 };
 
@@ -18,7 +20,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_ui::{
     DocumentView, PreviewView, SplitLayout, ViewMode, WorkspaceView,
-    document_view::{PARSE_DEBOUNCE, SCROLL_DRIVER_HOLD},
+    document_view::{LoadingIndicatorDelay, PARSE_DEBOUNCE, SCROLL_DRIVER_HOLD},
     preview::MeasureAllLimit,
 };
 use tempfile::TempDir;
@@ -1096,10 +1098,116 @@ fn a_yaml_block_at_the_end_does_not_move_the_open_place(cx: &mut TestAppContext)
     let flow = open_with_settings(&text, LARGE_FILE_SETTINGS, cx);
     flow.draw(cx);
     assert_eq!(flow.mode(cx), ViewMode::Source);
-    let preview = flow.preview(cx);
-    let first = cx.read(|cx| preview.read(cx).document().items[0].lines.start);
-    assert_eq!(first, 0);
     let document = flow.document(cx);
     let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
     assert_eq!(cx.read(|cx| editor.read(cx).scroll_y_f64()), 0.);
+    // The preview gets its parse when it shows (#74): its first item is
+    // the first block, not the block at the end.
+    flow.keys("cmd-e", cx);
+    let preview = flow.preview(cx);
+    let first = cx.read(|cx| preview.read(cx).document().items[0].lines.start);
+    assert_eq!(first, 0);
+}
+
+impl Flow {
+    /// Draw a frame without running other tasks first: a load that waits
+    /// on the background executor stays unfinished.
+    fn draw_only(&self, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            self.handle
+                .update(cx, |_, window, cx| window.render_frame(cx))
+                .unwrap()
+        });
+    }
+
+    /// Which loading indicators show: pane, tab, status bar (#74).
+    fn loading_indicators(&self, cx: &TestAppContext) -> [bool; 3] {
+        ["loading", "tab-loading-0", "status-loading"]
+            .map(|selector| self.visual(cx).debug_bounds(selector).is_some())
+    }
+}
+
+#[gpui::test]
+fn a_slow_load_shows_the_loading_indicator(cx: &mut TestAppContext) {
+    // #74. The test executor runs the load as soon as the test moves its
+    // clock, so the delay is 0 here: the frame drawn while the load waits
+    // shows the indicator.
+    cx.update(|cx| cx.set_global(LoadingIndicatorDelay(Duration::ZERO)));
+    let flow = open_without_frame("# Hi\n", "{}", cx);
+    flow.draw_only(cx);
+    assert_eq!(flow.loading_indicators(cx), [true; 3]);
+
+    // The load ends: the indicators go away.
+    flow.draw(cx);
+    let document = flow.document(cx);
+    assert!(!cx.read(|cx| document.read(cx).is_loading(cx)));
+    assert_eq!(flow.loading_indicators(cx), [false; 3]);
+    assert_eq!(flow.preview_items(cx).len(), 1);
+}
+
+#[gpui::test]
+fn no_loading_indicator_before_the_delay(cx: &mut TestAppContext) {
+    let flow = open_without_frame("# Hi\n", "{}", cx);
+    cx.executor()
+        .advance_clock(sprig_ui::document_view::LOADING_INDICATOR_DELAY / 2);
+    flow.draw_only(cx);
+    assert_eq!(flow.loading_indicators(cx), [false; 3]);
+}
+
+#[gpui::test]
+fn a_fast_load_shows_no_loading_indicator(cx: &mut TestAppContext) {
+    let flow = open(&long_text(), cx);
+    assert_eq!(flow.loading_indicators(cx), [false; 3]);
+    cx.executor()
+        .advance_clock(sprig_ui::document_view::LOADING_INDICATOR_DELAY * 2);
+    flow.draw(cx);
+    assert_eq!(flow.loading_indicators(cx), [false; 3]);
+}
+
+#[gpui::test]
+fn a_large_file_shows_before_its_preview_is_parsed(cx: &mut TestAppContext) {
+    // #74: the load does not parse the preview of a file that opens in
+    // Source mode; the parse runs after the file shows.
+    let flow = open_without_frame(&large_text(), LARGE_FILE_SETTINGS, cx);
+    let document = flow.document(cx);
+    let shown_unparsed = Rc::new(Cell::new(false));
+    let _subscription = cx.update(|cx| {
+        let shown_unparsed = shown_unparsed.clone();
+        cx.observe(&document, move |document, cx| {
+            let document = document.read(cx);
+            if document.path().is_some() && document.preview().read(cx).document().items.is_empty()
+            {
+                shown_unparsed.set(true);
+            }
+        })
+    });
+    flow.draw(cx);
+    assert!(shown_unparsed.get());
+    assert_eq!(flow.mode(cx), ViewMode::Source);
+    // The parse ran after: the word count is there.
+    assert!(flow.word_count(cx).is_some_and(|words| words > 0));
+    assert!(!flow.preview_stale(cx));
+
+    // The preview gets the parse when it shows.
+    flow.keys("cmd-e", cx);
+    assert!(!flow.preview_items(cx).is_empty());
+}
+
+#[gpui::test]
+fn a_small_file_is_parsed_in_the_load(cx: &mut TestAppContext) {
+    let flow = open_without_frame(&long_text(), "{}", cx);
+    let document = flow.document(cx);
+    let shown_unparsed = Rc::new(Cell::new(false));
+    let _subscription = cx.update(|cx| {
+        let shown_unparsed = shown_unparsed.clone();
+        cx.observe(&document, move |document, cx| {
+            let document = document.read(cx);
+            if document.path().is_some() && document.preview().read(cx).document().items.is_empty()
+            {
+                shown_unparsed.set(true);
+            }
+        })
+    });
+    flow.draw(cx);
+    assert!(!shown_unparsed.get());
 }

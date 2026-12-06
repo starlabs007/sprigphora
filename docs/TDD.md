@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.24 (front matter only at the start §6.1, #73) |
+| Status | Draft v0.25 (large file load and loading indicator §11.4, #74) |
 | Date | 2026-12-05 |
 | Based on | `docs/PRD.md` v0.9 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1051,6 +1051,15 @@ How it works (M1-04):
   pass stops.
 - The git gutter does not exist yet (M1). When it comes, it must be off
   over `preview_on_save_mb`.
+- A file that opens in Source mode and is over `preview_on_save_mb` is
+  not parsed in the load (#74): it shows first, then the parse runs on the
+  background executor. Its result goes to the word count, and to the
+  preview when the preview shows. A load that opens in Read or Split mode
+  (a reopened tab, a reload) still parses.
+- A load that runs for longer than `LOADING_INDICATOR_DELAY` (150 ms)
+  shows a spinner and "Loading…" over the document pane, a spinner in its
+  tab, and "Loading…" in the status bar (#74). A shorter load shows
+  nothing, so small files do not flash.
 
 Measured in #49 (release build, M-class Mac,
 `crates/sprig-ui/examples/preview_timing.rs`): the preview parse after
@@ -1060,6 +1069,9 @@ blocked the UI thread while all blocks were measured: 55–70 ms at 5 MB for
 normal text, 0.4–0.8 s for dense text. Since #67 only the visible blocks
 are measured over 3,000 blocks: the first frame is under 1 ms at 1–20 MB,
 an edit frame 1–2.5 ms (`SPRIG_MEASURE_ALL=1` gives the old numbers).
+The load of a 10 MB file (read, decode) takes about 10 ms in a release
+build and 0.2 s in a debug build; with the preview parse it took 0.2–0.6 s
+and 1.4–3.6 s (#74).
 
 ### 11.5 Measure
 
