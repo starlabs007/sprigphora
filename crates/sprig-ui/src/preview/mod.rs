@@ -28,7 +28,7 @@ pub use model::{
     PreviewDoc, RichText, Segment, Span,
 };
 
-use crate::{layout, settings::SettingsStore, theme::ThemeStore};
+use crate::{layout, settings::SettingsStore, theme::ThemeStore, zoom::Zoom};
 
 /// What the preview asks the window to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +65,8 @@ pub struct PreviewView {
     /// The scroll position at the last frame, to see when the view scrolls.
     last_scroll_top: ListOffset,
     front_matter_open: bool,
+    /// The zoom of the window (E-12): a multiplier on `preview.font_size`.
+    zoom: Zoom,
     /// Code blocks whose colors are made in the background (M-8).
     code_pending: crate::code::Pending,
     focus_handle: FocusHandle,
@@ -83,24 +85,7 @@ impl PreviewView {
     /// An empty preview.
     pub fn new(cx: &mut Context<Self>) -> Self {
         // Fonts, sizes and token styles change the height of the items.
-        let remeasure = |this: &mut Self, cx: &mut Context<Self>| {
-            let hint = this
-                .height_hint
-                .filter(|_| !this.doc.items.is_empty())
-                .map(|_| average_item_height(&this.doc, cx));
-            if hint == this.height_hint {
-                this.list.remeasure();
-            } else {
-                // gpui keeps the old hint of each item, also through
-                // `remeasure`. Only `reset` removes them.
-                let top = this.list.logical_scroll_top();
-                this.list.reset(this.doc.items.len());
-                this.list.scroll_to(top);
-                this.height_hint = hint;
-                this.hinted_width.set(None);
-            }
-            cx.notify();
-        };
+        let remeasure = |this: &mut Self, cx: &mut Context<Self>| this.remeasure(cx);
         let subscriptions = vec![
             cx.observe_global::<SettingsStore>(remeasure),
             cx.observe_global::<ThemeStore>(remeasure),
@@ -115,6 +100,7 @@ impl PreviewView {
             hinted_width: Rc::default(),
             last_scroll_top: ListOffset::default(),
             front_matter_open: true,
+            zoom: Zoom::default(),
             code_pending: crate::code::Pending::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -161,6 +147,51 @@ impl PreviewView {
         cx.notify();
     }
 
+    /// Measure the items again, for example for new fonts or sizes.
+    fn remeasure(&mut self, cx: &mut Context<Self>) {
+        let hint = self
+            .height_hint
+            .filter(|_| !self.doc.items.is_empty())
+            .map(|_| average_item_height(&self.doc, self.zoom, cx));
+        if hint == self.height_hint {
+            self.list.remeasure();
+        } else {
+            // gpui keeps the old hint of each item, also through
+            // `remeasure`. Only `reset` removes them.
+            let top = self.list.logical_scroll_top();
+            self.list.reset(self.doc.items.len());
+            self.list.scroll_to(top);
+            self.height_hint = hint;
+            self.hinted_width.set(None);
+        }
+        cx.notify();
+    }
+
+    /// The zoom of the preview (E-12).
+    pub fn zoom(&self) -> Zoom {
+        self.zoom
+    }
+
+    /// Show the preview at `zoom` (E-12). The block at the top stays at
+    /// the top, and the view stays as far into it as before: the offset
+    /// in the block grows or shrinks with the text.
+    pub fn set_zoom(&mut self, zoom: Zoom, cx: &mut Context<Self>) {
+        if zoom == self.zoom {
+            return;
+        }
+        let old = self.zoom;
+        self.zoom = zoom;
+        let top = self.list.logical_scroll_top();
+        self.remeasure(cx);
+        let scale = f32::from(zoom.percent()) / f32::from(old.percent());
+        self.list.scroll_to(ListOffset {
+            item_ix: top.item_ix,
+            offset_in_item: top.offset_in_item * scale,
+        });
+        // Not a user scroll: the window keeps the place of each pane.
+        self.last_scroll_top = self.list.logical_scroll_top();
+    }
+
     /// Whether the list measures all items, not only the visible ones.
     pub fn measures_all(&self) -> bool {
         self.measures_all
@@ -194,7 +225,8 @@ impl PreviewView {
             self.list.reset(count);
             self.measures_all = measures_all;
         }
-        self.height_hint = (!measures_all && count > 0).then(|| average_item_height(doc, cx));
+        self.height_hint =
+            (!measures_all && count > 0).then(|| average_item_height(doc, self.zoom, cx));
         self.hinted_width.set(None);
     }
 
@@ -265,7 +297,7 @@ impl PreviewView {
 
     /// Height of the item at `item_ix`, once it is measured. Items above the
     /// one at the top have no known height here.
-    fn item_height(&self, item_ix: usize) -> Option<gpui::Pixels> {
+    pub fn item_height(&self, item_ix: usize) -> Option<gpui::Pixels> {
         self.list
             .bounds_for_item(item_ix)
             .map(|bounds| bounds.size.height)
@@ -311,7 +343,13 @@ impl PreviewView {
         fraction: f32,
         cx: &mut Context<Self>,
     ) {
-        self.scroll_to_fraction(item_ix, fraction, cx);
+        let top = self.list.logical_scroll_top();
+        // The item is at the top but not measured since a list reset (a
+        // zoom without `measure_all`): keep the offset in it, which
+        // `set_zoom` scaled. Its top would be further off.
+        if top.item_ix != item_ix || self.item_height(item_ix).is_some() {
+            self.scroll_to_fraction(item_ix, fraction, cx);
+        }
         self.last_scroll_top = self.list.logical_scroll_top();
     }
 
@@ -409,6 +447,7 @@ impl Render for PreviewView {
         let view = cx.entity().downgrade();
         let count = self.doc.items.len();
         let front_matter_open = self.front_matter_open;
+        let zoom = self.zoom;
         // Without `measure_all`, give the items not measured yet their hint
         // after the list layout and before the scrollbar reads the content
         // height: in the same frame, also after gpui cleared the hints for
@@ -436,6 +475,7 @@ impl Render for PreviewView {
                 let mut ctx = render::Ctx::new(
                     view.clone(),
                     front_matter_open,
+                    zoom,
                     this.code_pending.clone(),
                     cx,
                 );
@@ -480,10 +520,10 @@ impl Render for PreviewView {
     }
 }
 
-/// The average of the estimated heights of the items of `doc`, which must
-/// have at least one item.
-fn average_item_height(doc: &PreviewDoc, cx: &App) -> Pixels {
-    let font_size = px(SettingsStore::global(cx).settings().preview.font_size);
+/// The average of the estimated heights of the items of `doc` at `zoom`,
+/// which must have at least one item.
+fn average_item_height(doc: &PreviewDoc, zoom: Zoom, cx: &App) -> Pixels {
+    let font_size = zoom.apply(px(SettingsStore::global(cx).settings().preview.font_size));
     let total: Pixels = doc
         .items
         .iter()

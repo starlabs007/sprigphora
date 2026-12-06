@@ -9,20 +9,28 @@ use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType};
 
 use sprig_ui::{
-    MAX_HEADING_LEVEL,
+    MAX_HEADING_LEVEL, MenuChecks,
     actions::{
         About, CloseTab, CloseWindow, CycleViewMode, Find, FindAndReplace, FindNext, FindPrevious,
         Hide, HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFolder, OpenSettings,
-        PreviousTab, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, Save, SaveAs,
+        PreviousTab, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs,
         SetHeading, ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides, ToggleBold,
         ToggleBulletList, ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList,
-        ToggleQuote, ToggleSidebar, ToggleTaskList, Zoom,
+        ToggleQuote, ToggleScrollSync, ToggleSidebar, ToggleTaskList, Zoom, ZoomIn, ZoomOut,
     },
     strings,
 };
 
-/// Set the menu bar of the app.
+/// Set the menu bar of the app, and set it again when the checkmarks of
+/// the active window change ([`MenuChecks`]).
+pub fn install(cx: &mut App) {
+    set_menus(cx);
+    cx.observe_global::<MenuChecks>(set_menus).detach();
+}
+
+/// Set the menu bar of the app, with the checkmarks of the active window.
 pub fn set_menus(cx: &mut App) {
+    let checks = cx.try_global::<MenuChecks>().copied().unwrap_or_default();
     cx.set_menus([
         Menu::new(strings::APP_NAME).items([
             MenuItem::action(strings::menu_about(), About),
@@ -88,6 +96,12 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action(strings::MENU_CYCLE_VIEW_MODE, CycleViewMode),
             MenuItem::action(strings::MENU_SWAP_SPLIT_SIDES, SwapSplitSides),
             MenuItem::action(strings::MENU_REFRESH_PREVIEW, RefreshPreview),
+            MenuItem::action(strings::MENU_TOGGLE_SCROLL_SYNC, ToggleScrollSync)
+                .checked(checks.scroll_sync),
+            MenuItem::separator(),
+            MenuItem::action(strings::MENU_ZOOM_IN, ZoomIn),
+            MenuItem::action(strings::MENU_ZOOM_OUT, ZoomOut),
+            MenuItem::action(strings::MENU_RESET_ZOOM, ResetZoom),
             MenuItem::separator(),
             MenuItem::action(strings::MENU_TOGGLE_FULL_SCREEN, ToggleFullScreen),
         ]),

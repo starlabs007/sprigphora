@@ -58,6 +58,18 @@ sprig_actions!(
     /// Enabled only for a large file, where the preview updates only on
     /// save.
     RefreshPreview,
+    /// Make the editor and preview fonts of the window one step larger
+    /// (⌘+, E-12). Enabled below the largest zoom.
+    ZoomIn,
+    /// Make the editor and preview fonts of the window one step smaller
+    /// (⌘-, E-12). Enabled above the smallest zoom.
+    ZoomOut,
+    /// Set the zoom of the window back to 100 % (⌘0, E-12). Enabled when
+    /// the zoom is not 100 %.
+    ResetZoom,
+    /// Turn split-mode scroll sync (E-3) of the window off or on. The menu
+    /// item has a checkmark while sync is on.
+    ToggleScrollSync,
     /// Close the active tab (⌘W, T-1).
     CloseTab,
     /// Open the last closed tab again (⌘⇧T, T-1).

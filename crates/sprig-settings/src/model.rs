@@ -164,7 +164,9 @@ pub struct EditorSettings {
     /// Show line numbers in the gutter.
     pub line_numbers: bool,
     /// In a split mode, scroll the preview with the editor and the editor
-    /// with the preview (E-3).
+    /// with the preview (E-3). The start value of each window; View ▸
+    /// Scroll Sync changes it in one window, and a change of this setting
+    /// applies to all windows.
     pub scroll_sync: bool,
     /// Color the Markdown source (M-7). Off: plain text in one color, and
     /// [`LargeFileSettings::plain_source_mb`] does nothing.

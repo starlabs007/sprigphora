@@ -30,6 +30,8 @@ mod terminate;
 mod theme_tests;
 #[cfg(test)]
 mod tree_flow_tests;
+#[cfg(test)]
+mod zoom_flow_tests;
 
 use std::path::PathBuf;
 
@@ -50,7 +52,7 @@ fn main() {
         terminate::install(cx);
         open_start_windows(folders, cx);
         // Start-up (TDD §11.2): the window first, then the rest.
-        menus::set_menus(cx);
+        menus::install(cx);
         cx.activate(true);
     });
 }

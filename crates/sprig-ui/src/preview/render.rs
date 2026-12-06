@@ -30,6 +30,7 @@ use crate::{
     settings::SettingsStore,
     strings,
     theme::ThemeStore,
+    zoom::Zoom,
 };
 
 /// Line height of text, as a multiple of the font size (GitHub: 1.5).
@@ -110,6 +111,7 @@ impl Ctx {
     pub(super) fn new(
         view: WeakEntity<PreviewView>,
         front_matter_open: bool,
+        zoom: Zoom,
         code_pending: Pending,
         cx: &App,
     ) -> Self {
@@ -120,7 +122,7 @@ impl Ctx {
             theme: ThemeStore::global(cx).theme().clone(),
             font: settings.fonts().preview.clone(),
             mono: settings.fonts().editor.clone(),
-            size: px(settings.settings().preview.font_size),
+            size: zoom.apply(px(settings.settings().preview.font_size)),
             content_width: px(settings.settings().preview.content_width),
             foreground: ui.foreground,
             muted: ui.muted_foreground,

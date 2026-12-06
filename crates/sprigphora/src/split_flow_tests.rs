@@ -28,7 +28,7 @@ use tempfile::TempDir;
 use crate::app::{AppPaths, init_with, open_folders, open_workspace_window};
 
 /// A document with many blocks, so that both panes can scroll.
-fn long_text() -> String {
+pub(crate) fn long_text() -> String {
     let mut text = String::from("# Top\n\nFirst paragraph.\n\n");
     for n in 0..60 {
         text.push_str(&format!(
@@ -40,12 +40,12 @@ fn long_text() -> String {
 
 /// Make the preview measure only the visible items, as it does for a
 /// large document (#67), also for the small documents of these tests.
-fn measure_only_visible_items(cx: &mut TestAppContext) {
+pub(crate) fn measure_only_visible_items(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(MeasureAllLimit(0)));
 }
 
 /// Bytes and modification time of every file below `root`.
-fn disk_state(root: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
+pub(crate) fn disk_state(root: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
     let mut files: Vec<_> = sprig_workspace::walk_files(root)
         .into_iter()
         .map(|p| {
@@ -58,20 +58,20 @@ fn disk_state(root: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
     files
 }
 
-struct Flow {
+pub(crate) struct Flow {
     _dirs: [TempDir; 2],
-    handle: AnyWindowHandle,
-    view: Entity<WorkspaceView>,
-    root: PathBuf,
+    pub(crate) handle: AnyWindowHandle,
+    pub(crate) view: Entity<WorkspaceView>,
+    pub(crate) root: PathBuf,
 }
 
 /// Open a workspace with `doc.md` (`text`) and open the file.
-fn open(text: &str, cx: &mut TestAppContext) -> Flow {
+pub(crate) fn open(text: &str, cx: &mut TestAppContext) -> Flow {
     open_with_settings(text, "{}", cx)
 }
 
 /// As [`open`], with `settings` as the text of the settings file.
-fn open_with_settings(text: &str, settings: &str, cx: &mut TestAppContext) -> Flow {
+pub(crate) fn open_with_settings(text: &str, settings: &str, cx: &mut TestAppContext) -> Flow {
     let flow = open_without_frame(text, settings, cx);
     flow.draw(cx);
     flow
@@ -107,7 +107,7 @@ fn open_without_frame(text: &str, settings: &str, cx: &mut TestAppContext) -> Fl
 }
 
 impl Flow {
-    fn draw(&self, cx: &mut TestAppContext) {
+    pub(crate) fn draw(&self, cx: &mut TestAppContext) {
         cx.run_until_parked();
         cx.update(|cx| {
             self.handle
@@ -117,12 +117,12 @@ impl Flow {
         cx.run_until_parked();
     }
 
-    fn document(&self, cx: &TestAppContext) -> Entity<DocumentView> {
+    pub(crate) fn document(&self, cx: &TestAppContext) -> Entity<DocumentView> {
         cx.read(|cx| self.view.read(cx).document().cloned())
             .expect("a file is open")
     }
 
-    fn preview(&self, cx: &TestAppContext) -> Entity<PreviewView> {
+    pub(crate) fn preview(&self, cx: &TestAppContext) -> Entity<PreviewView> {
         cx.read(|cx| self.view.read(cx).preview(cx))
             .expect("a file is open")
     }
@@ -132,12 +132,17 @@ impl Flow {
         cx.read(|cx| document.read(cx).mode())
     }
 
-    fn keys(&self, keys: &str, cx: &mut TestAppContext) {
+    pub(crate) fn keys(&self, keys: &str, cx: &mut TestAppContext) {
         cx.simulate_keystrokes(self.handle, keys);
         self.draw(cx);
     }
 
-    fn visual(&self, cx: &TestAppContext) -> VisualTestContext {
+    /// The settings file of the app.
+    pub(crate) fn settings_file(&self) -> PathBuf {
+        self._dirs[1].path().join("settings.json")
+    }
+
+    pub(crate) fn visual(&self, cx: &TestAppContext) -> VisualTestContext {
         VisualTestContext::from_window(self.handle, cx)
     }
 
