@@ -2,8 +2,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.10 (F-3 in v1.0, M-8 label and copy button) |
-| Date | 2026-12-05 |
+| Status | Draft v0.12 (mode changes come from the user only, §7.4) |
+| Date | 2026-12-06 |
 | License | MIT (public, free, open source) |
 | Platform | macOS 13 Ventura or later (Apple silicon and Intel) |
 | Stack | Rust, gpui, gpui-component |
@@ -231,6 +231,16 @@ Sprigphora has these view modes for a Markdown document: Read, Split
 vertical, Split horizontal and Source in v1.0, and Live in v1.1. The user switches
 with the title bar control or shortcuts. The choice is per tab, and a default is in settings.
 
+**Mode changes come from the user only.** Only a mode command (the title bar
+control, ⌘E, the View menu) changes the mode of an open tab. No other
+feature changes the mode as a side effect. A feature that needs a pane that
+the mode does not show (the editor or the preview) works in the pane that
+shows, or it is disabled. A new tab opens in the default mode (K-2), except
+files that open in Source mode (F-3, P-3). A reopened or restored tab keeps
+its own mode (T-1, F-9). One exception in v1.0: ⌘F in Read mode goes to the
+last split mode (E-8), because the find bar works only in the editor. v1.1
+removes this exception with find in the preview (issue #81).
+
 | ID | Requirement | P |
 | --- | --- | --- |
 | E-1 | **Read mode**: rendered preview only, full width (Markforge viewer). | P0 |
@@ -318,7 +328,7 @@ This whole section moves to v1.1. The MVP does not include it.
 | S-1 | Search text in all open workspaces (⌘⇧F). Options: case, whole word, regex. | P0 |
 | S-2 | Respect `.gitignore`. Include/exclude glob filters. | P0 |
 | S-3 | Stream results as they come, grouped by file, with line preview and match highlight. | P0 |
-| S-4 | Click a result to open the file at the match. | P0 |
+| S-4 | Click a result to open the file at the match. An open tab keeps its mode: each pane that shows (editor, preview) scrolls to the match (§7.4). | P0 |
 | S-5 | Search and replace across files, with preview and confirm. | v1.1 |
 | S-6 | Search only in the current workspace (toggle). | P0 |
 
@@ -333,9 +343,9 @@ All git commands run in the background. The UI never waits for git.
 | G-1 | Find the repository for each workspace and file. Support many repos in one session. | P0 |
 | G-2 | Status: show staged, unstaged, untracked and conflicted files in a Git panel and as tree badges. Refresh on file events and on window focus. | P0 |
 | G-3 | Branch and sync state (ahead/behind) in the status bar and title bar. | P0 |
-| G-4 | Gutter marks in the editor for added, modified and deleted lines vs. HEAD (or index). | P0 |
+| G-4 | Gutter marks in the editor for added, modified and deleted lines vs. HEAD (or index). In Read mode there is no editor, so there are no marks; the mode does not change (§7.4). | P0 |
 | G-5 | Blame: show author, date and message per line (toggle, as a gutter or on hover). | v1.1 |
-| G-6 | History: list commits for the file or the repository. Open a file at a revision read-only. | v1.1 |
+| G-6 | History: list commits for the file or the repository. Open a file at a revision read-only, in a new tab in the default mode (§7.4). | v1.1 |
 
 **Diff**
 
@@ -358,7 +368,7 @@ All git commands run in the background. The UI never waits for git.
 | G-16 | Branches: list, create, switch (checkout), delete (with confirm). | P0 |
 | G-17 | Fetch, pull (fast-forward or rebase per git config), push. Set upstream on first push. | P0 |
 | G-18 | Show progress and errors for remote operations. Auth uses the user's git config (SSH agent, credential helper). | P0 |
-| G-19 | Conflicts: mark conflicted files; open them in the editor with conflict highlight. | v1.1 |
+| G-19 | Conflicts: mark conflicted files; open them with conflict highlight in the editor. A new tab opens in the default mode, and an open tab keeps its mode (§7.4). | v1.1 |
 | G-20 | Stash, tags, merge, rebase UI. | P2 |
 
 ### 7.11 Themes and appearance
