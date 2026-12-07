@@ -26,9 +26,10 @@ mod workspace;
 pub use index::{FileIndex, IGNORE_FILE_NAMES};
 pub use notify_watcher::NotifyWatcher;
 pub use session::{
-    EditorSession, FrameState, MAX_RECENT_FILES, MAX_RECENT_WORKSPACES, PreviewTop, RecentLists,
-    SESSION_VERSION, Session, SessionError, SessionMode, SessionSplit, TabSession, WindowFrame,
-    WindowSession, load_session, parse_session, read_session, session_text, write_session_text,
+    ClosedWorkspaces, EditorSession, FrameState, MAX_RECENT_FILES, MAX_RECENT_WORKSPACES,
+    PreviewTop, RecentLists, SESSION_VERSION, Session, SessionError, SessionMode, SessionSplit,
+    TabSession, WindowFrame, WindowSession, load_session, parse_session, read_session,
+    session_text, write_session_text,
 };
 pub use sort::{compare_entries, natural_cmp};
 pub use tabs::{

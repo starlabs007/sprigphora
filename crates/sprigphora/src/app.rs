@@ -407,17 +407,37 @@ fn open_folder(root: PathBuf, target: Option<AnyWindowHandle>, cx: &mut App) {
         .filter(|(_, view)| !has_root(view, cx))
         .min_by_key(|(handle, _)| (Some(*handle) != target, Some(*handle) != active))
         .cloned();
+    // The folder comes back as its window was when it closed (F-9).
+    let remembered = session::take_closed(&root, cx);
     match empty {
         Some((handle, view)) => {
+            // The empty window keeps its frame: it is on screen already.
             let result = handle.update(cx, |_, window, cx| {
-                view.update(cx, |view, cx| view.set_root(root, window, cx));
+                view.update(cx, |view, cx| {
+                    view.set_root(root, window, cx);
+                    if let Some(state) = remembered {
+                        view.restore_session(state, window, cx);
+                    }
+                });
             });
             if let Err(err) = result {
                 tracing::warn!("cannot use the empty window: {err:#}");
             }
         }
         None => {
-            open_workspace_window(Some(root), cx);
+            let bounds = remembered
+                .as_ref()
+                .and_then(|state| state.frame)
+                .and_then(|frame| session::window_bounds(frame, cx));
+            let opened = open_workspace_window_with(Some(root), bounds, cx);
+            if let (Some((handle, view)), Some(state)) = (opened, remembered) {
+                let result = handle.update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| view.restore_session(state, window, cx));
+                });
+                if let Err(err) = result {
+                    tracing::warn!("cannot restore the window: {err:#}");
+                }
+            }
         }
     }
 }

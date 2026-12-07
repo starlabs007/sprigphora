@@ -40,6 +40,9 @@ pub struct Session {
     pub active_window: Option<usize>,
     /// Recent workspaces and files (F-7).
     pub recent: RecentLists,
+    /// The state of the workspace windows that the user closed, so that a
+    /// folder that opens again comes back as it was.
+    pub closed_workspaces: ClosedWorkspaces,
 }
 
 impl Default for Session {
@@ -49,6 +52,7 @@ impl Default for Session {
             windows: Vec::new(),
             active_window: None,
             recent: RecentLists::default(),
+            closed_workspaces: ClosedWorkspaces::default(),
         }
     }
 }
@@ -244,6 +248,43 @@ impl RecentLists {
     }
 }
 
+/// The state of closed workspace windows, the most recent first, at most
+/// one for each folder and [`MAX_RECENT_WORKSPACES`] in all.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ClosedWorkspaces(Vec<WindowSession>);
+
+impl ClosedWorkspaces {
+    /// Keep the state of a window that closed. A window with no folder is
+    /// not kept.
+    pub fn remember(&mut self, window: WindowSession) {
+        let Some(root) = window.root.clone() else {
+            return;
+        };
+        self.0.retain(|w| w.root.as_ref() != Some(&root));
+        self.0.insert(0, window);
+        self.0.truncate(MAX_RECENT_WORKSPACES);
+    }
+
+    /// Take the state of the folder `root`, if it is kept.
+    pub fn take(&mut self, root: &Path) -> Option<WindowSession> {
+        let ix = self
+            .0
+            .iter()
+            .position(|w| w.root.as_deref() == Some(root))?;
+        Some(self.0.remove(ix))
+    }
+
+    /// The kept states, the most recent first.
+    pub fn windows(&self) -> &[WindowSession] {
+        &self.0
+    }
+
+    fn truncate(&mut self) {
+        self.0.truncate(MAX_RECENT_WORKSPACES);
+    }
+}
+
 fn add_first(list: &mut Vec<PathBuf>, path: PathBuf, max: usize) -> bool {
     if list.first() == Some(&path) {
         return false;
@@ -293,6 +334,7 @@ pub fn parse_session(text: &str) -> Result<Session, SessionError> {
     }
     let mut session: Session = serde_json::from_str(text)?;
     session.recent.truncate();
+    session.closed_workspaces.truncate();
     Ok(session)
 }
 
@@ -386,6 +428,10 @@ mod tests {
                 workspaces: vec![PathBuf::from("/tmp/work")],
                 files: vec![PathBuf::from("/tmp/work/a.md")],
             },
+            closed_workspaces: ClosedWorkspaces(vec![WindowSession {
+                root: Some(PathBuf::from("/tmp/closed")),
+                ..WindowSession::default()
+            }]),
         }
     }
 
@@ -481,6 +527,29 @@ mod tests {
             .collect();
         let parsed = parse_session(&session_text(&session)).unwrap();
         assert_eq!(parsed.recent.files.len(), MAX_RECENT_FILES);
+    }
+
+    #[test]
+    fn closed_workspaces_keep_one_state_per_folder() {
+        let window = |root: &str, zoom: u16| WindowSession {
+            root: Some(PathBuf::from(root)),
+            zoom_percent: Some(zoom),
+            ..WindowSession::default()
+        };
+        let mut closed = ClosedWorkspaces::default();
+        closed.remember(WindowSession::default());
+        assert!(closed.windows().is_empty(), "no folder: not kept");
+        closed.remember(window("/a", 100));
+        closed.remember(window("/b", 100));
+        closed.remember(window("/a", 120));
+        assert_eq!(closed.windows().len(), 2);
+        assert_eq!(closed.windows()[0], window("/a", 120));
+        assert_eq!(closed.take(Path::new("/a")), Some(window("/a", 120)));
+        assert_eq!(closed.take(Path::new("/a")), None);
+        for n in 0..MAX_RECENT_WORKSPACES + 2 {
+            closed.remember(window(&format!("/w{n}"), 100));
+        }
+        assert_eq!(closed.windows().len(), MAX_RECENT_WORKSPACES);
     }
 
     #[test]

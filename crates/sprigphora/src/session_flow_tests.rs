@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Modifiers, TestAppContext, VisualTestContext, px};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity, WindowBounds};
 use sprig_ui::{
@@ -434,4 +434,82 @@ fn a_recent_file_outside_the_open_workspaces_opens_its_folder(cx: &mut TestAppCo
         Some(setup.other.clone())
     );
     assert_eq!(names(&view, cx), ["o.md"]);
+}
+
+/// Open the workspace with two tabs, give the window another size, and
+/// close it with ⌘⇧W.
+fn close_a_workspace_window(setup: &Setup, cx: &mut TestAppContext) -> (Vec<String>, WindowBounds) {
+    start(setup, cx);
+    let (handle, view) = only_window(cx);
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    draw_all(cx);
+    open_file(&view, setup.root.join("a.md"), cx);
+    open_file(&view, setup.root.join("sub/b.md"), cx);
+    keys(handle, "cmd-e", cx);
+    VisualTestContext::from_window(handle, cx).simulate_resize(gpui::size(px(900.), px(640.)));
+    draw_all(cx);
+    let frame = bounds(handle, cx);
+    assert_ne!(
+        frame.get_bounds().size,
+        gpui::size(
+            px(crate::app::DEFAULT_WINDOW_SIZE.0),
+            px(crate::app::DEFAULT_WINDOW_SIZE.1)
+        )
+    );
+    let tabs = names(&view, cx);
+    // The test must not keep the view: it is released when the window
+    // closes.
+    drop(view);
+    cx.update(|cx| handle.update(cx, |_, window, _| window.activate_window()))
+        .unwrap();
+    keys(handle, "cmd-shift-w", cx);
+    assert!(windows(cx).is_empty(), "the window closed");
+    (tabs, frame)
+}
+
+#[gpui::test]
+fn a_closed_workspace_opens_again_as_it_was(cx: &mut TestAppContext) {
+    let setup = setup(&[("a.md", "# A\n"), ("sub/b.md", "# B\n")]);
+    let (tabs, frame) = close_a_workspace_window(&setup, cx);
+    // Open Recent, Open Folder and drops all come here. (The test platform
+    // keeps the closed window as the active one, so a menu action has no
+    // target in a test.)
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    draw_all(cx);
+    let (handle, view) = only_window(cx);
+    assert_eq!(names(&view, cx), tabs);
+    assert_eq!(bounds(handle, cx), frame);
+    let mode = cx.read(|cx| view.read(cx).document().unwrap().read(cx).mode());
+    assert_eq!(mode, ViewMode::SplitVertical);
+    drop(view);
+
+    // It is in the session file too: the next start opens it as it was.
+    cx.update(|cx| handle.update(cx, |_, window, _| window.remove_window()))
+        .unwrap();
+    draw_all(cx);
+    cx.quit();
+    let mut cx = cx.new_app();
+    start(&setup, &mut cx);
+    let (_, empty) = only_window(&cx);
+    assert!(cx.read(|cx| empty.read(cx).root().is_none()));
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    draw_all(&mut cx);
+    assert_eq!(names(&empty, &cx), tabs);
+}
+
+#[gpui::test]
+fn a_closed_workspace_in_an_empty_window_keeps_that_frame(cx: &mut TestAppContext) {
+    let setup = setup(&[("a.md", "# A\n"), ("sub/b.md", "# B\n")]);
+    let (tabs, frame) = close_a_workspace_window(&setup, cx);
+    let (handle, view) = cx
+        .update(|cx| open_workspace_window(None, cx))
+        .expect("the window opens");
+    draw_all(cx);
+    let empty_frame = bounds(handle, cx);
+    assert_ne!(empty_frame, frame);
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    draw_all(cx);
+    assert_eq!(windows(cx).len(), 1);
+    assert_eq!(names(&view, cx), tabs);
+    assert_eq!(bounds(handle, cx), empty_frame);
 }

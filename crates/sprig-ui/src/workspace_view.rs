@@ -23,8 +23,8 @@ use gpui_component::{
 use gpui_kit::assets::IconName;
 use sprig_settings::ModeSwitch;
 use sprig_workspace::{
-    ClosedTabs, FsEvent, TabId, TabSession, WindowSession, Workspace, WorkspaceState, same_file,
-    tab_details,
+    ClosedTabs, FsEvent, TabId, TabSession, WindowFrame, WindowSession, Workspace, WorkspaceState,
+    same_file, tab_details,
 };
 
 use crate::{
@@ -176,6 +176,9 @@ pub struct WorkspaceView {
     /// The "edited" mark of the window (the dot in the close button), as
     /// last set.
     window_edited: bool,
+    /// The window frame as last seen, for the session (F-9). Kept here,
+    /// so that the state of a window that closes still has it.
+    frame: WindowFrame,
     /// Files of the last session that were not found (F-9). The status bar
     /// tells the user until a click hides it.
     missing_session_files: Vec<PathBuf>,
@@ -218,7 +221,10 @@ impl WorkspaceView {
         });
         // The window frame is part of the session (F-9): the app observes
         // this view to save the session.
-        let bounds = cx.observe_window_bounds(window, |_, _, cx| cx.notify());
+        let bounds = cx.observe_window_bounds(window, |this, window, cx| {
+            this.frame = session::window_frame(window.window_bounds());
+            cx.notify();
+        });
         // F-6: the red button asks first if a tab has unsaved changes.
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -247,6 +253,7 @@ impl WorkspaceView {
             sidebar_visible: true,
             sidebar_panel: SidebarPanel::default(),
             window_edited: false,
+            frame: session::window_frame(window.window_bounds()),
             missing_session_files: Vec::new(),
             restore_task: None,
             restoring_tabs: None,
@@ -946,7 +953,7 @@ impl WorkspaceView {
     }
 
     /// The session state of this window (F-9): workspace, sidebar, zoom,
-    /// scroll sync and the tabs with a file. The app adds the frame.
+    /// scroll sync, the tabs with a file, and the frame as last seen.
     pub fn session(&self, cx: &App) -> WindowSession {
         let mut tabs = Vec::new();
         let mut active_tab = None;
@@ -967,7 +974,7 @@ impl WorkspaceView {
             }
         }
         WindowSession {
-            frame: None,
+            frame: Some(self.frame),
             root: self.root.clone(),
             sidebar_visible: self.sidebar_visible,
             zoom_percent: Some(self.zoom.percent()),

@@ -3,8 +3,10 @@
 
 use std::path::PathBuf;
 
-use gpui::{ListOffset, px};
-use sprig_workspace::{EditorSession, PreviewTop, SessionMode, SessionSplit, TabSession};
+use gpui::{ListOffset, WindowBounds, px};
+use sprig_workspace::{
+    EditorSession, FrameState, PreviewTop, SessionMode, SessionSplit, TabSession, WindowFrame,
+};
 
 use crate::document_view::{EditorView, SplitLayout, ViewMode, ViewState};
 
@@ -36,6 +38,22 @@ impl From<SplitLayout> for SessionSplit {
             editor_fraction: layout.editor_fraction,
             editor_first: layout.editor_first,
         }
+    }
+}
+
+/// The session entry of a window frame.
+pub fn window_frame(bounds: WindowBounds) -> WindowFrame {
+    let (state, rect) = match bounds {
+        WindowBounds::Windowed(rect) => (FrameState::Normal, rect),
+        WindowBounds::Maximized(rect) => (FrameState::Maximized, rect),
+        WindowBounds::Fullscreen(rect) => (FrameState::FullScreen, rect),
+    };
+    WindowFrame {
+        state,
+        x: rect.origin.x.as_f32(),
+        y: rect.origin.y.as_f32(),
+        width: rect.size.width.as_f32(),
+        height: rect.size.height.as_f32(),
     }
 }
 

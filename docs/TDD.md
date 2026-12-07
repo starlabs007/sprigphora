@@ -1470,7 +1470,8 @@ pub struct TokenStyle {
   shown; zoom; scroll sync), the active window, tabs with a file (path,
   mode, last split mode, both split layouts, cursor or selection as byte
   offsets, editor scroll, preview top block and offset), the active tab,
-  and the recent lists (F-7). Untitled tabs are not kept.
+  the recent lists (F-7), and the state of closed workspace windows (see
+  below). Untitled tabs are not kept.
 - Read: once at start, before the first window (a small file, as the
   settings; the windows need their frames). A missing file is the first
   start. A bad file or another `version` gives the default start (one
@@ -1491,6 +1492,16 @@ pub struct TokenStyle {
   click hides it. Restore never writes a document file (F-11). A start
   with a path (command line, M1-12) restores the session first, then
   opens the path (#56 Q3).
+- Closed windows: when a workspace window closes (not on quit), its
+  state (frame as last seen, sidebar, zoom, scroll sync, tabs) is kept
+  for its folder, at most one per folder and 10 in all. When the folder
+  opens again (Open Recent, Open Folder, a drop, the command line) in a
+  new window, the window gets that frame and its tabs come back as on
+  restore. In an empty window that shows already, the tabs and view
+  settings come back, but the window keeps its frame. A move, resize,
+  maximize or full screen change saves the session as any other change.
+  gpui on macOS reports a maximized (zoomed) window as a normal window
+  with the size of the screen; it comes back with that size.
 - Recent items (F-7): 10 workspaces and 10 files, the newest first. A
   workspace enters when it opens; a file when it opens in a tab, comes
   back with ⌘⇧T or is saved to a new path. Not on restore (the order

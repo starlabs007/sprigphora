@@ -9,6 +9,10 @@
 //! of a window, a tab or the recent items, and on quit. A save writes only
 //! if the text is not the same as the last one. Writes run in order on the
 //! background executor; the write on quit waits for the one before it.
+//!
+//! When a workspace window closes, its state is kept in the session file
+//! (per folder, [`ClosedWorkspaces`]). When that folder opens again, its
+//! window comes back with the same frame, tabs and view settings.
 
 use std::{path::PathBuf, time::Duration};
 
@@ -18,7 +22,8 @@ use gpui_kit::{
 };
 use sprig_ui::{RecentItems, WorkspaceView};
 use sprig_workspace::{
-    FrameState, Session, WindowFrame, load_session, session_text, write_session_text,
+    ClosedWorkspaces, FrameState, Session, WindowFrame, WindowSession, load_session, session_text,
+    write_session_text,
 };
 
 use crate::app::{self, AppPaths};
@@ -33,6 +38,8 @@ struct SessionStore {
     path: Option<PathBuf>,
     /// The session of the file, until [`restore`] takes it.
     pending: Option<Session>,
+    /// The state of the workspace windows that closed.
+    closed: ClosedWorkspaces,
     /// The text that was last written (or read).
     written: Option<String>,
     /// The timer of the next save. A new change starts it again.
@@ -55,6 +62,7 @@ pub fn init(cx: &mut App) {
     let written = path.is_some().then(|| session_text(&session));
     cx.set_global(SessionStore {
         path,
+        closed: session.closed_workspaces.clone(),
         pending: Some(session),
         written,
         ..SessionStore::default()
@@ -85,6 +93,10 @@ pub fn restore(cx: &mut App) {
             tracing::warn!(root = %root.display(), "the workspace of the last session was not found");
             continue;
         }
+        // An open window replaces the state of its closed window.
+        if let Some(root) = &window.root {
+            take_closed(root, cx);
+        }
         let bounds = window.frame.and_then(|frame| window_bounds(frame, cx));
         let Some((handle, view)) = app::open_workspace_window_with(window.root.take(), bounds, cx)
         else {
@@ -105,11 +117,34 @@ pub fn restore(cx: &mut App) {
     }
 }
 
-/// Save the session when `view` changes or its window closes.
+/// Save the session when `view` changes or its window closes. The state
+/// of a window that closes is kept for its folder.
 pub fn watch(view: &Entity<WorkspaceView>, cx: &mut App) {
     cx.observe(view, |_, cx| schedule_save(cx)).detach();
-    cx.observe_release(view, |_, cx| schedule_save(cx)).detach();
+    cx.observe_release(view, |view, cx| {
+        let quitting = cx
+            .try_global::<SessionStore>()
+            .is_none_or(|store| store.quitting);
+        // On quit the windows are in the session already.
+        if !quitting {
+            let state = view.session(cx);
+            cx.global_mut::<SessionStore>().closed.remember(state);
+            schedule_save(cx);
+        }
+    })
+    .detach();
     schedule_save(cx);
+}
+
+/// Take the kept state of the closed window of the folder `root`, if
+/// there is one.
+pub fn take_closed(root: &std::path::Path, cx: &mut App) -> Option<WindowSession> {
+    cx.try_global::<SessionStore>()?;
+    let state = cx.global_mut::<SessionStore>().closed.take(root);
+    if state.is_some() {
+        schedule_save(cx);
+    }
+    state
 }
 
 /// The session as it is now: the workspace windows in the order they
@@ -118,11 +153,16 @@ pub fn capture(cx: &mut App) -> Session {
     let active = cx.active_window();
     let mut session = Session {
         recent: RecentItems::lists(cx).clone(),
+        closed_workspaces: cx
+            .try_global::<SessionStore>()
+            .map(|store| store.closed.clone())
+            .unwrap_or_default(),
         ..Session::default()
     };
     for (handle, view) in app::live_workspaces(cx) {
         let mut window = view.read(cx).session(cx);
-        window.frame = frame_of(handle, cx);
+        // The frame now; the view's own copy if the window is busy.
+        window.frame = frame_of(handle, cx).or(window.frame);
         if Some(handle) == active {
             session.active_window = Some(session.windows.len());
         }
@@ -221,7 +261,7 @@ fn frame_of(handle: AnyWindowHandle, cx: &mut App) -> Option<WindowFrame> {
 
 /// The window bounds of a saved frame. `None` (the default frame) if the
 /// frame is not valid or is on no display now (a display was removed).
-fn window_bounds(frame: WindowFrame, cx: &App) -> Option<WindowBounds> {
+pub fn window_bounds(frame: WindowFrame, cx: &App) -> Option<WindowBounds> {
     if !frame.is_valid() {
         return None;
     }
