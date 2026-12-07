@@ -9,7 +9,7 @@ use std::{
 };
 
 use sprig_workspace::{
-    FileTree, NodeId, NodeKind, Workspace, filter_files, read_folder, walk_files,
+    FileTree, IgnoredFiles, NodeId, NodeKind, Workspace, filter_files, read_folder, walk_files,
 };
 use tempfile::TempDir;
 
@@ -17,6 +17,7 @@ use tempfile::TempDir;
 ///
 /// ```text
 /// .git/HEAD, .git/objects/x
+/// .DS_Store, ._a2.md   (never shown, #55)
 /// .hidden.md
 /// a10.md, a2.md, B.md, notes.md
 /// docs/guide.md, docs/sub/deep.md
@@ -31,6 +32,8 @@ fn fixture() -> TempDir {
     for file in [
         ".git/HEAD",
         ".git/objects/x",
+        ".DS_Store",
+        "._a2.md",
         ".hidden.md",
         "a10.md",
         "a2.md",
@@ -151,6 +154,10 @@ fn git_folder_is_hidden() {
     let tree = ws.tree_mut();
     tree.load_blocking(tree.root()).unwrap();
     assert!(tree.find(Path::new(".git")).is_none());
+    // macOS items are never shown either (#55).
+    assert!(tree.find(Path::new(".DS_Store")).is_none());
+    assert!(tree.find(Path::new("._a2.md")).is_none());
+    assert!(tree.find(Path::new(".hidden.md")).is_some());
     assert!(
         !read_folder(dir.path())
             .unwrap()
@@ -300,9 +307,12 @@ fn update_api_changes_only_loaded_folders() {
 }
 
 #[test]
-fn walk_lists_all_files_except_git() {
+fn walk_lists_all_files_except_never_shown() {
     let dir = fixture();
-    let mut files = walk_files(&fs::canonicalize(dir.path()).unwrap());
+    let mut files = walk_files(
+        &fs::canonicalize(dir.path()).unwrap(),
+        IgnoredFiles::Include,
+    );
     files.sort();
     let files: Vec<String> = files
         .iter()
@@ -332,7 +342,7 @@ fn walk_skips_links_to_folders() {
     symlink(root.join("docs"), root.join("folder-link")).unwrap();
     symlink(root.join("notes.md"), root.join("file-link")).unwrap();
     symlink(root.join("gone"), root.join("broken-link")).unwrap();
-    let mut links = filter_files(&walk_files(root), "link");
+    let mut links = filter_files(&walk_files(root, IgnoredFiles::Include), "link");
     links.sort();
     assert_eq!(links, ["broken-link", "file-link"].map(PathBuf::from));
 }
@@ -340,7 +350,7 @@ fn walk_skips_links_to_folders() {
 #[test]
 fn filter_matches_file_names_without_case() {
     let dir = fixture();
-    let files = walk_files(dir.path());
+    let files = walk_files(dir.path(), IgnoredFiles::Include);
     let found = |q: &str| filter_files(&files, q);
     assert_eq!(found("DEEP"), [PathBuf::from("docs/sub/deep.md")]);
     assert_eq!(found(" a1 "), [PathBuf::from("a10.md")]);
@@ -370,7 +380,7 @@ fn tree_never_writes_to_disk() {
     tree.add_path(&root.join("new.md"), NodeKind::File);
     tree.rename_path(&root.join("notes.md"), &root.join("n.md"));
     tree.remove_path(&root.join("docs"));
-    walk_files(&root);
+    walk_files(&root, IgnoredFiles::Include);
     assert_eq!(disk_state(dir.path()), before);
     assert!(!root.join("new.md").exists());
 }

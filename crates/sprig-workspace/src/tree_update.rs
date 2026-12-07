@@ -1,7 +1,8 @@
 //! From watch events to file tree changes (W-7, TDD §8.2).
 //!
 //! [`resolve_tree_changes`] runs on a background thread: it drops the
-//! events that the tree does not show (folders that are not loaded, `.git`)
+//! events that the tree does not show (folders that are not loaded, items
+//! that are never shown)
 //! and reads the disk for the rest. The UI thread then only applies the
 //! result with [`FileTree::apply_change`] (#54).
 //!
@@ -13,7 +14,8 @@ use std::{
 };
 
 use crate::{
-    tree::{NodeKind, is_hidden_name, kind_of},
+    tree::{NodeKind, kind_of},
+    visibility::is_never_shown_path,
     watch::FsEvent,
 };
 
@@ -53,7 +55,8 @@ pub fn resolve_tree_changes(
     loaded: &HashSet<PathBuf>,
 ) -> Vec<TreeChange> {
     let shown = |path: &Path| {
-        path.parent().is_some_and(|parent| loaded.contains(parent)) && !hidden(path, root)
+        path.parent().is_some_and(|parent| loaded.contains(parent))
+            && !is_never_shown_path(path, root)
     };
     let mut changes = Vec::new();
     for event in batch {
@@ -89,19 +92,13 @@ pub fn resolve_tree_changes(
                 }
                 let any_loaded =
                     loaded.contains(folder) || loaded.iter().any(|path| path.starts_with(folder));
-                if any_loaded && !hidden(folder, root) {
+                if any_loaded && !is_never_shown_path(folder, root) {
                     changes.push(TreeChange::Rescan(folder.clone()));
                 }
             }
         }
     }
     changes
-}
-
-/// Whether the tree hides the item at `path` (in or at `.git`).
-fn hidden(path: &Path, root: &Path) -> bool {
-    path.strip_prefix(root)
-        .is_ok_and(|relative| relative.components().any(|c| is_hidden_name(c.as_os_str())))
 }
 
 fn exists(path: &Path) -> bool {

@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.14 (E-3 toggle and E-12 zoom details, in M1) |
+| Status | Draft v0.15 (T-6 Quick Open: substring match, #55) |
 | Date | 2026-12-06 |
 | License | MIT (public, free, open source) |
 | Platform | macOS 13 Ventura or later (Apple silicon and Intel) |
@@ -207,7 +207,7 @@ ready as soon as possible.
 | W-2 | Show many workspaces in one sidebar. One workspace is expanded; the others show as headers. The user can reorder them. | v1.1 |
 | W-3 | Each workspace keeps its own tabs, panes, tree expansion, selection and scroll. Switching restores them. | v1.1 |
 | W-4 | File tree: lazy load folders, keyboard navigation (↑ ↓ ← → ⏎), filter by name. | P0 |
-| W-5 | Hide files from `.gitignore` and hidden files (setting). Show Markdown files first or only (setting). | v1.1 |
+| W-5 | Hide files from `.gitignore` and hidden files (setting). Show Markdown files first or only (setting). The tree never shows `.git` and items that macOS makes (`.DS_Store`, `._*` and others, TDD §8.1). | v1.1 |
 | W-6 | Show git badges on files and change dots on folders. | P0 |
 | W-7 | Watch each workspace folder (recursive). When another app creates, deletes, renames or moves a file or folder, update the tree (debounced). Keep expansion and selection. | P0 |
 | W-8 | Reveal current file in tree. Reveal in Finder. Copy path. | v1.1 |
@@ -222,7 +222,7 @@ ready as soon as possible.
 | T-3 | Reorder tabs with drag. Pin a tab. | v1.1 |
 | T-4 | Preview tab: a single click in the tree opens a temporary tab; edit or double click keeps it. | v1.1 |
 | T-5 | Split the editor area into two panes (left/right). Each pane can use Split mode. No free grid splits; add them only if users ask. | v1.1 |
-| T-6 | Quick Open (⌘P): fuzzy find files in all workspaces. | P0 |
+| T-6 | Quick Open (⌘P): find files in all workspaces by a part of their path (substring match, not fuzzy). Files that `.gitignore` ignores do not show. | P0 |
 | T-7 | Command palette (⌘⇧P) for all actions. | v1.1 |
 
 ### 7.4 Editing and view modes

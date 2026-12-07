@@ -97,10 +97,15 @@ sprig_actions!(
     Zoom,
     /// Open the project page in the browser.
     ShowHelp,
-    /// File tree (W-4): select the next row (↓).
+    /// File tree (W-4) and Quick Open (T-6): select the next row (↓).
     SelectNext,
-    /// File tree: select the previous row (↑).
+    /// File tree and Quick Open: select the previous row (↑).
     SelectPrevious,
+    /// Show the Quick Open panel (⌘P, T-6): find a file of the workspace by
+    /// its path and open it. Enabled when a folder is open.
+    QuickOpen,
+    /// Close the Quick Open panel and open no file (Esc).
+    CloseQuickOpen,
     /// File tree: expand the selected folder, or go to its first child (→).
     ExpandSelected,
     /// File tree: collapse the selected folder, or go to its parent (←).

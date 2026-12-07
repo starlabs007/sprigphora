@@ -13,10 +13,11 @@ use sprig_ui::{
     actions::{
         About, CloseTab, CloseWindow, CycleViewMode, Find, FindAndReplace, FindNext, FindPrevious,
         Hide, HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFolder, OpenSettings,
-        PreviousTab, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs,
-        SetHeading, ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides, ToggleBold,
-        ToggleBulletList, ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList,
-        ToggleQuote, ToggleScrollSync, ToggleSidebar, ToggleTaskList, Zoom, ZoomIn, ZoomOut,
+        PreviousTab, QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom,
+        Save, SaveAs, SetHeading, ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides,
+        ToggleBold, ToggleBulletList, ToggleFullScreen, ToggleInlineCode, ToggleItalic,
+        ToggleNumberedList, ToggleQuote, ToggleScrollSync, ToggleSidebar, ToggleTaskList, Zoom,
+        ZoomIn, ZoomOut,
     },
     strings,
 };
@@ -49,6 +50,7 @@ pub fn set_menus(cx: &mut App) {
         Menu::new(strings::MENU_FILE).items([
             MenuItem::action(strings::MENU_NEW_FILE, NewFile),
             MenuItem::action(strings::MENU_OPEN_FOLDER, OpenFolder),
+            MenuItem::action(strings::MENU_QUICK_OPEN, QuickOpen),
             MenuItem::separator(),
             MenuItem::action(strings::MENU_SAVE, Save),
             MenuItem::action(strings::MENU_SAVE_AS, SaveAs),

@@ -6915,6 +6915,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sprig-search"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "sprig-workspace",
+]
+
+[[package]]
 name = "sprig-settings"
 version = "0.1.0"
 dependencies = [
@@ -6961,6 +6969,7 @@ dependencies = [
  "sprig-document",
  "sprig-highlight",
  "sprig-markdown",
+ "sprig-search",
  "sprig-settings",
  "sprig-test-support",
  "sprig-theme",

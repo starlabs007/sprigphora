@@ -88,6 +88,24 @@ pub const TREE_INDENT: f32 = 12.;
 /// Width of the space for the expand arrow in a file tree row.
 pub const TREE_ICON_SIZE: f32 = 12.;
 
+/// Quick Open (T-6): width of the panel. It shrinks in a narrow window.
+pub const QUICK_OPEN_WIDTH: f32 = 560.;
+
+/// Quick Open: space between the top of the content area and the panel.
+pub const QUICK_OPEN_TOP: f32 = 8.;
+
+/// Quick Open: height of one result row.
+pub const QUICK_OPEN_ROW_HEIGHT: f32 = 28.;
+
+/// Quick Open: the result list grows up to this many rows, then scrolls.
+pub const QUICK_OPEN_MAX_ROWS: f32 = 12.;
+
+/// Quick Open: space around the field and the list in the panel.
+pub const QUICK_OPEN_PADDING: f32 = 6.;
+
+/// Quick Open: corner radius of the panel.
+pub const QUICK_OPEN_CORNER_RADIUS: f32 = 8.;
+
 /// Number of split panes side by side in the widest view mode (E-2).
 pub const MAX_PANES_SIDE_BY_SIDE: f32 = 2.;
 

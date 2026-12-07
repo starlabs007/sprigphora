@@ -34,8 +34,8 @@ use gpui_component::{
     v_flex,
 };
 use sprig_workspace::{
-    FsEvent, NodeId, Row, TreeChange, Workspace, filter_files, read_folder, resolve_tree_changes,
-    walk_files,
+    FsEvent, IgnoredFiles, NodeId, Row, TreeChange, Workspace, filter_files, read_folder,
+    resolve_tree_changes, walk_files,
 };
 
 use crate::{
@@ -555,7 +555,7 @@ impl FileTreeView {
 
     fn start_walk(&mut self, cx: &mut Context<Self>) {
         let root = self.workspace.read(cx).root().to_path_buf();
-        let walk = cx.background_spawn(async move { walk_files(&root) });
+        let walk = cx.background_spawn(async move { walk_files(&root, IgnoredFiles::Include) });
         self.walk_task = Some(cx.spawn(async move |this, cx| {
             let files = walk.await;
             let _ = this.update(cx, |this, cx| {

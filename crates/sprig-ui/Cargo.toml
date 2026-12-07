@@ -73,6 +73,7 @@ tree-sitter-typescript.workspace = true
 xxhash-rust.workspace = true
 gpui-kit.workspace = true
 sprig-workspace.workspace = true
+sprig-search.workspace = true
 sprig-settings.workspace = true
 sprig-theme.workspace = true
 sprig-markdown.workspace = true

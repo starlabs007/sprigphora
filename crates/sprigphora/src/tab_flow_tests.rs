@@ -28,14 +28,15 @@ fn long_text(title: &str) -> String {
 
 /// Bytes and modification time of every file below `root`.
 fn disk_state(root: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
-    let mut files: Vec<_> = sprig_workspace::walk_files(root)
-        .into_iter()
-        .map(|p| {
-            let path = root.join(&p);
-            let mtime = fs::metadata(&path).unwrap().modified().unwrap();
-            (p, fs::read(&path).unwrap(), mtime)
-        })
-        .collect();
+    let mut files: Vec<_> =
+        sprig_workspace::walk_files(root, sprig_workspace::IgnoredFiles::Include)
+            .into_iter()
+            .map(|p| {
+                let path = root.join(&p);
+                let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+                (p, fs::read(&path).unwrap(), mtime)
+            })
+            .collect();
     files.sort();
     files
 }

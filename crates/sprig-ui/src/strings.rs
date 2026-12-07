@@ -156,6 +156,13 @@ pub const FILTER_SEARCHING: &str = "Searching…";
 /// File tree: no file name matches the filter.
 pub const FILTER_NO_MATCHES: &str = "No matching files";
 
+/// Quick Open (T-6): hint text in the empty field.
+pub const QUICK_OPEN_PLACEHOLDER: &str = "Go to file";
+/// Quick Open: the file list is not ready yet, or the match runs.
+pub const QUICK_OPEN_SEARCHING: &str = "Searching…";
+/// Quick Open: no file path contains the query.
+pub const QUICK_OPEN_NO_MATCHES: &str = "No matching files";
+
 /// Preview: label of a GFM alert `[!NOTE]` (M-3).
 pub const ALERT_NOTE: &str = "Note";
 /// Preview: label of a GFM alert `[!TIP]`.
@@ -296,6 +303,8 @@ pub const SAVE_SKIPPED_CHANGED_DETAIL: &str =
 
 /// File menu: New.
 pub const MENU_NEW_FILE: &str = "New";
+/// File menu: Quick Open (T-6).
+pub const MENU_QUICK_OPEN: &str = "Quick Open…";
 /// File menu: Save.
 pub const MENU_SAVE: &str = "Save";
 /// File menu: Save As.

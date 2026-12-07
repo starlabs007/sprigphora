@@ -18,6 +18,7 @@ repository = "https://github.com/starlabs007/sprigphora"
 # Workspace crates.
 sprig-ui = { path = "crates/sprig-ui" }
 sprig-workspace = { path = "crates/sprig-workspace" }
+sprig-search = { path = "crates/sprig-search" }
 sprig-settings = { path = "crates/sprig-settings" }
 sprig-theme = { path = "crates/sprig-theme" }
 sprig-document = { path = "crates/sprig-document" }

@@ -8,15 +8,15 @@ use gpui_kit::{App, KeyBinding};
 use sprig_ui::{
     MAX_HEADING_LEVEL, MAX_TAB_NUMBER,
     actions::{
-        ActivateTab, CloseFindBar, CloseTab, CloseWindow, CollapseSelected, CycleViewMode,
-        ExpandSelected, Find, FindAndReplace, FindNext, FindPrevious, Hide, HideOthers, InsertLink,
-        Minimize, NewFile, NextTab, OpenFolder, OpenSelected, OpenSettings, PreviousTab, Quit,
-        RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs, SelectNext,
-        SelectPrevious, SetHeading, SwapSplitSides, ToggleBold, ToggleBulletList, ToggleFullScreen,
-        ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote, ToggleSidebar,
-        ToggleTaskList, ZoomIn, ZoomOut,
+        ActivateTab, CloseFindBar, CloseQuickOpen, CloseTab, CloseWindow, CollapseSelected,
+        CycleViewMode, ExpandSelected, Find, FindAndReplace, FindNext, FindPrevious, Hide,
+        HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFolder, OpenSelected, OpenSettings,
+        PreviousTab, QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom,
+        Save, SaveAs, SelectNext, SelectPrevious, SetHeading, SwapSplitSides, ToggleBold,
+        ToggleBulletList, ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList,
+        ToggleQuote, ToggleSidebar, ToggleTaskList, ZoomIn, ZoomOut,
     },
-    file_tree, find_bar,
+    file_tree, find_bar, quick_open,
 };
 
 /// Bind the default keys.
@@ -70,6 +70,11 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("left", CollapseSelected, Some(file_tree::KEY_CONTEXT)),
         KeyBinding::new("right", ExpandSelected, Some(file_tree::KEY_CONTEXT)),
         KeyBinding::new("enter", OpenSelected, Some(file_tree::KEY_CONTEXT)),
+        // Quick Open (T-6). ⏎ is the field's own enter event.
+        KeyBinding::new("cmd-p", QuickOpen, None),
+        KeyBinding::new("escape", CloseQuickOpen, Some(quick_open::KEY_CONTEXT)),
+        KeyBinding::new("up", SelectPrevious, Some(quick_open::FIELD_KEY_CONTEXT)),
+        KeyBinding::new("down", SelectNext, Some(quick_open::FIELD_KEY_CONTEXT)),
     ]);
     // Format (E-10, #52 Q1). ⌘B is Toggle Sidebar and ⌘1–⌘9 are tabs, so
     // bold and headings use other keys. macOS can report a shifted key as
