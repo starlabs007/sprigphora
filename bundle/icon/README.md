@@ -1,6 +1,6 @@
 # App icon sources
 
-- `appicon-legacy.svg`: the icon for macOS 13 to 15. A rounded tile of
+- `appicon-legacy.svg`: the icon for macOS 14 and 15. A rounded tile of
   824 × 824 px with a 100 px margin and a soft shadow, on a 1024 × 1024 px
   canvas (Apple's older macOS icon template). `Sprigphora.icns` comes from
   this file.

@@ -127,8 +127,11 @@ system only composites a static layer.
 
 ## Not tested: macOS 13
 
-On macOS 13 (PRD minimum) gpui uses a shared `CVDisplayLink` instead of
-`CADisplayLink`. It stops only when the window is covered, so a visible
+Update (#60): the minimum is now macOS 14, so this check is not
+necessary. The note below is kept for history.
+
+On macOS 13 (the PRD minimum at the time) gpui uses a shared
+`CVDisplayLink` instead of `CADisplayLink`. It stops only when the window is covered, so a visible
 idle window still gets one callback per display refresh; gpui skips the
 frame because nothing is dirty. CPU will be low but idle wakeups are not
 near 0. This Mac runs macOS 26, so this needs a check on a macOS 13

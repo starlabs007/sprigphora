@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.37 (remote images §9.1, `sprig-images`, #59) |
+| Status | Draft v0.38 (minimum macOS 14, #60) |
 | Date | 2026-12-07 |
-| Based on | `docs/PRD.md` v0.18 |
+| Based on | `docs/PRD.md` v0.19 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -1359,9 +1359,10 @@ repos).
   hidden, minimized, blurred backdrop).
 - Our own code follows the same rule: no repeating timers, event-driven
   file watcher, animations stop when done.
-- Risk: on macOS 13 gpui uses `CVDisplayLink`, which ticks while the
-  window is visible (frames are skipped, but the app wakes each refresh).
-  Check idle wakeups on macOS 13 in the M1 manual test (§11.5).
+- Closed risk: on macOS 13 gpui uses `CVDisplayLink`, which ticks while
+  the window is visible (frames are skipped, but the app wakes each
+  refresh). The minimum is macOS 14 (#60), where gpui uses
+  `CADisplayLink`, so this does not apply.
 
 ### 11.4 Large files (P-3)
 
@@ -1672,7 +1673,7 @@ translation is easy later (PRD §2.2).
 - `.txt` opens as Markdown in v1.0 (#57 Q2). No shell command such as
   `sprig` in v1.0 (#57 Q3): the README shows `open -a Sprigphora` and the
   binary path.
-- Bundle: `bundle/Info.plist` (bundle ID, `LSMinimumSystemVersion` 13.0,
+- Bundle: `bundle/Info.plist` (bundle ID, `LSMinimumSystemVersion` 14.0,
   `CFBundleIconFile`), `bundle/Sprigphora.icns`. Document types, both
   with role Editor: Markdown (`net.daringfireball.markdown`, imported
   type for `.md`, `.markdown`, `.mdown`, `.mkd`; rank Default) and plain
