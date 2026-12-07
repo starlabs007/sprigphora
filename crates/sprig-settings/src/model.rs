@@ -18,6 +18,10 @@ pub const DEFAULT_APPEARANCE: Appearance = Appearance::System;
 /// in the tooltip (owner decision on #63).
 pub const DEFAULT_MODE_SWITCH: ModeSwitch = ModeSwitch::Icons;
 
+/// Default view mode of a new Markdown tab (PRD §7.4, #58 Q2): Read, as
+/// in M0.
+pub const DEFAULT_VIEW_MODE: DefaultMode = DefaultMode::Read;
+
 /// Default UI font: the system font.
 pub const DEFAULT_UI_FONT_FAMILY: &str = SYSTEM_FONT;
 /// Default UI font size in points: the macOS default for app text.
@@ -83,6 +87,8 @@ pub struct Settings {
     pub appearance: Appearance,
     /// Font of the app UI: sidebar, bars, menus in the window (A-9).
     pub ui: UiSettings,
+    /// The view of a new tab (PRD §7.4).
+    pub view: ViewSettings,
     /// The source editor (A-9).
     pub editor: EditorSettings,
     /// The rendered preview (A-9).
@@ -123,6 +129,36 @@ impl Default for ModeSwitch {
     fn default() -> Self {
         DEFAULT_MODE_SWITCH
     }
+}
+
+/// The view mode that a new Markdown tab opens in (K-2, PRD §7.4). A
+/// file that is not Markdown opens in Source mode only (F-3), and a large
+/// file in Source mode (TDD §11.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultMode {
+    /// The preview only (E-1).
+    Read,
+    /// Editor and preview side by side (E-2).
+    SplitVertical,
+    /// Editor and preview one above the other (E-2a).
+    SplitHorizontal,
+    /// The editor only (E-1a).
+    Source,
+}
+
+impl Default for DefaultMode {
+    fn default() -> Self {
+        DEFAULT_VIEW_MODE
+    }
+}
+
+/// Settings of the view of a tab.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewSettings {
+    /// The mode of a new tab. Open tabs keep their mode.
+    pub default_mode: DefaultMode,
 }
 
 /// Settings of the app UI: font and title bar.

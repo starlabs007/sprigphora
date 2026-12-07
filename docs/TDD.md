@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.35 (files that are not Markdown §7.3, #77) |
+| Status | Draft v0.36 (settings in a tab §12.2, #58) |
 | Date | 2026-12-07 |
-| Based on | `docs/PRD.md` v0.16 |
+| Based on | `docs/PRD.md` v0.17 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -1105,7 +1105,8 @@ Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
   §7.1), removed in v1.1 by issue #81. A test for each new feature checks
   that the mode does not change.
 - Each tab has its own `DocumentView` (M1-02, §8.1). A new tab starts in
-  Read mode (the default mode setting is K-2, M1-13). Reload of a changed
+  the mode of `view.default_mode` (§12.2, #58), read when the tab is made:
+  a change of the setting does not change open tabs. Reload of a changed
   file gives the editor the new text with `set_value` (no `Change` event,
   undo history cleared).
 - Preview update (E-4, §6.3): each `Change` takes a rope clone, waits
@@ -1463,6 +1464,7 @@ pub struct TokenStyle {
   | `appearance` | `"system"` (`"light"`, `"dark"`, `"system"`) |
   | `ui.font_family`, `ui.font_size` | `"system"` (the macOS system font), 13 |
   | `ui.mode_switch` | `"icons"` (`"icons"`: the mode name is in the tooltip; `"icons_and_labels"`). Title bar mode switch, §9.3. |
+  | `view.default_mode` | `"read"` (`"split_vertical"`, `"split_horizontal"`, `"source"`). Mode of a new Markdown tab (PRD §7.4, #58 Q2). F-3 files and large files open in Source mode. |
   | `editor.font_family`, `editor.font_size` | `"SF Mono"`, 14 |
   | `editor.soft_wrap`, `editor.line_numbers` | `true`, `true` |
   | `editor.scroll_sync` | `true` (E-3: split mode scroll sync) |
@@ -1483,11 +1485,22 @@ pub struct TokenStyle {
   user chose gives a warning. Reason: `"SF Mono"` is in macOS only as a
   hidden system font, so it loads by name only when the user installed
   it (from Apple's developer site).
-- K-1 in M0 (no tabs yet): ⌘, opens the file in the default macOS app.
-  The app reads the file again on the background executor when a window
-  becomes active; if the text changed, it parses and applies it. From M1:
-  ⌘, opens the file in a tab, and a save (ours or external, via the
-  watcher) applies it.
+- K-1 (M1-13, #58): `settings.json` is a normal file in a normal tab, with
+  no special case in the view. ⌘, opens it through the normal open path
+  (`app::open_paths`): in the front window, as a loose tab when no
+  workspace holds it. It is a JSON file, so the F-3 path shows it (Source
+  mode only, JSON colors, §7.3).
+- Apply: `SettingsStore::reload` reads the file on the background
+  executor and applies it if the text changed. Two things call it:
+  - our save of the file: `DocumentEvent::Saved` of any tab whose path is
+    the settings file (`SettingsStore::is_settings_file`), at once;
+  - the watch of the store: one non-recursive watch of the folder of the
+    file (`SettingsStore::watch`), so a change by another app applies
+    also when no tab shows the file. Events of other files in the folder
+    (`session.json`) are skipped; a `Rescan` reads the file. The watch
+    starts when the app sets its watcher, or after ⌘, made the folder.
+  The M0 path (read the file when a window becomes active, and the
+  `FileOpener` global) is gone.
 - If the file does not exist when the user presses ⌘,, the app makes it
   with a short comment header and `{}`. The user asked for it, so this is
   not a passive edit. Apart from this, the app never writes to
@@ -1497,8 +1510,12 @@ pub struct TokenStyle {
   on it opens the file. Unknown keys show as a warning there.
 - "Default Settings" (app menu) writes all keys with their defaults and a
   comment for each to `~/Library/Caches/Sprigphora/default-settings.json`,
-  makes it read-only and opens it. From M1 it opens in a read-only tab. A
-  test checks that this text gives exactly the defaults and has all keys.
+  makes it read-only and opens it in a tab, as ⌘, does. The tab is
+  read-only through a generic rule, not a special case: a file with no
+  write permission loads read-only (`ReadOnlyReason::NoWritePermission`,
+  `sprig_document::load`), and the status bar shows "Read-only" for any
+  read-only document. A test checks that this text gives exactly the
+  defaults and has all keys.
 
 ### 12.3 Session state (F-9)
 

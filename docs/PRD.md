@@ -2,8 +2,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.16 (F-1, F-2, F-7 in M1, #57) |
-| Date | 2026-12-06 |
+| Status | Draft v0.17 (K-1 settings in a tab, #58) |
+| Date | 2026-12-07 |
 | License | MIT (public, free, open source) |
 | Platform | macOS 13 Ventura or later (Apple silicon and Intel) |
 | Stack | Rust, gpui, gpui-component |
@@ -395,7 +395,7 @@ All git commands run in the background. The UI never waits for git.
 
 | ID | Requirement | P |
 | --- | --- | --- |
-| K-1 | Settings in a JSON file (Markforge style). ⌘, opens it in a tab. Changes apply on save. | P0 |
+| K-1 | Settings in a JSON file (Markforge style). ⌘, opens it in a tab, as any other JSON file. Changes apply on save, and when another app changes the file. | P0 |
 | K-2 | Show errors for invalid settings. Keep the last good values. | P0 |
 | K-3 | Settings UI panel for common settings. | P2 |
 | K-4 | User key bindings in a JSON file. | v1.1 |

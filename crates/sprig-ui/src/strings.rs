@@ -199,6 +199,11 @@ pub fn image_remote(alt: &str) -> String {
 
 /// Content area: the file has mixed or old Mac line endings (C-5).
 pub const READ_ONLY_MIXED_LINE_ENDINGS: &str = "Read-only: this file has mixed line endings.";
+/// Content area: the file has no write permission.
+pub const READ_ONLY_NO_WRITE_PERMISSION: &str = "Read-only: you cannot write to this file.";
+/// Status bar: the document cannot be edited (C-5, F-10, no write
+/// permission).
+pub const READ_ONLY: &str = "Read-only";
 /// Content area: the file is not UTF-8 (F-10). It shows decoded from
 /// `encoding` (its WHATWG name, for example `windows-1252`).
 pub fn read_only_encoding(encoding: &str) -> String {

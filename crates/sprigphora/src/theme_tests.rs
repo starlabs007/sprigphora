@@ -79,12 +79,12 @@ fn changing_the_setting_changes_the_theme(cx: &mut TestAppContext) {
     );
     assert_active(Appearance::Light, cx);
     setup.write_settings(r#"{ "appearance": "dark", "ui": { "font_size": 15 } }"#);
-    setup.reactivate(cx);
+    setup.settings_changed(cx);
     assert_active(Appearance::Dark, cx);
     // Themes do not hold fonts: the settings font stays.
     assert_eq!(cx.read(|cx| f32::from(Theme::global(cx).font_size)), 15.);
     setup.write_settings(r#"{ "appearance": "system" }"#);
-    setup.reactivate(cx);
+    setup.settings_changed(cx);
     assert_active(Appearance::Light, cx);
 }
 
@@ -95,7 +95,7 @@ fn a_forced_appearance_ignores_macos(cx: &mut TestAppContext) {
     assert_active(Appearance::Light, cx);
     // Back to "follow macOS": the app reads the macOS appearance again.
     setup.write_settings(r#"{ "appearance": "system" }"#);
-    setup.reactivate(cx);
+    setup.settings_changed(cx);
     assert_active(Appearance::Light, cx);
     macos_changes_to(WindowAppearance::Dark, &setup, cx);
     assert_active(Appearance::Dark, cx);

@@ -2,26 +2,30 @@
 //!
 //! [`SettingsStore`] is a gpui global. It holds the last good [`Settings`]
 //! and the problem with the file, if there is one. The app loads it before
-//! the first window (TDD §11.2). In M0 the user edits `settings.json` in
-//! another app; the store reads the file again when a Sprigphora window
-//! becomes active. From M1, ⌘, opens the file in a tab and a save applies it.
+//! the first window (TDD §11.2). ⌘, opens `settings.json` in a normal tab
+//! (M1-13, #58). The store reads the file again when a tab saves it, and
+//! when the file changes on disk: it watches the folder of the file, so a
+//! change by another app applies also when no tab shows the file.
 //!
 //! The store never writes `settings.json` (F-11).
 
 use std::{
+    fs,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     time::Instant,
 };
 
+use futures_channel::mpsc;
 use gpui::{App, AppContext as _, Global, SharedString, Task};
 use gpui_component::Theme;
 use sprig_settings::{
     DEFAULT_EDITOR_FONT_FAMILY, DEFAULT_PREVIEW_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, SYSTEM_FONT,
     Settings, SettingsError, Warning,
 };
+use sprig_workspace::{FsEvent, Recursion, WatchHandle};
 
-use crate::strings;
+use crate::{strings, watch::FileWatcher};
 
 /// Name of the macOS system font in the gpui text system.
 pub const GPUI_SYSTEM_FONT: &str = ".SystemUIFont";
@@ -159,6 +163,10 @@ pub struct SettingsStore {
     key_warnings: Vec<String>,
     /// Fonts of the settings that are not installed.
     font_warnings: Vec<String>,
+    /// The watch of the folder of the file, and the task that reads the
+    /// file again after a change. `None` with no watcher, or while the
+    /// folder does not exist.
+    watch: Option<(WatchHandle, Task<()>)>,
 }
 
 impl Global for SettingsStore {}
@@ -179,12 +187,79 @@ impl SettingsStore {
             error: None,
             key_warnings: Vec::new(),
             font_warnings,
+            watch: None,
         });
         apply_to_theme(cx);
         if let Some(read) = read {
             Self::update(read, cx);
         }
         Self::list_fonts(cx);
+        // The app sets the watcher after this (tests set a fake one).
+        cx.observe_global::<FileWatcher>(Self::watch).detach();
+        Self::watch(cx);
+    }
+
+    /// Watch the folder of the settings file (not recursive), if there is
+    /// a watcher and the folder exists. A change of the file reads it
+    /// again ([`Self::reload`]). Call it again after the folder is made
+    /// (⌘,): it starts the watch then.
+    pub fn watch(cx: &mut App) {
+        let (Some(path), Some(watcher)) = (Self::global(cx).path.clone(), FileWatcher::get(cx))
+        else {
+            return;
+        };
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return;
+        };
+        // The watcher reports canonical paths; only the name is compared.
+        let Ok(folder) = fs::canonicalize(folder) else {
+            // No folder yet: no file to watch.
+            return;
+        };
+        let name = name.to_os_string();
+        let (sender, mut receiver) = mpsc::unbounded::<Vec<FsEvent>>();
+        let sink = Arc::new(move |batch| {
+            // The receiver is gone only with the store: then no reload.
+            let _ = sender.unbounded_send(batch);
+        });
+        let handle = match watcher.watch(&folder, Recursion::NonRecursive, sink) {
+            Ok(handle) => handle,
+            Err(err) => {
+                // The settings still apply on save and at start.
+                tracing::warn!(folder = %folder.display(), "cannot watch the settings: {err}");
+                return;
+            }
+        };
+        let receive = cx.spawn(async move |cx| {
+            while let Ok(batch) = receiver.recv().await {
+                let touched = batch.iter().any(|event| {
+                    matches!(event, FsEvent::Rescan(_))
+                        || event
+                            .paths()
+                            .any(|path| path.file_name() == Some(name.as_os_str()))
+                });
+                if touched {
+                    cx.update(|cx| Self::reload(cx).detach());
+                }
+            }
+        });
+        cx.global_mut::<Self>().watch = Some((handle, receive));
+    }
+
+    /// Whether the store watches the settings file.
+    pub fn is_watching(&self) -> bool {
+        self.watch.is_some()
+    }
+
+    /// Whether `path` is the settings file.
+    pub fn is_settings_file(&self, path: &Path) -> bool {
+        self.path.as_deref().is_some_and(|own| {
+            own == path
+                || fs::canonicalize(own)
+                    .ok()
+                    .zip(fs::canonicalize(path).ok())
+                    .is_some_and(|(a, b)| a == b)
+        })
     }
 
     /// List the installed fonts on the background executor, then check the

@@ -16,7 +16,7 @@ pub const NEW_FILE_TEXT: &str = "\
 //
 // Add only the keys that you want to change. Other keys use their default
 // values. To see all keys, choose Sprigphora > Default Settings.
-// Changes apply when you go back to the Sprigphora window.
+// Changes apply when you save this file.
 {
 }
 ";
@@ -29,6 +29,8 @@ pub fn default_settings_text() -> String {
     let appearance = serde_json::to_string(&defaults.appearance).expect("an enum value serializes");
     let mode_switch =
         serde_json::to_string(&defaults.ui.mode_switch).expect("an enum value serializes");
+    let default_mode =
+        serde_json::to_string(&defaults.view.default_mode).expect("an enum value serializes");
     let font_min = FONT_SIZE_RANGE.start();
     let font_max = FONT_SIZE_RANGE.end();
     let width_min = CONTENT_WIDTH_RANGE.start();
@@ -59,7 +61,15 @@ pub fn default_settings_text() -> String {
     "mode_switch": {mode_switch}
   }},
 
-  // The Markdown source editor.
+  // The view of a tab.
+  "view": {{
+    // The mode of a new Markdown tab: "read", "split_vertical",
+    // "split_horizontal" or "source". Open tabs keep their mode. Other
+    // text files always open in Source mode.
+    "default_mode": {default_mode}
+  }},
+
+  // The source editor (Markdown and other text files).
   "editor": {{
     "font_family": "{DEFAULT_EDITOR_FONT_FAMILY}",
     "font_size": {DEFAULT_EDITOR_FONT_SIZE},

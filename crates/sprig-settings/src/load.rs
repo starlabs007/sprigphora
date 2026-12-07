@@ -156,7 +156,7 @@ fn char_column(text: &str, line: usize, byte_column: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Appearance, BYTES_PER_MB, DEFAULT_EDITOR_FONT_SIZE, ModeSwitch};
+    use crate::{Appearance, BYTES_PER_MB, DEFAULT_EDITOR_FONT_SIZE, DefaultMode, ModeSwitch};
 
     fn invalid_at(text: &str) -> (usize, usize, String) {
         match parse(text) {
@@ -219,6 +219,28 @@ mod tests {
         );
         assert_eq!(parse_switch(r#""icons""#).unwrap(), ModeSwitch::Icons);
         let err = parse_switch(r#""labels""#).unwrap_err();
+        assert!(
+            matches!(err, SettingsError::Invalid { line: 1, .. }),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn default_mode_values() {
+        let parse_mode = |value: &str| {
+            parse(&format!(r#"{{ "view": {{ "default_mode": {value} }} }}"#))
+                .map(|loaded| loaded.settings.view.default_mode)
+        };
+        assert_eq!(Settings::default().view.default_mode, DefaultMode::Read);
+        for (value, mode) in [
+            (r#""read""#, DefaultMode::Read),
+            (r#""split_vertical""#, DefaultMode::SplitVertical),
+            (r#""split_horizontal""#, DefaultMode::SplitHorizontal),
+            (r#""source""#, DefaultMode::Source),
+        ] {
+            assert_eq!(parse_mode(value).unwrap(), mode, "{value}");
+        }
+        let err = parse_mode(r#""split""#).unwrap_err();
         assert!(
             matches!(err, SettingsError::Invalid { line: 1, .. }),
             "{err:?}"

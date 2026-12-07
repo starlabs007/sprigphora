@@ -35,6 +35,7 @@ pub fn read_only_notice(reason: ReadOnlyReason) -> SharedString {
     match reason {
         ReadOnlyReason::MixedLineEndings => strings::READ_ONLY_MIXED_LINE_ENDINGS.into(),
         ReadOnlyReason::Encoding(name) => strings::read_only_encoding(name).into(),
+        ReadOnlyReason::NoWritePermission => strings::READ_ONLY_NO_WRITE_PERMISSION.into(),
     }
 }
 
