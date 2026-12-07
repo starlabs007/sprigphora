@@ -11,6 +11,8 @@
 //!   size of all frames have limits.
 //! - A decoder can panic on bad input: [`decode`] catches the panic and
 //!   returns [`DecodeError::Panicked`].
+//! - A decoder can give an error on each call for a broken animation: the
+//!   first error stops the decode.
 
 use std::{
     io::Cursor,
@@ -204,11 +206,14 @@ fn frames<'a>(
             // A limit stops the whole animation, so it does not show
             // only part of it.
             Err(image::ImageError::Limits(_)) => return Err(DecodeError::AnimationTooLarge),
-            // As gpui: skip a bad frame, keep the good ones.
-            Err(err) => {
-                tracing::debug!("skip an animation frame: {err}");
-                continue;
+            // Other errors stop the decode: a decoder can give the same
+            // error again on each call, so skipping one can loop for ever
+            // (#96 review). The good frames before it still show.
+            Err(err) if !out.is_empty() => {
+                tracing::debug!("animation stops at a bad frame: {err}");
+                break;
             }
+            Err(err) => return Err(err.into()),
         };
         if out.len() == limits.max_frames {
             return Err(DecodeError::TooManyFrames(limits.max_frames));
@@ -367,6 +372,35 @@ mod tests {
     #[test]
     fn an_animation_keeps_its_frames() {
         assert_eq!(decode(&gif(3), &DecodeLimits::default()).unwrap().len(), 3);
+    }
+
+    /// Decode on another thread, and fail if it takes too long: a decode
+    /// must always end (#96 review).
+    fn decode_in_time(bytes: Vec<u8>) -> Result<usize, DecodeError> {
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            done.send(decode(&bytes, &DecodeLimits::default()).map(|frames| frames.len()))
+                .ok();
+        });
+        result
+            .recv_timeout(DECODE_TIME_LIMIT)
+            .expect("the decode did not end")
+    }
+
+    /// Far more than a decode of a few small frames needs.
+    const DECODE_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    #[test]
+    fn a_truncated_animation_ends() {
+        let full = gif(3);
+        // Cut it at each length: some cuts are in a frame, some between.
+        for len in (full.len() / 2)..full.len() {
+            let result = decode_in_time(full[..len].to_vec());
+            assert!(
+                matches!(result, Ok(1..=3) | Err(DecodeError::Invalid(_))),
+                "{len}: {result:?}"
+            );
+        }
     }
 
     #[test]

@@ -1033,7 +1033,9 @@ review of #59:
   in the header is checked before the pixels are decoded: at most
   100 megapixels and 16,384 pixels on a side (Metal texture limit); the
   decoder also gets an allocation limit. Animations: at most 300 frames
-  and 400 MB for all frames. A decoder panic is caught and is an error.
+  and 400 MB for all frames; the first bad frame stops the decode (a
+  decoder can repeat its error for ever). A decoder panic is caught and is
+  an error.
   Extra bytes after an image are never used.
 - SVG: a local `.svg` file still goes to gpui `img(path)` (resvg), as in
   M0. Remote SVG does not load (placeholder): an SVG file can need much

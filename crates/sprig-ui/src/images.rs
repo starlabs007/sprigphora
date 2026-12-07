@@ -201,12 +201,25 @@ pub fn forget<'a>(keys: impl IntoIterator<Item = &'a ImageKey>, cx: &mut App) {
         .cloned()
         .collect();
     let store = cx.global_mut::<ImageStore>();
+    let mut removed = Vec::new();
     for key in gone {
         if let Some(entry) = store.entries.remove(&key) {
             store.total_bytes -= entry.bytes;
-            if matches!(entry.state, ImageState::Failed) {
-                store.failed -= 1;
+            match entry.state {
+                ImageState::Failed => store.failed -= 1,
+                ImageState::Ready(image) => removed.push(image),
+                ImageState::Loading => {}
             }
+        }
+    }
+    drop_unused_textures(removed, cx);
+}
+
+/// Free the GPU texture of each of `images` that no view holds any more.
+fn drop_unused_textures(images: Vec<Arc<RenderImage>>, cx: &mut App) {
+    for image in images {
+        if Arc::strong_count(&image) == 1 {
+            cx.drop_image(image, None);
         }
     }
 }
@@ -237,12 +250,7 @@ fn finish(key: ImageKey, result: Result<Arc<RenderImage>, String>, cx: &mut App)
             .retain(|_, entry| !matches!(entry.state, ImageState::Failed));
         store.failed = 0;
     }
-    for image in evicted {
-        // Free its GPU texture if no view holds it any more.
-        if Arc::strong_count(&image) == 1 {
-            cx.drop_image(image, None);
-        }
-    }
+    drop_unused_textures(evicted, cx);
     for (view, ix) in waiters {
         view.update(cx, |view, cx| view.image_ready(ix, cx)).ok();
     }
