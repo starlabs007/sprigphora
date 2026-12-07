@@ -11,6 +11,7 @@ use std::{
 };
 
 use gpui::{TestAppContext, VisualTestContext, point, px};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_ui::{WorkspaceView, actions::OpenFile};
 use tempfile::TempDir;
@@ -288,4 +289,109 @@ fn file_urls_become_paths() {
             PathBuf::from("/tmp/aé.md"),
         ]
     );
+}
+
+/// Draw a frame of `handle`, so that debug bounds are current.
+fn draw(handle: AnyWindowHandle, cx: &mut TestAppContext) {
+    cx.run_until_parked();
+    cx.update(|cx| handle.update(cx, |_, window, cx| window.render_frame(cx)))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// The drop feedback covers the whole window, also when a file is open and
+/// its panes draw their own background (smoke check 2.5). It goes away when
+/// the drag leaves the window or the files drop.
+#[gpui::test]
+fn the_drop_feedback_covers_a_window_with_an_open_file(cx: &mut TestAppContext) {
+    let setup = setup();
+    init(cx);
+    let (handle, view) = new_window(cx);
+    open(vec![setup.root.clone(), setup.inside.clone()], cx);
+    assert_eq!(tabs(&view, cx), std::slice::from_ref(&setup.inside));
+    draw(handle, cx);
+    let overlay = |cx: &TestAppContext| {
+        VisualTestContext::from_window(handle, cx).debug_bounds("drop-overlay")
+    };
+    assert!(overlay(cx).is_none(), "no overlay with no drag");
+
+    let center = point(
+        px(DEFAULT_WINDOW_SIZE.0 / 2.),
+        px(DEFAULT_WINDOW_SIZE.1 / 2.),
+    );
+    let paths = gpui::ExternalPaths(vec![setup.outside.clone()].into());
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.simulate_event(gpui::FileDropEvent::Entered {
+        position: center,
+        paths: paths.clone(),
+    });
+    draw(handle, cx);
+    let bounds = overlay(cx).expect("the overlay shows during the drag");
+    let window = cx
+        .update(|cx| handle.update(cx, |_, window, _| window.bounds()))
+        .unwrap();
+    assert_eq!(bounds.size, window.size, "it covers the whole window");
+
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.simulate_event(gpui::FileDropEvent::Exited);
+    draw(handle, cx);
+    assert!(overlay(cx).is_none(), "the drag left the window");
+
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.simulate_event(gpui::FileDropEvent::Entered {
+        position: center,
+        paths,
+    });
+    vcx.simulate_event(gpui::FileDropEvent::Submit { position: center });
+    draw(handle, cx);
+    assert!(overlay(cx).is_none(), "the files dropped");
+    assert_eq!(
+        tabs(&view, cx),
+        [setup.inside.clone(), setup.outside.clone()],
+        "the drop still opens the file"
+    );
+}
+
+/// A drag that moves from one window to another moves the drop feedback:
+/// the first window does not keep it (smoke check 2.5, two windows).
+#[gpui::test]
+fn the_drop_feedback_follows_the_drag_to_another_window(cx: &mut TestAppContext) {
+    let setup = setup();
+    init(cx);
+    let (first, view) = new_window(cx);
+    open(vec![setup.root.clone(), setup.inside.clone()], cx);
+    assert_eq!(tabs(&view, cx), std::slice::from_ref(&setup.inside));
+    let (second, _) = new_window(cx);
+    draw(first, cx);
+    draw(second, cx);
+    let shows = |handle: AnyWindowHandle, cx: &TestAppContext| {
+        VisualTestContext::from_window(handle, cx)
+            .debug_bounds("drop-overlay")
+            .is_some()
+    };
+    let center = point(
+        px(DEFAULT_WINDOW_SIZE.0 / 2.),
+        px(DEFAULT_WINDOW_SIZE.1 / 2.),
+    );
+    let paths = gpui::ExternalPaths(vec![setup.outside.clone()].into());
+
+    VisualTestContext::from_window(first, cx).simulate_event(gpui::FileDropEvent::Entered {
+        position: center,
+        paths: paths.clone(),
+    });
+    draw(first, cx);
+    draw(second, cx);
+    assert!(shows(first, cx));
+    assert!(!shows(second, cx));
+
+    // macOS: the drag leaves the first window, then enters the second.
+    VisualTestContext::from_window(first, cx).simulate_event(gpui::FileDropEvent::Exited);
+    VisualTestContext::from_window(second, cx).simulate_event(gpui::FileDropEvent::Entered {
+        position: center,
+        paths,
+    });
+    draw(first, cx);
+    draw(second, cx);
+    assert!(!shows(first, cx), "the first window lost the feedback");
+    assert!(shows(second, cx));
 }
