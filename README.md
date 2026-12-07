@@ -10,10 +10,35 @@ ready for daily use yet.
 ## Build and run
 
 ```sh
-cargo run -p sprigphora -- path/to/folder
+cargo run -p sprigphora -- path/to/folder path/to/file.md
 ```
 
-`scripts/check.sh` runs the same checks as CI.
+Each folder opens as a workspace in its own window; each file opens as a
+tab. `scripts/check.sh` runs the same checks as CI.
+
+### The app (`Sprigphora.app`)
+
+v1.0 is a source release (no signed download yet). To make the universal
+app (Apple silicon and Intel), on macOS 13 or later with the Xcode
+Command Line Tools:
+
+```sh
+rustup toolchain install   # the toolchain and the two targets
+scripts/build-app.sh
+```
+
+The app is `target/bundle/Sprigphora.app` (also as a zip). Move it to
+`/Applications`. It has an ad-hoc signature only, so the first time,
+Control-click it and select Open.
+
+The app opens Markdown files (`.md`, `.markdown`, `.mdown`, `.mkd`) and
+`.txt` files from Finder ("Open With", or a double-click when it is the
+default app) and from a drop on its Dock icon. From the command line:
+
+```sh
+open -a Sprigphora file.md
+/Applications/Sprigphora.app/Contents/MacOS/sprigphora file.md folder
+```
 
 ## Known limits
 

@@ -39,6 +39,10 @@ gpui = { package = "gpui-pre", version = "=0.3.15" }
 # gpui uses.
 futures-channel = "0.3.34"
 
+# File URLs from Finder and the Dock to paths (F-1). Same version as gpui
+# uses.
+url = "2.5.9"
+
 # The quit guard for the Dock menu and logout (F-6): a method on gpui's app
 # delegate. Same version as gpui uses.
 objc2 = "0.6.5"

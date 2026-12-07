@@ -1,4 +1,5 @@
-# Universal release build (aarch64 + x86_64) on main (issue #21, PRD §8.3).
+# Universal release build (aarch64 + x86_64) and Sprigphora.app on main
+# (issues #21 and #57, PRD §8.3).
 name: Universal build
 
 on:
@@ -14,8 +15,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   BIN: sprigphora
-  ARM: aarch64-apple-darwin
-  INTEL: x86_64-apple-darwin
+  APP: target/bundle/Sprigphora.app
 
 jobs:
   universal:
@@ -27,18 +27,20 @@ jobs:
       - name: Install toolchain and targets (from rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - name: Build aarch64
-        run: cargo build --release --locked -p "$BIN" --target "$ARM"
-      - name: Build x86_64
-        run: cargo build --release --locked -p "$BIN" --target "$INTEL"
-      - name: Make universal binary
+      - name: Build aarch64 and x86_64, lipo, make the .app (F-1, F-2)
+        run: scripts/build-app.sh
+      - name: Check the .app
         run: |
-          mkdir -p target/universal
-          lipo -create -output "target/universal/$BIN" \
-            "target/$ARM/release/$BIN" "target/$INTEL/release/$BIN"
-          lipo -info "target/universal/$BIN"
-          lipo "target/universal/$BIN" -verify_arch arm64 x86_64
+          plutil -lint "$APP/Contents/Info.plist"
+          lipo -info "$APP/Contents/MacOS/$BIN"
+          for arch in arm64 x86_64; do
+            lipo "$APP/Contents/MacOS/$BIN" -verify_arch "$arch"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.BIN }}-universal
           path: target/universal/${{ env.BIN }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sprigphora-app
+          path: ${{ env.APP }}.zip

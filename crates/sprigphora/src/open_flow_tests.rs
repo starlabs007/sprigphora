@@ -1,0 +1,267 @@
+//! UI flows of opening files and folders (issue #57, F-1): the open handler
+//! that Finder, the Dock, the command line, ⌘O and drops use. A file in a
+//! workspace opens in that window; a file outside all workspaces opens as a
+//! tab in the front window (#57 Q1); with no window, a new window with no
+//! folder opens, with the sidebar hidden.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use gpui::{TestAppContext, VisualTestContext, point, px};
+use gpui_kit::{AnyWindowHandle, Entity};
+use sprig_ui::{WorkspaceView, actions::OpenFile};
+use tempfile::TempDir;
+
+use crate::app::{
+    AppPaths, DEFAULT_WINDOW_SIZE, init_with, live_workspaces, open_paths, open_workspace_window,
+    paths_from_urls,
+};
+
+/// A workspace folder and a folder outside it, each with one file.
+struct Setup {
+    _dir: TempDir,
+    root: PathBuf,
+    inside: PathBuf,
+    outside: PathBuf,
+    other: PathBuf,
+}
+
+fn setup() -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let root = base.join("work");
+    let other = base.join("other");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let inside = root.join("sub").join("in.md");
+    let outside = other.join("out.md");
+    fs::write(&inside, "# In\n").unwrap();
+    fs::write(&outside, "# Out\n").unwrap();
+    Setup {
+        _dir: dir,
+        root,
+        inside,
+        outside,
+        other,
+    }
+}
+
+fn init(cx: &mut TestAppContext) {
+    // No settings and no session: the tests do not read the user's files.
+    cx.update(|cx| init_with(AppPaths::default(), cx));
+}
+
+fn new_window(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<WorkspaceView>) {
+    let opened = cx.update(|cx| open_workspace_window(None, cx));
+    cx.run_until_parked();
+    opened.expect("the window opens")
+}
+
+fn activate(handle: AnyWindowHandle, cx: &mut TestAppContext) {
+    // The test platform does not activate a new window by itself.
+    cx.update(|cx| handle.update(cx, |_, window, _| window.activate_window()))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn open(paths: Vec<PathBuf>, cx: &mut TestAppContext) {
+    cx.update(|cx| open_paths(paths, cx));
+    cx.run_until_parked();
+}
+
+fn root(view: &Entity<WorkspaceView>, cx: &TestAppContext) -> Option<PathBuf> {
+    cx.read(|cx| view.read(cx).root().map(Path::to_path_buf))
+}
+
+/// The paths of the tabs, in bar order.
+fn tabs(view: &Entity<WorkspaceView>, cx: &TestAppContext) -> Vec<PathBuf> {
+    cx.read(|cx| {
+        view.read(cx)
+            .tab_documents(cx)
+            .iter()
+            .filter_map(|d| d.read(cx).path().map(Path::to_path_buf))
+            .collect()
+    })
+}
+
+fn workspaces(cx: &TestAppContext) -> Vec<(AnyWindowHandle, Entity<WorkspaceView>)> {
+    cx.read(live_workspaces)
+}
+
+#[gpui::test]
+fn a_file_in_a_workspace_opens_in_its_window(cx: &mut TestAppContext) {
+    let setup = setup();
+    init(cx);
+    let (_, view) = new_window(cx);
+    open(vec![setup.root.clone()], cx);
+    // Another window is in front.
+    let (front, _) = new_window(cx);
+    activate(front, cx);
+
+    open(vec![setup.inside.clone()], cx);
+    assert_eq!(tabs(&view, cx), std::slice::from_ref(&setup.inside));
+    assert_eq!(root(&view, cx), Some(setup.root.clone()));
+    assert_eq!(
+        cx.update(|cx| cx.active_window()),
+        Some(view_handle(&view, cx))
+    );
+    assert_eq!(workspaces(cx).len(), 2);
+}
+
+fn view_handle(view: &Entity<WorkspaceView>, cx: &TestAppContext) -> AnyWindowHandle {
+    workspaces(cx)
+        .into_iter()
+        .find_map(|(handle, other)| (other == *view).then_some(handle))
+        .expect("the view has a window")
+}
+
+#[gpui::test]
+fn a_file_outside_the_workspaces_opens_in_the_front_window(cx: &mut TestAppContext) {
+    let setup = setup();
+    init(cx);
+    let (front, view) = new_window(cx);
+    open(vec![setup.root.clone()], cx);
+    let (_, back) = new_window(cx);
+    activate(front, cx);
+
+    open(vec![setup.outside.clone()], cx);
+    assert_eq!(tabs(&view, cx), std::slice::from_ref(&setup.outside));
+    assert!(tabs(&back, cx).is_empty());
+    // The tree does not change: no folder opens for the file (#57 Q1).
+    assert_eq!(root(&view, cx), Some(setup.root.clone()));
+    assert_eq!(root(&back, cx), None);
+    assert_eq!(workspaces(cx).len(), 2);
+}
+
+#[gpui::test]
+fn a_file_with_no_window_opens_a_window_with_no_folder(cx: &mut TestAppContext) {
+    let setup = setup();
+    init(cx);
+    let second = setup.other.join("second.md");
+    fs::write(&second, "# Second\n").unwrap();
+
+    open(vec![setup.outside.clone(), second.clone()], cx);
+    let windows = workspaces(cx);
+    assert_eq!(windows.len(), 1);
+    let (_, view) = &windows[0];
+    assert_eq!(root(view, cx), None);
+    assert!(!cx.read(|cx| view.read(cx).sidebar_visible()));
+    // Both files go to the one new window.
+    assert_eq!(tabs(view, cx), [setup.outside.clone(), second]);
+}
+
+#[gpui::test]
+fn the_tabs_of_a_window_with_no_folder_stay_when_a_folder_opens(cx: &mut TestAppContext) {
+    let setup = setup();
+    init(cx);
+    open(vec![setup.outside.clone()], cx);
+    let (_, view) = workspaces(cx).remove(0);
+    assert_eq!(cx.read(|cx| view.read(cx).breadcrumb_parts(cx)), ["out.md"]);
+
+    open(vec![setup.root.clone()], cx);
+    assert_eq!(root(&view, cx), Some(setup.root.clone()));
+    assert_eq!(tabs(&view, cx), std::slice::from_ref(&setup.outside));
+    // A file of the new workspace opens next to it.
+    open(vec![setup.inside.clone()], cx);
+    assert_eq!(
+        tabs(&view, cx),
+        [setup.outside.clone(), setup.inside.clone()]
+    );
+    assert_eq!(workspaces(cx).len(), 1);
+}
+
+#[gpui::test]
+fn a_folder_opens_as_a_workspace(cx: &mut TestAppContext) {
+    let setup = setup();
+    init(cx);
+    let (_, view) = new_window(cx);
+
+    // Not canonical: the same folder by another path.
+    open(vec![setup.root.join("sub").join("..")], cx);
+    assert_eq!(root(&view, cx), Some(setup.root.clone()));
+    assert!(tabs(&view, cx).is_empty());
+    assert!(cx.read(|cx| view.read(cx).sidebar_visible()));
+    assert_eq!(workspaces(cx).len(), 1);
+}
+
+#[gpui::test]
+fn folders_open_before_files(cx: &mut TestAppContext) {
+    let setup = setup();
+    init(cx);
+    let (_, view) = new_window(cx);
+    let missing = setup.root.join("no-such-file.md");
+
+    // The file comes first, but its folder opens first, so the file opens
+    // in that workspace. A missing path is skipped.
+    open(vec![missing, setup.inside.clone(), setup.root.clone()], cx);
+    assert_eq!(root(&view, cx), Some(setup.root.clone()));
+    assert_eq!(tabs(&view, cx), std::slice::from_ref(&setup.inside));
+    assert_eq!(workspaces(cx).len(), 1);
+}
+
+#[gpui::test]
+fn dropped_files_open_in_the_drop_window(cx: &mut TestAppContext) {
+    let setup = setup();
+    init(cx);
+    let (target, view) = new_window(cx);
+    let (front, other) = new_window(cx);
+    activate(front, cx);
+
+    let mut vcx = VisualTestContext::from_window(target, cx);
+    let center = point(
+        px(DEFAULT_WINDOW_SIZE.0 / 2.),
+        px(DEFAULT_WINDOW_SIZE.1 / 2.),
+    );
+    vcx.simulate_event(gpui::FileDropEvent::Entered {
+        position: center,
+        paths: gpui::ExternalPaths(vec![setup.outside.clone(), setup.other.clone()].into()),
+    });
+    vcx.simulate_event(gpui::FileDropEvent::Submit { position: center });
+    vcx.run_until_parked();
+
+    // The folder of the file and the file both go to the drop window.
+    assert_eq!(root(&view, cx), Some(setup.other.clone()));
+    assert_eq!(tabs(&view, cx), std::slice::from_ref(&setup.outside));
+    assert!(tabs(&other, cx).is_empty());
+    assert_eq!(root(&other, cx), None);
+}
+
+#[gpui::test]
+fn cmd_o_opens_the_selected_files(cx: &mut TestAppContext) {
+    let setup = setup();
+    init(cx);
+    let (handle, view) = new_window(cx);
+    activate(handle, cx);
+
+    cx.dispatch_action(handle, OpenFile);
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && options.multiple);
+        Some(vec![setup.inside.clone(), setup.outside.clone()])
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        tabs(&view, cx),
+        [setup.inside.clone(), setup.outside.clone()]
+    );
+    assert_eq!(root(&view, cx), None);
+}
+
+#[test]
+fn file_urls_become_paths() {
+    let paths = paths_from_urls(vec![
+        "file:///Users/me/My%20Notes/read%20me.md".into(),
+        "file:///tmp/a%C3%A9.md".into(),
+        "https://example.com/x.md".into(),
+        "not a url".into(),
+    ]);
+    assert_eq!(
+        paths,
+        [
+            PathBuf::from("/Users/me/My Notes/read me.md"),
+            PathBuf::from("/tmp/aé.md"),
+        ]
+    );
+}

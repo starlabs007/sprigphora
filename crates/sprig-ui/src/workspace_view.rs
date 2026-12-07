@@ -30,7 +30,7 @@ use sprig_workspace::{
 use crate::{
     actions::{
         ActivateTab, CloseTab, CycleViewMode, Find, FindAndReplace, FindNext, FindPrevious,
-        NewFile, NextTab, OpenFolder, OpenFolderPaths, OpenSettings, PreviousTab, QuickOpen,
+        NewFile, NextTab, OpenFolder, OpenPaths, OpenSettings, PreviousTab, QuickOpen,
         RefreshPreview, ReopenClosedTab, ResetZoom, Save, SaveAs, SwapSplitSides, ToggleScrollSync,
         ToggleSidebar, ZoomIn, ZoomOut,
     },
@@ -153,6 +153,9 @@ pub enum GuardResult {
 pub struct WorkspaceView {
     root: Option<PathBuf>,
     workspace: Option<Entity<Workspace>>,
+    /// The tabs while no folder is open: files from Finder or the Dock
+    /// (#57 Q1). They move to the workspace when a folder opens.
+    loose_tabs: Entity<WorkspaceState>,
     file_tree: Option<Entity<FileTreeView>>,
     /// The file index for Quick Open (T-6), while a folder is open.
     file_index: Option<Entity<FileIndexModel>>,
@@ -253,6 +256,7 @@ impl WorkspaceView {
         let mut this = Self {
             root: None,
             workspace: None,
+            loose_tabs: cx.new(|_| WorkspaceState::default()),
             file_tree: None,
             file_index: None,
             quick_open: None,
@@ -297,7 +301,13 @@ impl WorkspaceView {
     /// the file tree starts to load.
     pub fn set_root(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         window.set_window_title(&workspace_name(&root));
-        let workspace = cx.new(|_| Workspace::with_canonical_root(root.clone()));
+        // The open tabs stay open: they move to the workspace.
+        let tabs = self.loose_tabs.update(cx, |tabs, _| std::mem::take(tabs));
+        let workspace = cx.new(|_| {
+            let mut workspace = Workspace::with_canonical_root(root.clone());
+            *workspace.state_mut() = tabs;
+            workspace
+        });
         let file_tree = cx.new(|cx| FileTreeView::new(workspace.clone(), window, cx));
         cx.subscribe(&file_tree, Self::on_file_tree_event).detach();
         // The first walk runs on the background executor (TDD §8.1).
@@ -381,8 +391,13 @@ impl WorkspaceView {
         Some(self.active_document.as_ref()?.read(cx).preview().clone())
     }
 
+    /// The tab state: of the workspace, or the loose tabs if no folder is
+    /// open.
     fn state<'a>(&self, cx: &'a App) -> Option<&'a WorkspaceState> {
-        Some(self.workspace.as_ref()?.read(cx).state())
+        Some(match &self.workspace {
+            Some(workspace) => workspace.read(cx).state(),
+            None => self.loose_tabs.read(cx),
+        })
     }
 
     fn update_state<R>(
@@ -390,8 +405,15 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut WorkspaceState) -> R,
     ) -> Option<R> {
-        let workspace = self.workspace.clone()?;
-        Some(workspace.update(cx, |workspace, cx| {
+        let tabs = match self.workspace.clone() {
+            Some(workspace) => workspace,
+            None => {
+                let result = self.loose_tabs.update(cx, |tabs, _| f(tabs));
+                cx.notify();
+                return Some(result);
+            }
+        };
+        Some(tabs.update(cx, |workspace, cx| {
             let result = f(workspace.state_mut());
             cx.notify();
             result
@@ -1038,7 +1060,7 @@ impl WorkspaceView {
         let WindowSession {
             tabs, active_tab, ..
         } = session;
-        if tabs.is_empty() || self.workspace.is_none() {
+        if tabs.is_empty() {
             cx.notify();
             return;
         }
@@ -1164,23 +1186,24 @@ impl WorkspaceView {
         self.sidebar_panel
     }
 
+    /// Show or hide the left sidebar.
+    pub fn set_sidebar_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.sidebar_visible = visible;
+        cx.notify();
+    }
+
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_visible = !self.sidebar_visible;
         cx.notify();
     }
 
-    /// Folders dropped on the window (W-1). The app opens them, and uses
-    /// this window first if it is empty.
+    /// Folders and files dropped on the window (W-1, F-1). The app opens
+    /// them, and uses this window first.
     fn drop_paths(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        let paths: Vec<PathBuf> = paths
-            .paths()
-            .iter()
-            .filter(|p| p.is_dir())
-            .cloned()
-            .collect();
+        let paths = paths.paths().to_vec();
         if !paths.is_empty() {
             let target = Some(window.window_handle());
-            window.dispatch_action(Box::new(OpenFolderPaths { paths, target }), cx);
+            window.dispatch_action(Box::new(OpenPaths { paths, target }), cx);
         }
     }
 
@@ -1262,11 +1285,15 @@ impl WorkspaceView {
     }
 
     /// The parts of the title bar breadcrumb: workspace › folders › file of
-    /// the active tab (PRD §4.1, §6). A file outside the workspace shows
-    /// its name only.
+    /// the active tab (PRD §4.1, §6). A file outside the workspace, and a
+    /// file in a window with no folder, shows its name only.
     pub fn breadcrumb_parts(&self, cx: &App) -> Vec<String> {
         let Some(root) = self.root.as_deref() else {
-            return Vec::new();
+            return self
+                .active_document
+                .iter()
+                .map(|document| document.read(cx).name())
+                .collect();
         };
         let mut parts = vec![workspace_name(root)];
         if let Some(document) = &self.active_document {
@@ -1284,14 +1311,12 @@ impl WorkspaceView {
     }
 
     fn breadcrumb(&self, cx: &App) -> Option<Breadcrumb> {
-        self.root.as_ref()?;
-        Some(
-            self.breadcrumb_parts(cx)
-                .into_iter()
-                .fold(Breadcrumb::new(), |crumbs, part| {
-                    crumbs.child(BreadcrumbItem::new(part))
-                }),
-        )
+        let parts = self.breadcrumb_parts(cx);
+        (!parts.is_empty()).then(|| {
+            parts.into_iter().fold(Breadcrumb::new(), |crumbs, part| {
+                crumbs.child(BreadcrumbItem::new(part))
+            })
+        })
     }
 
     fn render_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1553,7 +1578,7 @@ impl WorkspaceView {
 
     fn render_content(&self, cx: &Context<Self>) -> impl IntoElement {
         let content = v_flex().id("content").flex_1().min_w_0().h_full();
-        if self.root.is_some() {
+        if self.root.is_some() || !self.documents.is_empty() {
             return content.children(self.render_tab_bar(cx)).child(
                 div()
                     .id("document-area")
@@ -1579,7 +1604,7 @@ impl WorkspaceView {
                             window.dispatch_action(Box::new(OpenFolder), cx);
                         }),
                 )
-                .child(div().text_color(muted).child(strings::DROP_FOLDER_TIP)),
+                .child(div().text_color(muted).child(strings::DROP_TIP)),
         )
     }
 

@@ -79,6 +79,8 @@ pub fn menu_quit() -> String {
     format!("Quit {APP_NAME}")
 }
 
+/// File menu: Open (files, ⌘O).
+pub const MENU_OPEN_FILE: &str = "Open…";
 /// File menu: Open Folder.
 pub const MENU_OPEN_FOLDER: &str = "Open Folder…";
 /// File menu: Close Window.
@@ -139,12 +141,14 @@ pub fn menu_help() -> String {
 
 /// Folder picker: the button that selects the folder.
 pub const OPEN_FOLDER_PROMPT: &str = "Open";
+/// File picker (⌘O): the button that opens the selected files.
+pub const OPEN_FILE_PROMPT: &str = "Open";
 /// Empty window: the button that opens a folder.
 pub const OPEN_FOLDER_BUTTON: &str = "Open Folder";
 /// Empty window: the text above the button.
 pub const NO_FOLDER_OPEN: &str = "No folder is open.";
 /// Empty window: tip for drag and drop.
-pub const DROP_FOLDER_TIP: &str = "Or drop a folder on this window.";
+pub const DROP_TIP: &str = "Or drop a folder or files on this window.";
 
 /// Sidebar panel switch: the Files panel (file tree, M0-05).
 pub const PANEL_FILES: &str = "Files";

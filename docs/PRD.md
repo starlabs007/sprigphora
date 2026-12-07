@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.15 (T-6 Quick Open: substring match, #55) |
+| Status | Draft v0.16 (F-1, F-2, F-7 in M1, #57) |
 | Date | 2026-12-06 |
 | License | MIT (public, free, open source) |
 | Platform | macOS 13 Ventura or later (Apple silicon and Intel) |
@@ -475,7 +475,7 @@ The architecture, the crate layout and the design rules are in
 | Milestone | Content |
 | --- | --- |
 | M0 Foundation | Repo setup, CI, app shell in the Markforge style: window, title bar, one workspace, file tree, Read and Split modes, settings, built-in light/dark. Spikes: inline Markdown styles (M-7) in gpui-component `Input`, and the other spikes in TDD §16. |
-| M1 Editor core | Tabs, Quick Open, Markdown source highlighting (M-7), code fence highlighting, syntax highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), live reload, session restore, no-passive-edit tests (F-11). |
+| M1 Editor core | Tabs, Quick Open, Markdown source highlighting (M-7), code fence highlighting, syntax highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), live reload, session restore, recent items (F-7), open files from ⌘O, drops, Finder, the Dock and the command line (F-1), the `.app` bundle with document types (F-2), no-passive-edit tests (F-11). |
 | M2 Search | Workspace search. |
 | M3 Git read | Status, badges, gutter marks, side-by-side and inline source diff. |
 | M4 Git write | Stage/unstage, discard, commit, branches, fetch/pull/push. |

@@ -16,8 +16,8 @@ use gpui_kit::{
 use sprig_ui::{
     GuardResult, RecentItems, SettingsStore, ThemeStore, WorkspaceView,
     actions::{
-        About, ClearRecentItems, CloseWindow, Hide, HideOthers, Minimize, OpenFolder,
-        OpenFolderPaths, OpenRecentFile, OpenRecentWorkspace, OpenSettings, Quit, ShowAll,
+        About, ClearRecentItems, CloseWindow, Hide, HideOthers, Minimize, OpenFile, OpenFolder,
+        OpenPaths, OpenRecentFile, OpenRecentWorkspace, OpenSettings, Quit, ShowAll,
         ShowDefaultSettings, ShowHelp, ToggleFullScreen, Zoom,
     },
     layout, strings,
@@ -67,13 +67,13 @@ impl AppPaths {
     }
 }
 
-/// A function that opens a file.
-pub type OpenFile = dyn Fn(&Path, &mut App);
+/// A function that opens a file in another app.
+pub type OpenWithSystem = dyn Fn(&Path, &mut App);
 
 /// Opens a file in its default macOS app. A global, so that tests can
 /// record the files (the test platform cannot open files).
 #[derive(Clone)]
-pub struct FileOpener(pub Rc<OpenFile>);
+pub struct FileOpener(pub Rc<OpenWithSystem>);
 
 impl Global for FileOpener {}
 
@@ -143,12 +143,13 @@ fn register_actions(cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &ShowHelp, cx| cx.open_url(env!("CARGO_PKG_REPOSITORY")));
     cx.on_action(|_: &OpenFolder, cx| prompt_for_folders(cx));
+    cx.on_action(|_: &OpenFile, cx| prompt_for_files(cx));
     cx.on_action(|_: &OpenSettings, cx| open_settings(cx));
     cx.on_action(|_: &ShowDefaultSettings, cx| show_default_settings(cx));
-    cx.on_action(|action: &OpenFolderPaths, cx| {
-        let OpenFolderPaths { paths, target } = action.clone();
+    cx.on_action(|action: &OpenPaths, cx| {
+        let OpenPaths { paths, target } = action.clone();
         // Deferred: see `with_active_window`.
-        cx.defer(move |cx| open_folders_for(paths, target, cx));
+        cx.defer(move |cx| open_paths_for(paths, target, cx));
     });
     cx.on_action(|_: &ClearRecentItems, cx| RecentItems::clear(cx));
     cx.on_action(|action: &OpenRecentWorkspace, cx| {
@@ -362,6 +363,72 @@ fn prompt_for_folders(cx: &mut App) {
     .detach();
 }
 
+/// Show the file picker (⌘O, F-1), then open the files that the user
+/// selects. gpui's picker has no file type filter, so it shows all files;
+/// a file that is not Markdown opens as plain text (F-3).
+fn prompt_for_files(cx: &mut App) {
+    let answer = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: Some(strings::OPEN_FILE_PROMPT.into()),
+    });
+    cx.spawn(async move |cx| match answer.await {
+        Ok(Ok(Some(paths))) => cx.update(|cx| open_paths(paths, cx)),
+        Ok(Ok(None)) | Err(_) => {}
+        Ok(Err(err)) => tracing::error!("cannot show the file picker: {err:#}"),
+    })
+    .detach();
+}
+
+/// Open each path (F-1, W-1): the folders as workspaces (see
+/// [`open_folders`]), then the files as tabs (see [`open_file`]). A path
+/// that does not exist is skipped (log only).
+pub fn open_paths(paths: Vec<PathBuf>, cx: &mut App) {
+    open_paths_for(paths, None, cx);
+}
+
+/// As [`open_paths`], with `target` as the window to use first (the window
+/// of a drop). The files that open in no workspace go to one window.
+fn open_paths_for(paths: Vec<PathBuf>, target: Option<AnyWindowHandle>, cx: &mut App) {
+    let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) = paths
+        .into_iter()
+        .filter_map(|path| match fs::canonicalize(&path) {
+            Ok(found) => Some(found),
+            Err(err) => {
+                tracing::warn!(path = %path.display(), "cannot open the path: {err}");
+                None
+            }
+        })
+        .partition(|path| path.is_dir());
+    // Folders first: a file in a dropped folder then opens in its workspace.
+    open_folders_for(folders, target, cx);
+    let mut file_target = target;
+    for file in files {
+        if let Some(handle) = open_file(file, file_target, cx) {
+            file_target = Some(handle);
+        }
+    }
+}
+
+/// The file paths of `file://` URLs from macOS (Finder "Open With",
+/// double-click, a drop on the Dock icon). Other URLs are skipped (log
+/// only).
+pub fn paths_from_urls(urls: Vec<String>) -> Vec<PathBuf> {
+    urls.into_iter()
+        .filter_map(|text| {
+            let path = url::Url::parse(&text)
+                .ok()
+                .filter(|url| url.scheme() == "file")
+                .and_then(|url| url.to_file_path().ok());
+            if path.is_none() {
+                tracing::warn!(url = %text, "not a file URL");
+            }
+            path
+        })
+        .collect()
+}
+
 /// Open each folder as a workspace (W-1). If a window has the folder open
 /// already, activate it. Else use the active window if it has no folder,
 /// then any window with no folder, else open a new window.
@@ -459,7 +526,9 @@ fn open_recent(path: PathBuf, folder: bool, cx: &mut App) {
         let found = check.await;
         cx.update(|cx| match found {
             Some(found) if folder => open_folder(found, None, cx),
-            Some(found) => open_file_in_workspace(found, cx),
+            Some(found) => {
+                open_file(found, None, cx);
+            }
             None => {
                 RecentItems::remove(&path, cx);
                 let name = path
@@ -482,10 +551,16 @@ fn open_recent(path: PathBuf, folder: bool, cx: &mut App) {
     .detach();
 }
 
-/// Open the file at `path` (canonical) in a tab: in the window whose
-/// workspace holds it (the deepest one), else in the active window if it
-/// has a workspace, else its folder opens as a workspace first.
-pub fn open_file_in_workspace(path: PathBuf, cx: &mut App) {
+/// Open the file at `path` (canonical) in a tab (F-1, #57 Q1): in the
+/// window whose workspace holds it (the deepest one), else in `target`,
+/// else in the front window; the file tree does not change. With no window,
+/// a new window with no folder opens, with the sidebar hidden. Returns the
+/// window of the tab.
+pub fn open_file(
+    path: PathBuf,
+    target: Option<AnyWindowHandle>,
+    cx: &mut App,
+) -> Option<AnyWindowHandle> {
     let windows = live_workspaces(cx);
     let holder = windows
         .iter()
@@ -496,30 +571,46 @@ pub fn open_file_in_workspace(path: PathBuf, cx: &mut App) {
         })
         .max_by_key(|(depth, _, _)| *depth)
         .map(|(_, handle, view)| (handle, view));
-    let active = cx.active_window();
-    let target = holder.or_else(|| {
-        windows
-            .iter()
-            .find(|(handle, view)| Some(*handle) == active && view.read(cx).root().is_some())
-            .cloned()
-    });
-    let target = match target {
-        Some(target) => Some(target),
-        None => path.parent().and_then(|folder| {
-            open_folder(folder.to_path_buf(), None, cx);
-            live_workspaces(cx)
-                .into_iter()
-                .find(|(_, view)| view.read(cx).root() == Some(folder))
-        }),
+    let chosen = holder
+        .or_else(|| {
+            windows
+                .iter()
+                .find(|(handle, _)| Some(*handle) == target)
+                .cloned()
+        })
+        .or_else(|| front_window(&windows, cx));
+    let (handle, view) = match chosen {
+        Some(chosen) => chosen,
+        None => {
+            let (handle, view) = open_workspace_window(None, cx)?;
+            view.update(cx, |view, cx| view.set_sidebar_visible(false, cx));
+            (handle, view)
+        }
     };
-    let Some((handle, view)) = target else {
-        tracing::warn!(path = %path.display(), "no window for the file");
-        return;
-    };
-    let _ = handle.update(cx, |_, window, cx| {
+    let result = handle.update(cx, |_, window, cx| {
         window.activate_window();
         view.update(cx, |view, cx| view.open_file(path, None, cx));
     });
+    match result {
+        Ok(()) => Some(handle),
+        Err(err) => {
+            tracing::warn!("cannot open the file in the window: {err:#}");
+            None
+        }
+    }
+}
+
+/// The front workspace window: the active one, else the top one of the
+/// window stack, else the last one that opened.
+fn front_window(
+    windows: &[(AnyWindowHandle, Entity<WorkspaceView>)],
+    cx: &App,
+) -> Option<(AnyWindowHandle, Entity<WorkspaceView>)> {
+    let find = |handle: AnyWindowHandle| windows.iter().find(|(h, _)| *h == handle).cloned();
+    cx.active_window()
+        .and_then(find)
+        .or_else(|| cx.window_stack()?.into_iter().find_map(find))
+        .or_else(|| windows.last().cloned())
 }
 
 /// ⌘⇧W: close `window` if the unsaved-changes guard (F-6) lets it.
@@ -730,11 +821,23 @@ mod tests {
         let (handle, view) = start(cx);
         let (first, second) = folders();
         let file = first.join("main.rs");
-        drop_on(handle, vec![file, first.clone(), second.clone()], cx);
+        drop_on(
+            handle,
+            vec![file.clone(), first.clone(), second.clone()],
+            cx,
+        );
         // The empty window takes the first folder; the next one gets its own
-        // window. The file is not a folder (files open in M1).
+        // window. The file opens in the workspace that holds it (#57).
         assert_eq!(root(&view, cx), Some(first));
         assert_eq!(cx.windows().len(), 2);
+        let tabs = cx.read(|cx| {
+            view.read(cx)
+                .tab_documents(cx)
+                .iter()
+                .filter_map(|d| d.read(cx).path().map(Path::to_path_buf))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(tabs, [file]);
     }
 
     #[gpui::test]
