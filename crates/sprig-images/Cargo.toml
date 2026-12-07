@@ -10,7 +10,8 @@ repository.workspace = true
 [dependencies]
 # Pure Rust decoders only (#59): no C or Objective-C image code reads data
 # from a document or the network.
-image = { workspace = true, features = ["jpeg", "gif", "webp"] }
+# BMP, ICO and TIFF: local images only (#96 review); gpui uses them too.
+image = { workspace = true, features = ["jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 ureq.workspace = true
 url.workspace = true
 thiserror.workspace = true

@@ -10,8 +10,9 @@
 //!   credentials from the URL, and no link-local addresses (for example the
 //!   cloud metadata address `169.254.169.254`).
 //! - [`read_local`]: a local image, with the same byte limit.
-//! - [`decode`]: PNG, JPEG, GIF and WebP only (found from the bytes, not
-//!   from a file name or a `Content-Type`), pure Rust decoders only, a
+//! - [`decode`]: PNG, JPEG, GIF and WebP only for remote images (local
+//!   images also BMP, ICO, TIFF), found from the bytes, not from a file
+//!   name or a `Content-Type`; pure Rust decoders only, a
 //!   pixel limit before the decode starts, a frame limit for animations,
 //!   and a decoder panic becomes an error.
 //!
@@ -23,5 +24,5 @@
 pub mod decode;
 pub mod fetch;
 
-pub use decode::{DecodeError, DecodeLimits, Format, decode, sniff};
+pub use decode::{DecodeError, DecodeLimits, Format, LOCAL_FORMATS, REMOTE_FORMATS, decode, sniff};
 pub use fetch::{FetchConfig, FetchError, Fetcher, read_local};

@@ -111,6 +111,11 @@ impl PreviewView {
         let subscriptions = vec![
             cx.observe_global::<SettingsStore>(remeasure),
             cx.observe_global::<ThemeStore>(remeasure),
+            // Free the textures of the images that only this view shows.
+            cx.on_release(|this: &mut Self, cx| {
+                let held = std::mem::take(&mut this.images.borrow_mut().held);
+                images::release(held.into_values(), cx);
+            }),
         ];
         Self {
             path: None,
@@ -154,7 +159,9 @@ impl PreviewView {
         self.reset_list(&doc, cx);
         // The document comes from disk again: images load again if they
         // failed, and local ones in case they changed (#59).
+        // First let the old images go, so `forget` can free their textures.
         let old_images = std::mem::take(&mut *self.images.borrow_mut());
+        images::release(old_images.held.into_values(), cx);
         images::forget(&old_images.asked, cx);
         if let Some((item_ix, same_block)) = anchor {
             // Keep the offset only inside the same block.

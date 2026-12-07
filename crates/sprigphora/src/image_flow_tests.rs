@@ -16,6 +16,7 @@ use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_test_support::{FakeWatcher, Route, TestServer};
 use sprig_ui::{
     FileWatcher, PreviewView, WorkspaceView,
+    images::{self, ImageStore},
     preview::{IMAGE_PLACEHOLDER_SELECTOR, IMAGE_SELECTOR},
 };
 use sprig_workspace::FsEvent;
@@ -28,6 +29,31 @@ fn png() -> Vec<u8> {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/preview/images/sprig.png");
     fs::read(path).unwrap()
+}
+
+/// A 2 × 2 BMP image (24-bit, bottom-up rows padded to 4 bytes).
+fn bmp() -> Vec<u8> {
+    const HEADER: u32 = 54;
+    const ROW: u32 = 8; // 2 pixels × 3 bytes, padded to 4 bytes.
+    let size = HEADER + 2 * ROW;
+    let mut out = b"BM".to_vec();
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&HEADER.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes()); // BITMAPINFOHEADER size.
+    out.extend_from_slice(&2i32.to_le_bytes());
+    out.extend_from_slice(&2i32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // Planes.
+    out.extend_from_slice(&24u16.to_le_bytes()); // Bits per pixel.
+    out.extend_from_slice(&[0; 24]); // No compression, sizes, colors.
+    for _ in 0..2 {
+        out.extend_from_slice(&[255, 0, 0, 0, 255, 0, 0, 0]);
+    }
+    out
+}
+
+fn dropped_textures(cx: &TestAppContext) -> u64 {
+    cx.read(|cx| cx.global::<ImageStore>().dropped_textures())
 }
 
 struct Flow {
@@ -220,4 +246,48 @@ fn a_remote_svg_does_not_load(cx: &mut TestAppContext) {
     flow.settle(cx);
     assert!(flow.shows(IMAGE_PLACEHOLDER_SELECTOR, cx));
     assert!(!flow.shows(IMAGE_SELECTOR, cx));
+}
+
+#[gpui::test]
+fn a_local_bmp_still_shows(cx: &mut TestAppContext) {
+    let flow = start(None, cx);
+    fs::write(flow.dir.path().join("logo.bmp"), bmp()).unwrap();
+    flow.open("![logo](logo.bmp)\n", cx);
+    flow.settle(cx);
+    assert!(flow.shows(IMAGE_SELECTOR, cx));
+    assert!(!flow.shows(IMAGE_PLACEHOLDER_SELECTOR, cx));
+}
+
+#[gpui::test]
+fn a_reload_frees_the_texture_of_the_old_local_image(cx: &mut TestAppContext) {
+    let flow = start(None, cx);
+    fs::write(flow.dir.path().join("a.png"), png()).unwrap();
+    let path = flow.open("![a](a.png)\n", cx);
+    flow.settle(cx);
+    assert!(flow.shows(IMAGE_SELECTOR, cx));
+    assert_eq!(dropped_textures(cx), 0);
+    fs::write(&path, "![a](a.png)\n\nmore\n").unwrap();
+    flow.watcher.send(vec![FsEvent::Modified(path)]);
+    flow.settle(cx);
+    assert!(flow.shows(IMAGE_SELECTOR, cx));
+    assert_eq!(dropped_textures(cx), 1);
+}
+
+#[gpui::test]
+fn a_block_during_the_loads_stops_the_queued_requests(cx: &mut TestAppContext) {
+    let paths: Vec<String> = (0..images::MAX_CONCURRENT_LOADS + 2)
+        .map(|n| format!("/{n}.png"))
+        .collect();
+    let server = TestServer::start(paths.iter().map(|path| (path.as_str(), Route::ok(png()))));
+    let flow = start(None, cx);
+    let text: String = paths
+        .iter()
+        .map(|path| format!("![pic]({})\n\n", server.url(path)))
+        .collect();
+    flow.open_one_step_at_a_time(&text, cx);
+    // The frame asks for all images: some start, the others wait.
+    flow.frame(cx);
+    cx.update(|cx| images::set_remote_blocked(true, cx));
+    flow.settle(cx);
+    assert_eq!(server.requests(), images::MAX_CONCURRENT_LOADS);
 }

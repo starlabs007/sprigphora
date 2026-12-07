@@ -1021,14 +1021,17 @@ review of #59:
   removed from the URL; at most 5 redirects, each one checked (no `https`
   → `http`, no other scheme); 10 s for the whole request, redirects and
   body included; at most 20 MB, counted while reading (also with no
-  `Content-Length`); no cookies, no `Referer`, no proxy from the
-  environment; `User-Agent` is `Sprigphora/<version>` only. A resolver
+  `Content-Length`); no cookies, no `Referer`, no proxy (the link-local
+  check must see the real server address; an app started from Finder has
+  no proxy environment variables anyway, so a network that needs a proxy
+  gets no remote images in v1.0); `User-Agent` is `Sprigphora/<version>` only. A resolver
   drops link-local addresses (`169.254.0.0/16`, `fe80::/10`, also IPv4
   mapped) after DNS, for each connection, so a redirect or a DNS name
   cannot reach the cloud metadata address. Loopback and private addresses
   stay allowed (local docs servers). `read_local` has the same byte limit.
-- `decode`: PNG, JPEG, GIF and WebP only, found from the first bytes (not
-  from the extension or `Content-Type`). Pure Rust decoders only (the
+- `decode`: remote images PNG, JPEG, GIF and WebP only; local images also
+  BMP, ICO and TIFF, as gpui showed them before (#96 review). Found from
+  the first bytes (not from the extension or `Content-Type`). Pure Rust decoders only (the
   `image` crate): no ImageIO, no C decoder reads document data. The size
   in the header is checked before the pixels are decoded: at most
   100 megapixels and 16,384 pixels on a side (Metal texture limit); the
@@ -1038,7 +1041,8 @@ review of #59:
   an error.
 - After the decode, an image with a side over 4,096 px
   (`MAX_DISPLAY_SIDE`) is made smaller (same aspect ratio, before the
-  RGBA copy; animation frames too). The pane is never wider than the
+  RGBA copy; animation frames too). Images with alpha are averaged with
+  premultiplied alpha, so clear pixels give no dark fringe. The pane is never wider than the
   screen (5K: 5,120 px), and a decoded image costs its RGBA bytes twice:
   in RAM and as a GPU texture (unified memory). Measured on #96 (release):
   maps of 58 and 73 MP keep 33 and 45 MB, not 233 and 291 MB; decode
@@ -1054,12 +1058,17 @@ review of #59:
   image (keyed by path or URL); views that ask while it loads wait for it.
   Memory cache of decoded images: 100 MB, least recently used goes first;
   a preview keeps the images that it shows, so a shown image never loads
-  again; an evicted image that no view holds frees its GPU texture
-  (`App::drop_image`). No disk cache (#59 Q3). A failed load is not tried
+  again. A GPU texture is freed (`App::drop_image`) when the last holder
+  lets the image go: the cache (evict, or `forget` of a local image) or a
+  preview (new document, or the view is released). No disk cache (#59 Q3). A failed load is not tried
   again until the document comes from disk again (open, reload): then the
   preview forgets its failed images and its local images.
 - When an image is ready, the store tells the preview, which remeasures
   that list item, so the scroll anchor and the scrollbar stay right.
+- `preview.block_remote_images` is checked when a frame draws (no new
+  request) and when a load leaves the queue: the settings turn the block
+  on in the store, which drops the queued remote loads. At most 4 loads
+  that run already can end; their images stay hidden.
 - At most 200 different remote URLs per document
   (`MAX_REMOTE_IMAGES`); more show a placeholder.
 - Placeholders (alt text and an icon): while it loads; "remote image not

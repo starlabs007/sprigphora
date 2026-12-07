@@ -12,6 +12,12 @@
 //!   used least recently goes first. There is no disk cache (#59 Q3).
 //! - A failed load is not tried again until a view [`forget`]s it, which
 //!   the preview does when it gets its document again from disk.
+//! - A preview [`release`]s the images that it showed when it gets a new
+//!   document or closes; a GPU texture is freed when no view and not the
+//!   cache holds its image.
+//! - While `preview.block_remote_images` is on, a remote load in the queue
+//!   does not start ([`set_remote_blocked`]). Up to
+//!   [`MAX_CONCURRENT_LOADS`] loads that run already can still end.
 //!
 //! The store never writes to disk (F-11).
 
@@ -24,7 +30,7 @@ use std::{
 use gpui::{App, Global, RenderImage, WeakEntity};
 use sprig_images::{DecodeLimits, FetchConfig, Fetcher};
 
-use crate::{PreviewView, strings};
+use crate::{PreviewView, settings::SettingsStore, strings};
 
 /// Most image loads at the same time (#59). A document with very many
 /// images does not open very many connections.
@@ -83,6 +89,10 @@ pub struct ImageStore {
     queue: VecDeque<ImageKey>,
     /// Loads that run now.
     running: usize,
+    /// `preview.block_remote_images`: remote loads do not start.
+    remote_blocked: bool,
+    /// GPU textures freed so far (for tests and logs).
+    dropped_textures: u64,
 }
 
 impl Global for ImageStore {}
@@ -104,12 +114,57 @@ impl ImageStore {
             fetcher: Fetcher::new(config),
             queue: VecDeque::new(),
             running: 0,
+            remote_blocked: false,
+            dropped_textures: 0,
         }
     }
 
     /// Decoded bytes in the memory cache.
     pub fn cached_bytes(&self) -> u64 {
         self.total_bytes
+    }
+
+    /// GPU textures that the store freed so far.
+    pub fn dropped_textures(&self) -> u64 {
+        self.dropped_textures
+    }
+}
+
+/// The store, made on first use with the block setting of the settings.
+fn store(cx: &mut App) -> &mut ImageStore {
+    if !cx.has_global::<ImageStore>() {
+        let blocked = cx
+            .try_global::<SettingsStore>()
+            .is_some_and(|settings| settings.settings().preview.block_remote_images);
+        cx.set_global(ImageStore {
+            remote_blocked: blocked,
+            ..ImageStore::default()
+        });
+    }
+    cx.global_mut::<ImageStore>()
+}
+
+/// Turn the block of remote loads on or off (`preview.block_remote_images`;
+/// the settings call it when they change). On: the remote loads in the
+/// queue are dropped, so they make no request. A view asks for them again
+/// when the block is off.
+pub fn set_remote_blocked(blocked: bool, cx: &mut App) {
+    let store = store(cx);
+    store.remote_blocked = blocked;
+    if !blocked {
+        return;
+    }
+    let dropped: Vec<ImageKey> = store
+        .queue
+        .iter()
+        .filter(|key| matches!(key, ImageKey::Remote(_)))
+        .cloned()
+        .collect();
+    store
+        .queue
+        .retain(|key| !matches!(key, ImageKey::Remote(_)));
+    for key in dropped {
+        store.entries.remove(&key);
     }
 }
 
@@ -121,7 +176,7 @@ pub fn user_agent() -> String {
 /// The state of `key`. If the store does not have it yet, the load starts,
 /// and `waiter` is told when it is done.
 pub fn image(key: &ImageKey, waiter: Waiter, cx: &mut App) -> ImageState {
-    let store = cx.default_global::<ImageStore>();
+    let store = store(cx);
     store.clock += 1;
     let now = store.clock;
     if let Some(entry) = store.entries.get_mut(key) {
@@ -161,6 +216,10 @@ fn start_loads(cx: &mut App) {
         let Some(key) = store.queue.pop_front() else {
             return;
         };
+        if store.remote_blocked && matches!(key, ImageKey::Remote(_)) {
+            store.entries.remove(&key);
+            continue;
+        }
         store.running += 1;
         let fetcher = store.fetcher.clone();
         let work = cx.background_executor().spawn({
@@ -176,6 +235,15 @@ fn start_loads(cx: &mut App) {
             });
         })
         .detach();
+    }
+}
+
+/// The view that showed `images` does not show them any more: free the
+/// GPU texture of each one that no other view and not the cache holds.
+pub fn release(images: impl IntoIterator<Item = Arc<RenderImage>>, cx: &mut App) {
+    let images: Vec<_> = images.into_iter().collect();
+    if !images.is_empty() {
+        drop_unused_textures(images, cx);
     }
 }
 
@@ -215,11 +283,13 @@ pub fn forget<'a>(keys: impl IntoIterator<Item = &'a ImageKey>, cx: &mut App) {
     drop_unused_textures(removed, cx);
 }
 
-/// Free the GPU texture of each of `images` that no view holds any more.
+/// Free the GPU texture of each of `images` that nothing else holds: the
+/// `Arc` given here is the last one.
 fn drop_unused_textures(images: Vec<Arc<RenderImage>>, cx: &mut App) {
     for image in images {
         if Arc::strong_count(&image) == 1 {
             cx.drop_image(image, None);
+            store(cx).dropped_textures += 1;
         }
     }
 }
@@ -297,7 +367,13 @@ fn load(key: &ImageKey, fetcher: &Fetcher) -> Result<Arc<RenderImage>, String> {
         ImageKey::Remote(url) => fetcher.fetch(url),
     }
     .map_err(|err| err.to_string())?;
-    let frames =
-        sprig_images::decode(&bytes, &DecodeLimits::default()).map_err(|err| err.to_string())?;
+    let limits = match key {
+        ImageKey::Local(_) => DecodeLimits {
+            formats: sprig_images::LOCAL_FORMATS,
+            ..DecodeLimits::default()
+        },
+        ImageKey::Remote(_) => DecodeLimits::default(),
+    };
+    let frames = sprig_images::decode(&bytes, &limits).map_err(|err| err.to_string())?;
     Ok(Arc::new(RenderImage::new(frames)))
 }

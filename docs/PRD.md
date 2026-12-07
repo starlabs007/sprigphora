@@ -270,7 +270,7 @@ removes this exception with find in the preview (issue #81).
 | M-2 | GFM: tables (with alignment), task lists, strikethrough, autolinks, footnotes. | P0 |
 | M-3 | GFM alerts (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`). | P0 |
 | M-4 | Raw HTML: render safe inline/block HTML subset; never run scripts. | v1.1 |
-| M-5 | Images: show local and remote images in preview. Relative paths resolve from the document folder. Remote images load by default; a setting blocks them. Formats: PNG, JPEG, GIF (also animated), WebP; local SVG too, remote SVG not in v1.0. Images over the size limits (TDD §9.1) show a placeholder. | P0 |
+| M-5 | Images: show local and remote images in preview. Relative paths resolve from the document folder. Remote images load by default; a setting blocks them. Formats: PNG, JPEG, GIF (also animated), WebP; local images also SVG, BMP, ICO and TIFF; remote SVG not in v1.0. Images over the size limits (TDD §9.1) show a placeholder. | P0 |
 | M-6 | Links: ⌘-click opens a relative `.md` link in a tab, a heading anchor in place, and a URL in the browser. | P0 |
 | M-7 | **Source highlighting**: color each Markdown element in the source: heading markers and text by level, emphasis, strong, strikethrough, inline code, links (text, URL, title separate), images, lists and task markers, quotes, tables (pipes, header), HTML, footnotes, and dim syntax markers. Quality target: as good as Moeka. | P0 |
 | M-8 | Code fences: highlight by language in source and preview. Support at least 40 common languages. In the preview, a code block shows its language name and a copy button. | P0 |

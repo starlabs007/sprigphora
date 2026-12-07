@@ -26,7 +26,10 @@ use std::{
 
 use image::{
     AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, Rgba,
-    codecs::{gif::GifDecoder, jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder},
+    codecs::{
+        bmp::BmpDecoder, gif::GifDecoder, ico::IcoDecoder, jpeg::JpegDecoder, png::PngDecoder,
+        tiff::TiffDecoder, webp::WebPDecoder,
+    },
     imageops,
 };
 
@@ -55,9 +58,9 @@ pub const BYTES_PER_PIXEL: u64 = 4;
 /// [`MAX_PIXELS`]. An animation of many frames must be smaller.
 pub const MAX_DECODED_BYTES: u64 = MAX_PIXELS * BYTES_PER_PIXEL;
 
-/// The image formats that [`decode`] takes (owner decision on #59). SVG is
-/// not one of them: an SVG file can need a lot of CPU and memory, and it
-/// can point to other files.
+/// The image formats that [`decode`] knows. [`DecodeLimits::formats`] says
+/// which of them one decode takes. SVG is not one of them: an SVG file can
+/// need a lot of CPU and memory, and it can point to other files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     /// PNG. An animated PNG shows its first frame.
@@ -68,11 +71,36 @@ pub enum Format {
     Gif,
     /// WebP, also animated.
     WebP,
+    /// BMP. Local files only.
+    Bmp,
+    /// ICO (the largest image in the file). Local files only.
+    Ico,
+    /// TIFF (the first image in the file). Local files only.
+    Tiff,
 }
+
+/// The formats of remote images (owner decision on #59): the formats of
+/// the web.
+pub const REMOTE_FORMATS: &[Format] = &[Format::Png, Format::Jpeg, Format::Gif, Format::WebP];
+
+/// The formats of local images: the remote ones, and the other formats
+/// that gpui showed before #59, so a local image that showed still shows
+/// (#96 review). The same limits apply.
+pub const LOCAL_FORMATS: &[Format] = &[
+    Format::Png,
+    Format::Jpeg,
+    Format::Gif,
+    Format::WebP,
+    Format::Bmp,
+    Format::Ico,
+    Format::Tiff,
+];
 
 /// The limits of [`decode`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DecodeLimits {
+    /// The formats that the decode takes.
+    pub formats: &'static [Format],
     /// Most pixels in the image or in one frame.
     pub max_pixels: u64,
     /// Most pixels on one side.
@@ -89,6 +117,7 @@ pub struct DecodeLimits {
 impl Default for DecodeLimits {
     fn default() -> Self {
         Self {
+            formats: REMOTE_FORMATS,
             max_pixels: MAX_PIXELS,
             max_side: MAX_SIDE,
             max_frames: MAX_FRAMES,
@@ -101,8 +130,8 @@ impl Default for DecodeLimits {
 /// Why an image did not decode.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum DecodeError {
-    /// The bytes are not PNG, JPEG, GIF or WebP.
-    #[error("not a PNG, JPEG, GIF or WebP image")]
+    /// The bytes are not in one of the formats of [`DecodeLimits::formats`].
+    #[error("not an image format that the preview shows")]
     UnsupportedFormat,
     /// The image is larger than the limits.
     #[error("the image is too large: {width} × {height} pixels")]
@@ -140,6 +169,9 @@ pub fn sniff(bytes: &[u8]) -> Option<Format> {
         ImageFormat::Jpeg => Some(Format::Jpeg),
         ImageFormat::Gif => Some(Format::Gif),
         ImageFormat::WebP => Some(Format::WebP),
+        ImageFormat::Bmp => Some(Format::Bmp),
+        ImageFormat::Ico => Some(Format::Ico),
+        ImageFormat::Tiff => Some(Format::Tiff),
         _ => None,
     }
 }
@@ -148,7 +180,9 @@ pub fn sniff(bytes: &[u8]) -> Option<Format> {
 /// animation. The pixels are in BGRA order (the order that the gpui
 /// renderer wants). CPU work: call it on a background thread.
 pub fn decode(bytes: &[u8], limits: &DecodeLimits) -> Result<Vec<Frame>, DecodeError> {
-    let format = sniff(bytes).ok_or(DecodeError::UnsupportedFormat)?;
+    let format = sniff(bytes)
+        .filter(|format| limits.formats.contains(format))
+        .ok_or(DecodeError::UnsupportedFormat)?;
     // The decoders are safe Rust, but a bug can still panic. The data is
     // local to this call, so nothing is left half changed.
     match catch_unwind(AssertUnwindSafe(|| decode_format(bytes, format, limits))) {
@@ -169,6 +203,9 @@ fn decode_format(
     match format {
         Format::Png => still(PngDecoder::new(cursor)?, limits),
         Format::Jpeg => still(JpegDecoder::new(cursor)?, limits),
+        Format::Bmp => still(BmpDecoder::new(cursor)?, limits),
+        Format::Ico => still(IcoDecoder::new(cursor)?, limits),
+        Format::Tiff => still(TiffDecoder::new(cursor)?, limits),
         Format::Gif => {
             let mut decoder = GifDecoder::new(cursor)?;
             check_size(&mut decoder, limits)?;
@@ -211,7 +248,11 @@ fn still(mut decoder: impl ImageDecoder, limits: &DecodeLimits) -> Result<Vec<Fr
     if let Some((width, height)) =
         display_size(image.width(), image.height(), limits.max_display_side)
     {
-        image = image.thumbnail_exact(width, height);
+        image = if image.color().has_alpha() {
+            DynamicImage::ImageRgba8(smaller_rgba(image.into_rgba8(), width, height))
+        } else {
+            image.thumbnail_exact(width, height)
+        };
     }
     let mut image = image.into_rgba8();
     to_bgra(&mut image);
@@ -235,17 +276,44 @@ fn display_size(width: u32, height: u32, max_side: u32) -> Option<(u32, u32)> {
 
 /// `frame` made smaller to `width` × `height`; its place in the
 /// animation and its delay stay.
-fn smaller_frame(frame: &Frame, width: u32, height: u32) -> Frame {
-    let buffer = frame.buffer();
-    let scale_x = |x: u32| (u64::from(x) * u64::from(width) / u64::from(buffer.width())) as u32;
-    let scale_y = |y: u32| (u64::from(y) * u64::from(height) / u64::from(buffer.height())) as u32;
+fn smaller_frame(frame: Frame, width: u32, height: u32) -> Frame {
+    let (old_width, old_height) = frame.buffer().dimensions();
+    let scale_x = |x: u32| (u64::from(x) * u64::from(width) / u64::from(old_width)) as u32;
+    let scale_y = |y: u32| (u64::from(y) * u64::from(height) / u64::from(old_height)) as u32;
+    let (left, top, delay) = (scale_x(frame.left()), scale_y(frame.top()), frame.delay());
     Frame::from_parts(
-        imageops::thumbnail(buffer, width, height),
-        scale_x(frame.left()),
-        scale_y(frame.top()),
-        frame.delay(),
+        smaller_rgba(frame.into_buffer(), width, height),
+        left,
+        top,
+        delay,
     )
 }
+
+/// `image` made smaller to `width` × `height`. The pixels are averaged with
+/// premultiplied alpha: else the color of clear pixels (often black) gets
+/// into the edges of a shape as a dark fringe (#96 review).
+fn smaller_rgba(mut image: image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
+    for pixel in image.pixels_mut() {
+        let alpha = u32::from(pixel[3]);
+        for channel in &mut pixel.0[..3] {
+            *channel = ((u32::from(*channel) * alpha + MAX_CHANNEL / 2) / MAX_CHANNEL) as u8;
+        }
+    }
+    let mut small = imageops::thumbnail(&image, width, height);
+    for pixel in small.pixels_mut() {
+        let alpha = u32::from(pixel[3]);
+        for channel in &mut pixel.0[..3] {
+            // A clear pixel (alpha 0) gets color 0.
+            *channel = (u32::from(*channel) * MAX_CHANNEL + alpha / 2)
+                .checked_div(alpha)
+                .map_or(0, |value| value.min(MAX_CHANNEL)) as u8;
+        }
+    }
+    small
+}
+
+/// The largest value of an 8-bit color channel.
+const MAX_CHANNEL: u32 = 255;
 
 fn frames<'a>(
     decoder: impl AnimationDecoder<'a>,
@@ -280,7 +348,7 @@ fn frames<'a>(
         if let Some((width, height)) =
             display_size(buffer.width(), buffer.height(), limits.max_display_side)
         {
-            frame = smaller_frame(&frame, width, height);
+            frame = smaller_frame(frame, width, height);
         }
         to_bgra(frame.buffer_mut());
         out.push(frame);
@@ -445,6 +513,40 @@ mod tests {
     }
 
     #[test]
+    fn clear_pixels_do_not_darken_the_edges() {
+        // Left part clear black, right part white: after the downscale,
+        // the edge pixels are white with less alpha, not gray. The edge is
+        // inside a 5-pixel box of the downscale, so one box mixes both.
+        let image = RgbaImage::from_fn(40, 20, |x, _| {
+            if x < 22 {
+                Rgba([0, 0, 0, 0])
+            } else {
+                Rgba([255, 255, 255, 255])
+            }
+        });
+        let mut bytes = Vec::new();
+        PngEncoder::new(&mut bytes)
+            .write_image(&image, 40, 20, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let limits = DecodeLimits {
+            max_display_side: 8,
+            ..DecodeLimits::default()
+        };
+        let frames = decode(&bytes, &limits).unwrap();
+        let mut partial = 0;
+        for pixel in frames[0].buffer().pixels() {
+            let [b, g, r, a] = pixel.0;
+            if a > 0 {
+                assert!(r >= 250 && g >= 250 && b >= 250, "{:?}", pixel.0);
+            }
+            if a > 0 && a < 255 {
+                partial += 1;
+            }
+        }
+        assert!(partial > 0, "the test needs a blended edge");
+    }
+
+    #[test]
     fn animation_frames_are_made_smaller_too() {
         let limits = DecodeLimits {
             max_display_side: 1,
@@ -535,6 +637,51 @@ mod tests {
                 (DecodeError::UnsupportedFormat)
             );
         }
+    }
+
+    fn bmp(width: u32, height: u32) -> Vec<u8> {
+        let image = RgbaImage::from_pixel(width, height, Rgba([10, 20, 30, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut out, image::ImageFormat::Bmp).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn local_formats_decode_only_for_local_files() {
+        let local = DecodeLimits {
+            formats: LOCAL_FORMATS,
+            ..DecodeLimits::default()
+        };
+        for format in [
+            image::ImageFormat::Bmp,
+            image::ImageFormat::Tiff,
+            image::ImageFormat::Ico,
+        ] {
+            let image = RgbaImage::from_pixel(4, 3, Rgba([10, 20, 30, 255]));
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut bytes, format).unwrap();
+            let bytes = bytes.into_inner();
+            let frames = decode(&bytes, &local).unwrap();
+            assert_eq!(frames[0].buffer().dimensions(), (4, 3), "{format:?}");
+            assert_eq!(
+                decode_err(&bytes, &DecodeLimits::default()),
+                DecodeError::UnsupportedFormat,
+                "{format:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_formats_have_the_same_limits() {
+        let limits = DecodeLimits {
+            formats: LOCAL_FORMATS,
+            max_pixels: 5,
+            ..DecodeLimits::default()
+        };
+        assert!(matches!(
+            decode(&bmp(3, 2), &limits),
+            Err(DecodeError::TooLarge { .. })
+        ));
     }
 
     #[test]
