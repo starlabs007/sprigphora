@@ -2,8 +2,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.34 (open files and the app bundle §12.5, #57) |
-| Date | 2026-12-06 |
+| Status | Draft v0.35 (files that are not Markdown §7.3, #77) |
+| Date | 2026-12-07 |
 | Based on | `docs/PRD.md` v0.16 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
@@ -683,7 +683,45 @@ Source mode only (mode switch and ⌘E off, no preview parse, no word count;
 the status bar shows the language name), with line numbers and the same
 editing rules as Markdown (F-11). Above `large_files.plain_source_mb` they
 show no colors. A binary file does not open: a notice offers Open With
-Default App. Details come with #77.
+Default App.
+
+How it works (#77):
+
+- `FileKind` (`sprig_ui::file_kind`): `Markdown`, `Code(language)` or
+  `PlainText`, from the path only. Order: Markdown extensions
+  (`preview::MARKDOWN_EXTENSIONS`), then exact file names (any case:
+  `Dockerfile`, `Containerfile`, `Makefile`, `GNUmakefile`,
+  `CMakeLists.txt`, `Gemfile`, `Rakefile`, shell dot files such as
+  `.zshrc`, `.gitconfig`, `.editorconfig`), then the extension through a
+  few extension-only aliases (`pyi`, `psm1`, `hxx`, `sc`, ...) and the
+  fence alias map. A result of `markdown` (`.mdx`) is Markdown. No shebang
+  check. An untitled document is Markdown. Save As sets the kind again from
+  the new name.
+- `DocumentView` holds the kind. For a kind that is not Markdown:
+  `set_mode` gives Source mode for every mode (⌘E, the View menu, the title
+  bar), a load or a restored tab opens in Source mode, the load and the
+  edits run no preview parse, the title bar has no mode switch, and the
+  Markdown commands (Format menu, list continuation, list indent) are not
+  registered on the editor pane, so their menu items are off and their
+  keys go to the editor.
+- Colors: `CodeHighlighter` (`sprig_ui::code_highlighter`), our
+  `InputHighlighter` around the gpui-component `SyntaxHighlighter` of the
+  language, painted with the editor's code theme (the fence colors). The
+  editor language stays `EDITOR_LANGUAGE` (`""`), so the language's auto
+  pairs and indent rules do not apply. The first parse, and the parse of a
+  new text (reload), run on the background executor; the text shows with
+  no colors until then. An edit parses on the UI thread within
+  `UI_PARSE_BUDGET`; over it, the old tree paints and a full parse runs in
+  the background. Edits during a background parse wait in a queue and go
+  to its result. `editor.markdown_highlighting` is for Markdown only.
+  Plain text has no highlighter.
+- Binary: `sprig_document::load` gives `LoadError::Binary` when the first
+  `BINARY_CHECK_BYTES` (8,000, as git) hold a NUL byte, unless a UTF-16
+  BOM starts the file (F-10). The tab keeps the file name and shows the
+  notice with Open With Default App (`App::open_with_system`); it has no
+  editor and no document.
+- A link in the preview to a file that is not Markdown still does nothing
+  (logged), as before.
 
 ## 8. Workspace, file tree and file watching
 
@@ -1274,7 +1312,9 @@ features. The limits are independent.
   gutter off.
 - Over `large_files.plain_source_mb` (default 10): the editor shows block
   styles only, no inline styles; the notice says so. With
-  `editor.markdown_highlighting` off, this limit does nothing.
+  `editor.markdown_highlighting` off, this limit does nothing for Markdown.
+  A code file (F-3) shows no colors over it, with its own notice; it has no
+  preview, so `preview_on_save_mb` gives it no notice.
 
 How it works (M1-04):
 

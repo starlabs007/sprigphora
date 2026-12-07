@@ -1209,11 +1209,15 @@ impl WorkspaceView {
 
     /// The mode switch of the title bar (Read | Split | Source), once a file
     /// is open. The `ui.mode_switch` setting says if the buttons show the
-    /// mode name, or show it in a tooltip only.
+    /// mode name, or show it in a tooltip only. A file that is not Markdown
+    /// has Source mode only, so it has no switch (F-3).
     fn render_mode_switch(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let document = self.active_document.clone()?;
         let (mode, last_split) = {
             let document = document.read(cx);
+            if document.kind().source_only() {
+                return None;
+            }
             (document.mode(), document.last_split())
         };
         // The Split icon shows the direction that Split goes to.
@@ -1228,6 +1232,7 @@ impl WorkspaceView {
         Some(
             h_flex()
                 .id("mode-switch")
+                .debug_selector(|| "mode-switch".into())
                 .gap(px(layout::BAR_GAP))
                 .child(mode_button(
                     "mode-read",
@@ -1648,6 +1653,8 @@ impl WorkspaceView {
             .map(strings::word_count);
         let line_ending = document.and_then(DocumentView::line_ending_label);
         let encoding = document.and_then(DocumentView::encoding_label);
+        // A file that is not Markdown shows its language (F-3).
+        let language = document.and_then(|document| document.kind().label());
         let dirty = document.is_some_and(DocumentView::is_dirty);
         let large_file = document.and_then(|document| document.large_file_notice(cx));
         let loading = document.is_some_and(|document| document.is_loading(cx));
@@ -1705,6 +1712,14 @@ impl WorkspaceView {
                     .gap(px(layout::STATUS_ITEM_GAP))
                     .children(self.render_session_notice(cx))
                     .children(self.render_settings_status(cx))
+                    .when_some(language, |bar, language| {
+                        bar.child(
+                            div()
+                                .id("language")
+                                .debug_selector(|| "language".into())
+                                .child(language),
+                        )
+                    })
                     .when_some(line_ending, |bar, line_ending| {
                         bar.child(div().id("line-ending").child(line_ending))
                     })

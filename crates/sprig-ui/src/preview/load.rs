@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::SharedString;
-use sprig_document::{Document, ReadOnlyReason};
+use sprig_document::{Document, LoadError, ReadOnlyReason};
 
 use super::PreviewDoc;
 use crate::strings;
@@ -25,6 +25,9 @@ pub struct LoadedFile {
     pub parsed: bool,
     /// A notice for the user: the file is read-only, or cannot be opened.
     pub notice: Option<SharedString>,
+    /// The file is not text (F-3): it does not open, and the view shows
+    /// its own notice.
+    pub binary: bool,
 }
 
 /// The notice of a read-only document (C-5, F-10).
@@ -64,8 +67,17 @@ pub fn load_file(
                 document: Some(document),
                 doc,
                 parsed,
+                binary: false,
             }
         }
+        Err(LoadError::Binary) => LoadedFile {
+            path,
+            document: None,
+            doc: PreviewDoc::default(),
+            parsed: true,
+            notice: None,
+            binary: true,
+        },
         Err(err) => {
             tracing::warn!("open {path:?}: {err}");
             LoadedFile {
@@ -74,6 +86,7 @@ pub fn load_file(
                 doc: PreviewDoc::default(),
                 parsed: true,
                 notice: Some(strings::file_open_failed(&err.to_string()).into()),
+                binary: false,
             }
         }
     }

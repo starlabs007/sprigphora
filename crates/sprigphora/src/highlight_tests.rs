@@ -35,13 +35,13 @@ impl HighlightStyleResolver for NoCodeStyles {
 }
 
 /// `unit` repeated to about `size` bytes.
-fn repeated(unit: &str, size: usize) -> String {
+pub(crate) fn repeated(unit: &str, size: usize) -> String {
     unit.repeat(size / unit.len() + 1)
 }
 
 /// The edit that inserts `inserted` (one line, no line break) at `byte` of
 /// `before`, and the text after it.
-fn insert(before: &Rope, byte: usize, inserted: &str) -> (InputEdit, Rope) {
+pub(crate) fn insert(before: &Rope, byte: usize, inserted: &str) -> (InputEdit, Rope) {
     let text = before.to_string();
     let row = text[..byte].matches('\n').count();
     let column = byte - text[..byte].rfind('\n').map_or(0, |i| i + 1);

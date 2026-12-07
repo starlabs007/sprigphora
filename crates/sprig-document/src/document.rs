@@ -9,7 +9,7 @@ use ropey::Rope;
 
 use crate::{
     disk::{DiskCheck, DiskState, check_disk, write_atomic},
-    format::{ByteFormat, Decoded, ReadOnlyReason, decode, encode},
+    format::{ByteFormat, Decoded, ReadOnlyReason, decode, encode, is_binary},
 };
 
 /// One open document: the latest text snapshot and how to write it back.
@@ -238,12 +238,18 @@ pub enum LoadError {
     /// The file cannot be read.
     #[error("cannot read the file: {0}")]
     Io(#[from] io::Error),
+    /// The file is not text ([`is_binary`]). It does not open (F-3).
+    #[error("the file is not text")]
+    Binary,
 }
 
 /// Read and decode the file at `path` (TDD §5.3). Call it on the
 /// background executor: it blocks on file I/O. It only reads.
 pub fn load(path: &Path) -> Result<Document, LoadError> {
     let bytes = std::fs::read(path)?;
+    if is_binary(&bytes) {
+        return Err(LoadError::Binary);
+    }
     let disk = DiskState::of(path, &bytes)?;
     Ok(Document::from_decoded(
         path.to_path_buf(),
@@ -294,6 +300,14 @@ mod tests {
             load(&dir.path().join("missing.md")),
             Err(LoadError::Io(_))
         ));
+    }
+
+    #[test]
+    fn a_binary_file_does_not_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        fs::write(&path, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+        assert!(matches!(load(&path), Err(LoadError::Binary)));
     }
 
     #[test]

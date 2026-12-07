@@ -369,7 +369,7 @@ fn spawn_parse(
 }
 
 /// The edit in tree-sitter form.
-fn tree_sitter_edit(edit: &EditorEdit) -> InputEdit {
+pub(crate) fn tree_sitter_edit(edit: &EditorEdit) -> InputEdit {
     let point = |p: &gpui_base::input::Point| Point::new(p.row, p.column);
     InputEdit {
         start_byte: edit.start_byte,
@@ -422,7 +422,7 @@ fn overlay(
 
 /// `runs` (ordered, without overlaps, inside `range`) with default styles
 /// in the gaps, so they cover all of `range`, as the editor asks.
-fn cover(
+pub(crate) fn cover(
     range: &Range<usize>,
     runs: Vec<(Range<usize>, HighlightStyle)>,
 ) -> Vec<(Range<usize>, HighlightStyle)> {

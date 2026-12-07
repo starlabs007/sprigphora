@@ -42,6 +42,8 @@ use sprig_document::{
 use sprig_settings::LargeFileSettings;
 
 use crate::{
+    code_highlighter,
+    file_kind::FileKind,
     find_bar::{FindBar, FindBarEvent, FindMemory},
     highlighter, layout,
     preview::{Item, LoadedFile, PreviewDoc, PreviewEvent, PreviewView, load_file, parse_preview},
@@ -271,28 +273,34 @@ struct EditorOptions {
     line_numbers: bool,
     markdown_highlighting: bool,
     large_files: LargeFileSettings,
+    /// What the file is: it picks the highlighter (F-3).
+    kind: FileKind,
 }
 
 impl EditorOptions {
     /// The options from the settings. A large file (`large_file`, TDD
     /// §11.4) has no soft wrap: the wrap of all its lines stops all drawing
     /// in the first editor layout (#74).
-    fn from_settings(cx: &App, large_file: bool) -> Self {
+    fn from_settings(cx: &App, large_file: bool, kind: FileKind) -> Self {
         let settings = SettingsStore::global(cx).settings();
         Self {
             soft_wrap: settings.editor.soft_wrap && !large_file,
             line_numbers: settings.editor.line_numbers,
             markdown_highlighting: settings.editor.markdown_highlighting,
             large_files: settings.large_files,
+            kind,
         }
     }
 
-    /// The highlighter factory for these options (M-7, TDD §11.4).
+    /// The highlighter factory for these options (M-7, F-3, TDD §11.4).
+    /// `editor.markdown_highlighting` is for Markdown only.
     fn highlighter_factory(self, cx: &App) -> InputHighlighterFactory {
-        if self.markdown_highlighting {
-            highlighter::factory(ThemeStore::global(cx).shared(), self.large_files)
-        } else {
-            highlighter::no_factory()
+        match self.kind {
+            FileKind::Markdown if self.markdown_highlighting => {
+                highlighter::factory(ThemeStore::global(cx).shared(), self.large_files)
+            }
+            FileKind::Code(language) => code_highlighter::factory(language, self.large_files),
+            FileKind::Markdown | FileKind::PlainText => highlighter::no_factory(),
         }
     }
 
@@ -301,6 +309,7 @@ impl EditorOptions {
     fn new_highlighter(self, old: Self) -> bool {
         old.markdown_highlighting != self.markdown_highlighting
             || old.large_files.plain_source_mb != self.large_files.plain_source_mb
+            || old.kind != self.kind
     }
 }
 
@@ -329,6 +338,12 @@ struct Remembered {
 /// so mode, split layout, editor and scroll are per tab (PRD §7.4).
 pub struct DocumentView {
     root: Option<PathBuf>,
+    /// What the file is (F-3). Not Markdown: Source mode only, no preview
+    /// parse.
+    kind: FileKind,
+    /// The file is not text (F-3): the pane shows a notice instead of the
+    /// file.
+    binary: Option<PathBuf>,
     /// The text, its file and its saved state. `None` until a file loads,
     /// and when the file cannot be read.
     document: Option<Document>,
@@ -459,6 +474,8 @@ impl DocumentView {
         ];
         Self {
             root,
+            kind: FileKind::default(),
+            binary: None,
             document: None,
             preview,
             editor: None,
@@ -524,11 +541,22 @@ impl DocumentView {
         self.loading_path
             .as_deref()
             .or(self.path())
+            .or(self.binary.as_deref())
             .and_then(Path::file_name)
             .map_or_else(
                 || strings::UNTITLED.into(),
                 |name| name.to_string_lossy().into_owned(),
             )
+    }
+
+    /// What the file is (F-3).
+    pub fn kind(&self) -> FileKind {
+        self.kind
+    }
+
+    /// The file that does not open because it is not text (F-3).
+    pub fn binary_path(&self) -> Option<&Path> {
+        self.binary.as_deref()
     }
 
     /// The preview.
@@ -590,6 +618,10 @@ impl DocumentView {
     /// The number of words in the rendered text, from the last parse.
     pub fn word_count(&self, cx: &App) -> Option<usize> {
         self.document.as_ref()?;
+        // Only Markdown is parsed (F-3).
+        if self.kind.source_only() {
+            return None;
+        }
         Some(match &self.pending_doc {
             Some(doc) => doc.word_count,
             None => self.preview.read(cx).document().word_count,
@@ -609,19 +641,30 @@ impl DocumentView {
             .is_some_and(|bytes| limits.preview_on_save(bytes))
     }
 
-    /// Whether the editor shows block styles only: the document is over
-    /// `large_files.plain_source_mb`, and Markdown highlighting is on.
+    /// Whether the editor shows fewer colors: the document is over
+    /// `large_files.plain_source_mb`. Markdown then shows block styles only
+    /// (if Markdown highlighting is on), code no colors (F-3).
     pub fn plain_source(&self, cx: &App) -> bool {
         let settings = SettingsStore::global(cx).settings();
-        settings.editor.markdown_highlighting
+        let colored = match self.kind {
+            FileKind::Markdown => settings.editor.markdown_highlighting,
+            FileKind::Code(_) => true,
+            FileKind::PlainText => false,
+        };
+        colored
             && self
                 .text_bytes()
                 .is_some_and(|bytes| settings.large_files.plain_source(bytes))
     }
 
     /// The large-file notice of the status bar, if the document is over a
-    /// limit (TDD §11.4).
+    /// limit (TDD §11.4). A file that is not Markdown has no preview.
     pub fn large_file_notice(&self, cx: &App) -> Option<&'static str> {
+        if self.kind.source_only() {
+            return self
+                .plain_source(cx)
+                .then_some(strings::LARGE_FILE_NO_COLORS);
+        }
         match (self.preview_on_save(cx), self.plain_source(cx)) {
             (true, true) => Some(strings::LARGE_FILE_BOTH),
             (true, false) => Some(strings::LARGE_FILE_PREVIEW_ON_SAVE),
@@ -1072,11 +1115,13 @@ impl DocumentView {
         let reopened = self.pending_preview_top.is_some() || self.pending_editor_view.is_some();
         let reload = self.path() == Some(path.as_path());
         let opens_in_source = self.mode == ViewMode::Source || (!reopened && !reload);
+        // A file that is not Markdown has no preview (F-3).
+        let markdown = !FileKind::of(&path).source_only();
         let limits = SettingsStore::global(cx).settings().large_files;
         self.loading_path = Some(path.clone());
         let load = cx.background_spawn(async move {
             load_file(path, root.as_deref(), version, |bytes| {
-                opens_in_source && limits.preview_on_save(bytes)
+                !markdown || (opens_in_source && limits.preview_on_save(bytes))
             })
         });
         self.load_task = Some(cx.spawn(async move |this, cx| {
@@ -1173,7 +1218,14 @@ impl DocumentView {
                 .unwrap_or_default(),
         );
         self.document = loaded.document;
+        self.kind = FileKind::of(&loaded.path);
+        self.binary = loaded.binary.then_some(loaded.path);
         self.preview_stale = false;
+        // A file that is not Markdown shows in Source mode only (F-3), also
+        // in a reopened tab.
+        if self.kind.source_only() {
+            self.mode = ViewMode::Source;
+        }
         // A large file opens in Source mode (TDD §11.4): the preview of a
         // large file is slow to show (#67), and it updates only on save.
         if self.preview_on_save(cx) && !reopened && !reload && self.mode != ViewMode::Source {
@@ -1193,7 +1245,7 @@ impl DocumentView {
             self.pending_place = Some(kept.place);
         }
         self.remembered = Remembered::default();
-        if !parsed {
+        if !parsed && !self.kind.source_only() {
             // The load skipped the preview parse (#74): the word count and
             // the preview get it now, on the background executor.
             self.parse_now(cx);
@@ -1218,6 +1270,8 @@ impl DocumentView {
         self.leave_save();
         self.preview_stale = false;
         self.document = Some(Document::untitled());
+        self.kind = FileKind::Markdown;
+        self.binary = None;
         let path = self.parse_path();
         self.preview.update(cx, |preview, cx| {
             preview.set_document(path, PreviewDoc::default(), None, cx);
@@ -1466,6 +1520,14 @@ impl DocumentView {
         // The file on disk is the text now.
         self.disk_notice = None;
         let moved = old.as_deref() != Some(new.as_path());
+        if moved {
+            // Save As can change what the file is (F-3). A file that is not
+            // Markdown shows in Source mode only.
+            self.kind = FileKind::of(&new);
+            if self.kind.source_only() {
+                self.mode = ViewMode::Source;
+            }
+        }
         // Save As changed the folder of relative links. A large file gets
         // its preview on save (TDD §11.4).
         if moved || self.preview_stale {
@@ -1517,6 +1579,12 @@ impl DocumentView {
     /// exist, and focuses it; Read mode focuses the preview. The panes keep
     /// their place ([`Self::place_for`]). This never writes to disk (F-11).
     pub fn set_mode(&mut self, mode: ViewMode, window: &mut Window, cx: &mut Context<Self>) {
+        // A file that is not Markdown has Source mode only (F-3).
+        let mode = if self.kind.source_only() {
+            ViewMode::Source
+        } else {
+            mode
+        };
         let old = self.mode;
         if mode.is_split() {
             self.last_split = mode;
@@ -1669,13 +1737,14 @@ impl DocumentView {
     /// Make the editor if the mode shows it and it does not exist, give it
     /// the text of a new file, and apply the editor settings.
     fn prepare_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.is_none() && self.mode.shows_editor() {
+        // A file that is not text has no editor (F-3).
+        if self.editor.is_none() && self.mode.shows_editor() && self.binary.is_none() {
             self.make_editor(window, cx);
         }
         let Some(editor) = self.editor.clone() else {
             return;
         };
-        let options = EditorOptions::from_settings(cx, self.preview_on_save(cx));
+        let options = EditorOptions::from_settings(cx, self.preview_on_save(cx), self.kind);
         let text = self.pending_text.take();
         let read_only = self.is_read_only();
         if text.is_none() && self.editor_options == Some(options) {
@@ -1745,7 +1814,7 @@ impl DocumentView {
     }
 
     fn make_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let options = EditorOptions::from_settings(cx, self.preview_on_save(cx));
+        let options = EditorOptions::from_settings(cx, self.preview_on_save(cx), self.kind);
         let text = self.pending_text.take().unwrap_or_default();
         let read_only = self.is_read_only();
         let factory = options.highlighter_factory(cx);
@@ -1788,7 +1857,10 @@ impl DocumentView {
         };
         // A rope clone is cheap (C-1).
         document.set_text(editor.read(cx).text().clone());
-        if self.preview_on_save(cx) {
+        if self.kind.source_only() {
+            // No preview to parse for (F-3).
+            cx.notify();
+        } else if self.preview_on_save(cx) {
             // A large file: the preview updates on save or ⌘R (TDD §11.4).
             // Drop a parse that waits: it has an old text.
             self.parse_task = None;
@@ -1813,6 +1885,10 @@ impl DocumentView {
         let Some(document) = &self.document else {
             return;
         };
+        // Only Markdown has a preview (F-3).
+        if self.kind.source_only() {
+            return;
+        }
         self.version += 1;
         self.preview_stale = false;
         let version = self.version;
@@ -2151,24 +2227,31 @@ impl DocumentView {
             .debug_selector(|| "editor-pane".into())
             .size_full()
             .capture_action(cx.listener(Self::paste_guard))
-            // Before the editor: list continuation and list indent (E-10).
-            .capture_action(cx.listener(Self::list_enter))
-            .capture_action(cx.listener(Self::list_indent))
-            .capture_action(cx.listener(Self::list_outdent))
-            // Format menu (E-10): enabled only where the editor shows.
-            .on_action(cx.listener(Self::toggle_bold))
-            .on_action(cx.listener(Self::toggle_italic))
-            .on_action(cx.listener(Self::toggle_inline_code))
-            .on_action(cx.listener(Self::insert_link))
-            .on_action(cx.listener(Self::set_heading))
-            .on_action(cx.listener(Self::toggle_bullet_list))
-            .on_action(cx.listener(Self::toggle_numbered_list))
-            .on_action(cx.listener(Self::toggle_task_list))
-            .on_action(cx.listener(Self::toggle_quote))
-            // Enabled only on heading lines: on other lines it would do
-            // nothing.
-            .when(self.selection_has_heading(cx), |pane| {
-                pane.on_action(cx.listener(Self::remove_heading))
+            // The Markdown commands are for Markdown only (F-3): in other
+            // files the menu items are off and the keys go to the editor.
+            .when(!self.kind.source_only(), |pane| {
+                pane
+                    // Before the editor: list continuation and list indent
+                    // (E-10).
+                    .capture_action(cx.listener(Self::list_enter))
+                    .capture_action(cx.listener(Self::list_indent))
+                    .capture_action(cx.listener(Self::list_outdent))
+                    // Format menu (E-10): enabled only where the editor
+                    // shows.
+                    .on_action(cx.listener(Self::toggle_bold))
+                    .on_action(cx.listener(Self::toggle_italic))
+                    .on_action(cx.listener(Self::toggle_inline_code))
+                    .on_action(cx.listener(Self::insert_link))
+                    .on_action(cx.listener(Self::set_heading))
+                    .on_action(cx.listener(Self::toggle_bullet_list))
+                    .on_action(cx.listener(Self::toggle_numbered_list))
+                    .on_action(cx.listener(Self::toggle_task_list))
+                    .on_action(cx.listener(Self::toggle_quote))
+                    // Enabled only on heading lines: on other lines it
+                    // would do nothing.
+                    .when(self.selection_has_heading(cx), |pane| {
+                        pane.on_action(cx.listener(Self::remove_heading))
+                    })
             })
             .bg(cx.theme().background)
             .children(self.find_bar.clone())
@@ -2255,6 +2338,40 @@ impl DocumentView {
         })
     }
 
+    /// The notice of a file that is not text (F-3), with a button that
+    /// opens it in its default app.
+    fn render_binary(&self, path: &Path, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let path = path.to_path_buf();
+        v_flex()
+            .id("binary-file")
+            .debug_selector(|| "binary-file".into())
+            .size_full()
+            .justify_center()
+            .items_center()
+            .gap(px(layout::BAR_GAP))
+            .bg(theme.background)
+            .child(
+                div()
+                    .text_color(theme.foreground)
+                    .child(strings::BINARY_FILE),
+            )
+            .child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(strings::BINARY_FILE_DETAIL),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "open-with-default-app".into())
+                    .child(
+                        Button::new("open-with-default-app")
+                            .label(strings::OPEN_WITH_DEFAULT_APP)
+                            .on_click(move |_, _, cx| cx.open_with_system(&path)),
+                    ),
+            )
+    }
+
     fn render_preview(&self, cx: &Context<Self>) -> impl IntoElement {
         div()
             .size_full()
@@ -2298,10 +2415,17 @@ impl Render for DocumentView {
             .size_full()
             .children(self.render_disk_bar(cx));
         let body = |content: gpui::AnyElement| div().flex_1().min_h_0().w_full().child(content);
+        if let Some(path) = &self.binary {
+            return root
+                .child(body(self.render_binary(path, cx).into_any_element()))
+                .children(self.render_loading(cx));
+        }
+        // With no document (the file cannot be read), the preview shows
+        // why, also in Source mode.
         if let Some(editor) = self
             .editor
             .clone()
-            .filter(|_| self.mode == ViewMode::Source)
+            .filter(|_| self.mode == ViewMode::Source && self.document.is_some())
         {
             return root
                 .child(body(self.render_editor(&editor, cx).into_any_element()))
