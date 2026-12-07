@@ -13,6 +13,9 @@ sprig-settings.workspace = true
 # The session file (F-9).
 sprig-workspace.workspace = true
 gpui-kit.workspace = true
+# Finder and Dock open events (F-1).
+futures-channel.workspace = true
+url.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

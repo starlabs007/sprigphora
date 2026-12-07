@@ -422,16 +422,17 @@ fn recent_items_follow_opens_and_clear(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_recent_file_outside_the_open_workspaces_opens_its_folder(cx: &mut TestAppContext) {
+fn a_recent_file_outside_the_open_workspaces_opens_as_a_tab(cx: &mut TestAppContext) {
     let setup = setup(&[("a.md", "# A\n")]);
     let outside = setup.other.join("o.md");
     fs::write(&outside, "# O\n").unwrap();
     start(&setup, cx);
     let (handle, view) = only_window(cx);
     dispatch(handle, OpenRecentFile { path: outside }, cx);
+    // Same rule as a file from Finder (#57 Q1): no folder opens for it.
     assert_eq!(
         cx.read(|cx| view.read(cx).root().map(Path::to_path_buf)),
-        Some(setup.other.clone())
+        None
     );
     assert_eq!(names(&view, cx), ["o.md"]);
 }

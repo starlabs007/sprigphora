@@ -39,6 +39,8 @@ sprig_actions!(
     Quit,
     /// Show the folder picker and open the selected folder (W-1).
     OpenFolder,
+    /// Show the file picker and open the selected files (⌘O, F-1).
+    OpenFile,
     /// Close the active window.
     CloseWindow,
     /// Make a new untitled document (⌘N). Its first save asks for a path.
@@ -162,15 +164,17 @@ pub struct SetHeading {
     pub level: u8,
 }
 
-/// Open these folders, each as a workspace (W-1). The app activates a
-/// window that has the folder open already, else uses an empty window
-/// (`target` first), else opens a new window.
+/// Open these folders and files (W-1, F-1). Each folder opens as a
+/// workspace: the app activates a window that has the folder open already,
+/// else uses an empty window (`target` first), else opens a new window.
+/// Each file opens as a tab: in the window whose workspace holds it, else
+/// in `target` or the front window.
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = sprigphora, no_json)]
-pub struct OpenFolderPaths {
-    /// The folders to open.
+pub struct OpenPaths {
+    /// The folders and files to open.
     pub paths: Vec<PathBuf>,
-    /// The window to use first if it has no folder (the window of a drop).
+    /// The window to use first (the window of a drop).
     pub target: Option<gpui::AnyWindowHandle>,
 }
 

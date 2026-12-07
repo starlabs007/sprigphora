@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.33 (session restore and recent items §12.3, #56) |
+| Status | Draft v0.34 (open files and the app bundle §12.5, #57) |
 | Date | 2026-12-06 |
-| Based on | `docs/PRD.md` v0.15 |
+| Based on | `docs/PRD.md` v0.16 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -1512,15 +1512,56 @@ pub struct TokenStyle {
   Apple menu ▸ Recent Items; #56 Q2). File ▸ Open Recent lists
   workspaces, then files, then Clear Menu (our lists only; gpui has no
   API to clear the macOS list). An item that is gone shows an alert and
-  leaves the lists. A recent file opens in the window whose workspace
-  holds it, else in the active window if it has a workspace, else its
-  folder opens as a workspace. The empty Quick Open list shows the
-  recent files of the workspace (#55 Q2).
+  leaves the lists. A recent file opens as any other file (§12.5). The
+  empty Quick Open list shows the recent files of the workspace (#55 Q2).
 
 ### 12.4 UI text
 
 All UI strings are in one module, `sprig-ui/src/strings.rs`, so that
 translation is easy later (PRD §2.2).
+
+### 12.5 Open files and the app bundle (F-1, F-2)
+
+- One open path for all sources: File ▸ Open… (⌘O, a file picker with
+  more than one selection), a drop on a window, Finder "Open With", a
+  double-click, a drop on the Dock icon, File ▸ Open Recent and the
+  command line (`sprigphora <path>...`). `app::open_paths` makes each path
+  canonical (a missing path: log only), opens the folders first as
+  workspaces (W-1), then the files.
+- A file opens as a tab in the window whose workspace holds it (the
+  deepest one). Else it opens in the drop window or the front window
+  (active window, else the top of the window stack), and the file tree
+  does not change (#57 Q1). With no window, a new window with no folder
+  opens, with the sidebar hidden. The files of one open go to one window.
+  A setting to open the parent folder as a workspace instead is #89.
+- A window with no folder holds its tabs in the view (`loose_tabs`).
+  When a folder opens in that window, the tabs move to the workspace. The
+  breadcrumb of a window with no folder shows the file name only.
+- gpui's file picker has no file type filter: it shows all files. A file
+  that is not Markdown opens as text (F-3).
+- Finder and the Dock send `file://` URLs (`App::on_open_urls`). At
+  launch macOS sends them before the app is ready, so they wait in a
+  channel; the app opens them after session restore, with the command line
+  paths, and opens no empty window if they opened one. Later URLs open
+  as they come, and the app comes to the front.
+- `.txt` opens as Markdown in v1.0 (#57 Q2). No shell command such as
+  `sprig` in v1.0 (#57 Q3): the README shows `open -a Sprigphora` and the
+  binary path.
+- Bundle: `bundle/Info.plist` (bundle ID, `LSMinimumSystemVersion` 13.0,
+  `CFBundleIconFile`), `bundle/Sprigphora.icns`. Document types, both
+  with role Editor: Markdown (`net.daringfireball.markdown`, imported
+  type for `.md`, `.markdown`, `.mdown`, `.mkd`; rank Default) and plain
+  text (`public.plain-text`, `.txt`; rank Alternate, so the app does not
+  ask to be the default text editor). A third type, folders
+  (`public.folder`, role Viewer, rank Alternate), lets the Dock icon take
+  a dropped folder and puts the app in Finder's "Open With" for folders;
+  Finder stays the default app for folders.
+- `scripts/build-app.sh`: release build for `aarch64` and `x86_64` with
+  `MACOSX_DEPLOYMENT_TARGET` from the Info.plist, `lipo`, the bundle, the
+  version from `Cargo.toml`, an ad-hoc signature (no Developer ID in
+  v1.0, PRD §5), and a zip (`ditto`) that keeps the file modes.
+- macOS 26 shows a plain `.icns` in a grey frame. The Icon Composer icon
+  (`Assets.car`, needs Xcode 26 `actool`) comes before v1.0.
 
 ## 13. Test strategy
 
@@ -1690,8 +1731,9 @@ Workflows: `.github/workflows/ci.yml`, `macos.yml` and `release-build.yml`.
 - Only runs on `dev` save the macOS build cache. `dev` is the default
   branch, so other runs can restore it. They do not upload.
 - Universal build (`macos-15`), on push to `main` and by hand: release build
-  for `aarch64` and `x86_64`, then `lipo`. The `.app` bundle joins this job
-  in M1 (F-1, F-2).
+  for `aarch64` and `x86_64`, then `lipo` and the `.app` bundle
+  (`scripts/build-app.sh`, §12.5). It checks the bundle with `plutil -lint`
+  and `lipo`, and uploads the binary and the zipped `.app`.
 - Local: `scripts/check.sh` runs the fast and macOS job commands. It needs
   `cargo-deny` and `cargo-about`, at the versions in `ci.yml`:
   `cargo install --locked cargo-deny@0.22.3` and
@@ -1746,7 +1788,7 @@ These choices were accepted on 2026-12-03.
 | Milestone | Technical work |
 | --- | --- |
 | M0 | Workspace setup, CI, `cargo-deny`. App shell, tree, Read and Split modes, settings, two themes. **Spikes:** C-2 highlight path (done, S-01), `Input` line-ending behavior (done, S-02, C-7), gutter hook (done, S-03, C-8), find/replace options (done, S-04, C-9), language count (done, S-05, C-4), autolinks (done, S-06, C-10), screenshot capture (done, S-07, C-11), idle CPU (done, S-08, C-12). |
-| M1 | Document load/save with F-11 tests, tabs, Quick Open, M-7 highlighting, code fences, find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), watcher and reload, session restore. |
+| M1 | Document load/save with F-11 tests, tabs, Quick Open, M-7 highlighting, code fences, find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), watcher and reload, session restore and recent items (F-7), open files (F-1) and the `.app` bundle (F-2). |
 | M2 | Workspace search. |
 | M3 | `CliGitBackend` reads, status, badges, gutter, source diff views. |
 | M4 | Git writes, progress, errors. |

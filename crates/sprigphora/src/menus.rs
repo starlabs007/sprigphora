@@ -14,7 +14,7 @@ use sprig_ui::{
     MAX_HEADING_LEVEL, MenuChecks, RecentItems,
     actions::{
         About, ClearRecentItems, CloseTab, CloseWindow, CycleViewMode, Find, FindAndReplace,
-        FindNext, FindPrevious, Hide, HideOthers, InsertLink, Minimize, NewFile, NextTab,
+        FindNext, FindPrevious, Hide, HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFile,
         OpenFolder, OpenRecentFile, OpenRecentWorkspace, OpenSettings, PreviousTab, QuickOpen,
         Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs, SetHeading,
         ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides, ToggleBold, ToggleBulletList,
@@ -52,6 +52,7 @@ pub fn set_menus(cx: &mut App) {
         ]),
         Menu::new(strings::MENU_FILE).items([
             MenuItem::action(strings::MENU_NEW_FILE, NewFile),
+            MenuItem::action(strings::MENU_OPEN_FILE, OpenFile),
             MenuItem::action(strings::MENU_OPEN_FOLDER, OpenFolder),
             MenuItem::submenu(Menu::new(strings::MENU_OPEN_RECENT).items(recent_items(cx))),
             MenuItem::action(strings::MENU_QUICK_OPEN, QuickOpen),

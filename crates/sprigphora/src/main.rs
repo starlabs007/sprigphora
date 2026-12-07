@@ -1,6 +1,7 @@
 //! Sprigphora app: main, app init, menus, actions, keymap and windows.
 //!
-//! Usage: `sprigphora [FOLDER...]`. Each folder opens in its own window.
+//! Usage: `sprigphora [PATH...]`. Each folder opens in its own window; each
+//! file opens as a tab (F-1).
 
 mod app;
 #[cfg(test)]
@@ -14,6 +15,8 @@ mod highlight_tests;
 mod keymap;
 mod logging;
 mod menus;
+#[cfg(test)]
+mod open_flow_tests;
 #[cfg(test)]
 mod preview_flow_tests;
 #[cfg(test)]
@@ -42,18 +45,26 @@ mod zoom_flow_tests;
 
 use std::{path::PathBuf, time::Instant};
 
+use futures_channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui_kit::App;
 
 fn main() {
     let start = Instant::now();
     logging::init();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "start");
-    let folders: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
 
     // The icon files of gpui-component (file tree, clear button) and of our
     // views (preview).
     let application = gpui_kit::application().with_assets(sprig_ui::SprigAssets);
     application.on_reopen(app::reopen);
+    // Finder "Open With", double-click and Dock drops (F-1). macOS sends the
+    // files of a launch before the app is ready, so they wait in a queue.
+    let (url_sender, url_receiver) = unbounded::<Vec<String>>();
+    application.on_open_urls(move |urls| {
+        // The receiver is gone only when the app quits.
+        let _ = url_sender.unbounded_send(urls);
+    });
     application.run(move |cx| {
         app::init(cx);
         // FSEvents (W-7, F-5), before the first window. Tests set the fake
@@ -61,10 +72,10 @@ fn main() {
         cx.set_global(sprig_ui::FileWatcher::system());
         #[cfg(target_os = "macos")]
         terminate::install(cx);
-        // The windows of the last session (F-9), then the folders of the
-        // command line (#56 Q3).
+        // The windows of the last session (F-9), then the paths of the
+        // command line (#56 Q3) and of Finder.
         session::restore(cx);
-        open_start_windows(folders, cx);
+        open_start_windows(paths, url_receiver, cx);
         log_first_frame(start, cx);
         // Start-up (TDD §11.2): the window first, then the rest.
         menus::install(cx);
@@ -86,10 +97,27 @@ fn log_first_frame(start: Instant, cx: &mut App) {
     });
 }
 
-/// Open the folders from the command line, or one empty window.
-fn open_start_windows(folders: Vec<PathBuf>, cx: &mut App) {
-    app::open_folders(folders, cx);
+/// Open the paths from the command line and the files that macOS sent at
+/// launch, or one empty window. Then open the files that macOS sends later.
+fn open_start_windows(
+    mut paths: Vec<PathBuf>,
+    mut urls: UnboundedReceiver<Vec<String>>,
+    cx: &mut App,
+) {
+    while let Ok(batch) = urls.try_recv() {
+        paths.extend(app::paths_from_urls(batch));
+    }
+    app::open_paths(paths, cx);
     if cx.windows().is_empty() && app::open_workspace_window(None, cx).is_none() {
         cx.quit();
     }
+    cx.spawn(async move |cx| {
+        while let Ok(batch) = urls.recv().await {
+            cx.update(|cx| {
+                app::open_paths(app::paths_from_urls(batch), cx);
+                cx.activate(true);
+            });
+        }
+    })
+    .detach();
 }
