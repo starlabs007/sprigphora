@@ -1,0 +1,104 @@
+# Manual smoke checklist
+
+Checks that the automated tests cannot do (TDD §13.7): real FSEvents from
+other apps, Finder and Dock, real keyboards and system settings. Do the
+"M1" part at the end of M1 and before each release. Do the "Before
+release" part before each release.
+
+## How to run the checks
+
+1. Make the app: `scripts/build-app.sh` (output:
+   `target/bundle/Sprigphora.app`).
+2. To keep your own session and settings, start the app with a scratch
+   `HOME`:
+
+   ```sh
+   mkdir -p /tmp/sprig-smoke/home
+   HOME=/tmp/sprig-smoke/home target/bundle/Sprigphora.app/Contents/MacOS/sprigphora
+   ```
+
+   Finder, the Dock and `open -a` start the app with your real `HOME`.
+   For those checks, copy the app to `/Applications` or use it from
+   `target/bundle/`.
+3. Test folder: a git repo with two branches that change the same `.md`
+   file, plus some other `.md` files and a subfolder.
+4. Write the result in the table: date, macOS version, Mac (Apple silicon
+   or Intel), Pass or Fail, and a note or an issue for each Fail.
+
+## M1
+
+### Files changed by other apps (W-7, F-5)
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 1.1 | In Finder, make a new file in the workspace folder. | The tree shows the file. |
+| 1.2 | In Finder, rename an open file. | The tree shows the new name. The tab keeps the old name, struck through, and the "deleted on disk" bar shows (TDD §8.3 step 6). |
+| 1.3 | In Finder, move a file to a subfolder. | The tree shows the file in the subfolder. |
+| 1.4 | In Finder, move an open file to the Trash. | The tab shows that the file is deleted. ⌘S writes the file again. |
+| 1.5 | Open a file with no changes. Change and save it in another editor (TextEdit or VS Code). | The tab reloads. The cursor stays on its line. |
+| 1.6 | Type in a file (do not save). Change and save it in another editor. | A bar shows above the editor. Reload (then Discard) takes the other text. Keep Mine keeps your text, and ⌘S writes it with no alert. |
+| 1.7 | Open a file with no changes. Run `git checkout` of the other branch. | The tab reloads with the text of the other branch. |
+| 1.8 | Type in a file (do not save). Run `git checkout` of the other branch. | The bar shows. Your text stays until you choose. |
+| 1.9 | `touch` an open file. | Nothing changes. No bar shows. |
+
+### Open files (F-1, F-2)
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 2.1 | In Finder, right-click a `.md` file, select Open With ▸ Sprigphora. | The file opens as a tab. |
+| 2.2 | In Finder, drop a folder on the Sprigphora app icon. (Finder has no Open With for folders, TDD §12.5.) | The folder opens as a workspace in a window, with the sidebar. |
+| 2.3 | Make Sprigphora the default app for `.md`. Double-click a `.md` file. | The file opens as a tab. |
+| 2.4 | Drop a file on the Dock icon. Then drop a folder. | The file opens as a tab. The folder opens as a workspace. |
+| 2.5 | Drop a file and a folder on an open window. | The file opens as a tab in that window. The folder opens as a workspace. |
+| 2.6 | `open -a Sprigphora file.md`, then `open -a Sprigphora folder`. | As 2.1 and 2.2. |
+| 2.7 | With the app closed, start the binary with a folder and a file in it as arguments. | One window with the folder; the file is a tab in it. |
+
+### Session and recent items (F-9, F-7)
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 3.1 | Open a workspace and some tabs in different modes. Quit with ⌘Q. Start the app. | The same windows, tabs, modes and cursors. |
+| 3.2 | File ▸ Open Recent: open a file and a workspace. Then Clear Menu. | They open. The list is empty after Clear Menu. |
+| 3.3 | Put a window in full screen (⌃⌘F). Quit. Start the app. | The window opens in full screen. |
+
+### Unsaved changes (F-6)
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 4.1 | Type in two tabs. Quit from the Dock (right-click ▸ Quit). | The dialog shows. Cancel stops the quit. |
+| 4.2 | Type in a tab. Log out of macOS. | The dialog shows. Cancel stops the logout (macOS tells you). |
+
+### Keys on a real keyboard
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 5.1 | ⌘⇧] and ⌘⇧[, ⌃Tab and ⌃⇧Tab. | Next and previous tab. |
+| 5.2 | ⌘+, ⌘-, ⌘0. | Zoom in, zoom out, actual size. |
+| 5.3 | Format keys: ⌘⇧8 (bullet list), ⌘⇧7 (numbered list), ⌘⇧9 (task list), ⌘⇧. (quote), ⌥⌘1 (heading 1), ⌥⌘0 (remove heading). | Each changes the selected lines. |
+| 5.4 | ⌘F, ⌘G, ⌘⇧G, ⌥⌘F, Esc. | The find bar finds, goes to next and previous, shows replace, closes. |
+
+### Things to look at
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 6.1 | Put the pointer on a tab. | The close button and the tooltip with the path show. |
+| 6.2 | View ▸ Scroll Sync. | The menu checkmark follows the state. |
+| 6.3 | Open a file with a code block in Read mode. Put the pointer on the block. | The language label shows. The copy button shows on hover, and it puts the code on the clipboard. |
+| 6.4 | Open a 10 MB file. | The loading indicator shows, then the file in Source mode with the large-file notice. |
+| 6.5 | Open a file with remote images (needs the internet). | Placeholders, then the images. |
+
+## Before release
+
+| # | Check |
+| --- | --- |
+| 7.1 | VoiceOver reads the labels of the buttons, tabs, tree rows and panes. |
+| 7.2 | Reduce motion and Increase contrast (System Settings ▸ Accessibility ▸ Display) apply. |
+| 7.3 | Git push and pull with an SSH remote and an HTTPS remote (M4). |
+| 7.4 | First start on a Mac without the Command Line Tools. |
+| 7.5 | Typing latency (P-2) on an Apple silicon Mac and an Intel Mac. |
+
+## Results
+
+| Date | Version | macOS | Mac | Checks | Fails (issue) |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-07 | 0.1.0 (`dev` + this checklist) | 26 | Apple silicon | 1.1–1.9, 2.1, 2.3, 2.4, 2.6, 2.7 pass; 2.2 step corrected (no Open With for folders) | 2.5: no drop feedback over panes (fix in its own PR) |

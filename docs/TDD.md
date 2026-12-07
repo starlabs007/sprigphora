@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.38 (minimum macOS 14, #60) |
+| Status | Draft v0.39 (folders: no Finder "Open With", #60) |
 | Date | 2026-12-07 |
 | Based on | `docs/PRD.md` v0.19 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1680,8 +1680,10 @@ translation is easy later (PRD §2.2).
   text (`public.plain-text`, `.txt`; rank Alternate, so the app does not
   ask to be the default text editor). A third type, folders
   (`public.folder`, role Viewer, rank Alternate), lets the Dock icon take
-  a dropped folder and puts the app in Finder's "Open With" for folders;
-  Finder stays the default app for folders.
+  a dropped folder (also a drop on the app icon in Finder); Finder stays
+  the default app for folders. Finder has no "Open With" for a plain
+  folder in any app, so a folder opens from the Dock, ⌘⇧O, a drop on a
+  window, `open -a` or the command line.
 - `scripts/build-app.sh`: release build for `aarch64` and `x86_64` with
   `MACOSX_DEPLOYMENT_TARGET` from the Info.plist, `lipo`, the bundle, the
   version from `Cargo.toml`, an ad-hoc signature (no Developer ID in
