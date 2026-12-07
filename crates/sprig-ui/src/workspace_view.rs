@@ -1209,6 +1209,8 @@ impl WorkspaceView {
     /// Folders and files dropped on the window (W-1, F-1). The app opens
     /// them, and uses this window first.
     fn drop_paths(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        // The drag ends: the next drag starts with no drop window.
+        clear_external_drop_window(window.window_handle().window_id(), cx);
         let paths = paths.paths().to_vec();
         if !paths.is_empty() {
             let target = Some(window.window_handle());
@@ -1847,8 +1849,11 @@ impl Render for WorkspaceView {
             })
             .on_drop(cx.listener(Self::drop_paths))
             .on_drag_move::<ExternalPaths>(|event, window, cx| {
+                let id = window.window_handle().window_id();
                 if event.bounds.contains(&event.event.position) {
-                    set_external_drop_window(window.window_handle().window_id(), cx);
+                    set_external_drop_window(id, cx);
+                } else {
+                    clear_external_drop_window(id, cx);
                 }
             })
             .size_full()
@@ -1888,6 +1893,20 @@ impl Global for ExternalDropWindow {}
 fn set_external_drop_window(id: WindowId, cx: &mut App) {
     if cx.try_global::<ExternalDropWindow>().and_then(|w| w.0) != Some(id) {
         cx.set_global(ExternalDropWindow(Some(id)));
+    }
+}
+
+/// The window that shows the drop feedback for a drag of files from
+/// another app, if any (for tests).
+pub fn external_drop_window(cx: &App) -> Option<WindowId> {
+    cx.try_global::<ExternalDropWindow>().and_then(|w| w.0)
+}
+
+/// The drag left window `id` or dropped on it: no window shows the drop
+/// feedback, if `id` is the drop window. A newer drop window stays.
+fn clear_external_drop_window(id: WindowId, cx: &mut App) {
+    if cx.try_global::<ExternalDropWindow>().and_then(|w| w.0) == Some(id) {
+        cx.set_global(ExternalDropWindow(None));
     }
 }
 

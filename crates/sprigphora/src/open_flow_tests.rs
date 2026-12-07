@@ -395,3 +395,38 @@ fn the_drop_feedback_follows_the_drag_to_another_window(cx: &mut TestAppContext)
     assert!(!shows(first, cx), "the first window lost the feedback");
     assert!(shows(second, cx));
 }
+
+/// The drop window is cleared when the files drop and when the drag moves
+/// out of the window, so a later drag does not start with an old one.
+#[gpui::test]
+fn a_drop_or_a_move_out_clears_the_drop_window(cx: &mut TestAppContext) {
+    let setup = setup();
+    init(cx);
+    let (handle, _) = new_window(cx);
+    draw(handle, cx);
+    let drop_window = |cx: &TestAppContext| cx.read(sprig_ui::external_drop_window);
+    let id = handle.window_id();
+    let center = point(
+        px(DEFAULT_WINDOW_SIZE.0 / 2.),
+        px(DEFAULT_WINDOW_SIZE.1 / 2.),
+    );
+    let outside = point(px(-10.), px(-10.));
+    let paths = gpui::ExternalPaths(vec![setup.outside.clone()].into());
+
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.simulate_event(gpui::FileDropEvent::Entered {
+        position: center,
+        paths: paths.clone(),
+    });
+    assert_eq!(drop_window(cx), Some(id));
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.simulate_event(gpui::FileDropEvent::Pending { position: outside });
+    assert_eq!(drop_window(cx), None, "the drag moved out");
+
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.simulate_event(gpui::FileDropEvent::Pending { position: center });
+    assert_eq!(drop_window(cx), Some(id));
+    vcx.simulate_event(gpui::FileDropEvent::Submit { position: center });
+    draw(handle, cx);
+    assert_eq!(drop_window(cx), None, "the files dropped");
+}
