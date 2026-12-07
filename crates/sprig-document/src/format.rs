@@ -56,6 +56,21 @@ impl Default for ByteFormat {
     }
 }
 
+/// How many bytes at the start of a file [`is_binary`] looks at. The same
+/// as git (`FIRST_FEW_BYTES`), so a file that git shows as binary does not
+/// open here either.
+pub const BINARY_CHECK_BYTES: usize = 8000;
+
+/// Whether `bytes` are not text (F-3): a NUL byte in the first
+/// [`BINARY_CHECK_BYTES`], as git checks. A UTF-16 file has NUL bytes, so a
+/// UTF-16 BOM makes it text (F-10).
+pub fn is_binary(bytes: &[u8]) -> bool {
+    if matches!(Encoding::for_bom(bytes), Some((encoding, _)) if encoding != encoding_rs::UTF_8) {
+        return false;
+    }
+    bytes[..bytes.len().min(BINARY_CHECK_BYTES)].contains(&0)
+}
+
 /// Why a document opens read-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadOnlyReason {
@@ -217,6 +232,20 @@ mod tests {
 
     fn format(bytes: &[u8]) -> ByteFormat {
         decode(bytes).format
+    }
+
+    #[test]
+    fn a_nul_byte_near_the_start_is_binary() {
+        assert!(is_binary(b"GIF89a\0\0"));
+        assert!(!is_binary(b"fn main() {}\n"));
+        assert!(!is_binary(b""));
+        // UTF-16 text has NUL bytes, but its BOM makes it text.
+        assert!(!is_binary(b"\xFF\xFEa\0b\0"));
+        assert!(!is_binary(b"\xFE\xFF\0a\0b"));
+        // Only the first bytes count, as in git.
+        let mut late = vec![b'a'; BINARY_CHECK_BYTES];
+        late.push(0);
+        assert!(!is_binary(&late));
     }
 
     #[test]

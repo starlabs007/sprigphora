@@ -204,6 +204,12 @@ pub const READ_ONLY_MIXED_LINE_ENDINGS: &str = "Read-only: this file has mixed l
 pub fn read_only_encoding(encoding: &str) -> String {
     format!("Read-only: this file is not UTF-8. It shows as {encoding}.")
 }
+/// Content area: the file is not text (F-3). It does not open.
+pub const BINARY_FILE: &str = "Can't open this file";
+/// Content area: more about [`BINARY_FILE`].
+pub const BINARY_FILE_DETAIL: &str = "This file is not a text file.";
+/// Content area: the button that opens a binary file in its default app.
+pub const OPEN_WITH_DEFAULT_APP: &str = "Open With Default App";
 /// Content area: the file cannot be read. `error` says why.
 pub fn file_open_failed(error: &str) -> String {
     format!("Cannot open the file: {error}")
@@ -217,6 +223,64 @@ pub const VIEW_MODE_SPLIT_VERTICAL: &str = "Split vertical";
 pub const VIEW_MODE_SPLIT_HORIZONTAL: &str = "Split horizontal";
 /// Status bar: view mode Source (E-1a).
 pub const VIEW_MODE_SOURCE: &str = "Source";
+
+/// Status bar: the language of a file that is not Markdown and has no
+/// language (F-3).
+pub const PLAIN_TEXT: &str = "Plain Text";
+
+/// Status bar: the name of a code language (F-3), from its registry name
+/// (`crate::code::LANGUAGES`). An unknown name shows as it is.
+pub fn language_label(language: &str) -> &str {
+    match language {
+        "astro" => "Astro",
+        "bash" => "Shell",
+        "c" => "C",
+        "cmake" => "CMake",
+        "cpp" => "C++",
+        "csharp" => "C#",
+        "css" => "CSS",
+        "dart" => "Dart",
+        "diff" => "Diff",
+        "dockerfile" => "Dockerfile",
+        "ejs" => "EJS",
+        "elixir" => "Elixir",
+        "elm" => "Elm",
+        "erb" => "ERB",
+        "erlang" => "Erlang",
+        "go" => "Go",
+        "haskell" => "Haskell",
+        "html" => "HTML",
+        "ini" => "INI",
+        "java" => "Java",
+        "javascript" => "JavaScript",
+        "json" => "JSON",
+        "kotlin" => "Kotlin",
+        "lua" => "Lua",
+        "make" => "Makefile",
+        "markdown" => "Markdown",
+        "nix" => "Nix",
+        "objc" => "Objective-C",
+        "php" => "PHP",
+        "powershell" => "PowerShell",
+        "proto" => "Protocol Buffers",
+        "python" => "Python",
+        "r" => "R",
+        "ruby" => "Ruby",
+        "rust" => "Rust",
+        "scala" => "Scala",
+        "scss" => "SCSS",
+        "sql" => "SQL",
+        "svelte" => "Svelte",
+        "swift" => "Swift",
+        "toml" => "TOML",
+        "tsx" => "TSX",
+        "typescript" => "TypeScript",
+        "xml" => "XML",
+        "yaml" => "YAML",
+        "zig" => "Zig",
+        other => other,
+    }
+}
 
 /// Title bar mode switch: Read mode (E-1).
 pub const MODE_SWITCH_READ: &str = "Read";
@@ -233,6 +297,9 @@ pub const MENU_REFRESH_PREVIEW: &str = "Refresh Preview";
 pub const LARGE_FILE_PREVIEW_ON_SAVE: &str = "Large file: the preview updates on save or ⌘R";
 /// Status bar: the file is over `large_files.plain_source_mb`.
 pub const LARGE_FILE_PLAIN_SOURCE: &str = "Large file: no inline styles in the source";
+/// Status bar: a file that is not Markdown is over
+/// `large_files.plain_source_mb` (F-3).
+pub const LARGE_FILE_NO_COLORS: &str = "Large file: no colors in the source";
 /// Status bar: the file is over the two limits.
 pub const LARGE_FILE_BOTH: &str =
     "Large file: the preview updates on save or ⌘R, no inline styles in the source";

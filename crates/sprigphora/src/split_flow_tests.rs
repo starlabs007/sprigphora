@@ -81,11 +81,33 @@ pub(crate) fn open_with_settings(text: &str, settings: &str, cx: &mut TestAppCon
 /// As [`open_with_settings`], but no frame is drawn yet: the file loads
 /// when the executor runs.
 fn open_without_frame(text: &str, settings: &str, cx: &mut TestAppContext) -> Flow {
+    open_named_without_frame("doc.md", text.as_bytes(), settings, cx)
+}
+
+/// Open a workspace with the file `name` (`bytes`) and open the file, with
+/// `settings` as the text of the settings file.
+pub(crate) fn open_named(
+    name: &str,
+    bytes: &[u8],
+    settings: &str,
+    cx: &mut TestAppContext,
+) -> Flow {
+    let flow = open_named_without_frame(name, bytes, settings, cx);
+    flow.draw(cx);
+    flow
+}
+
+fn open_named_without_frame(
+    name: &str,
+    bytes: &[u8],
+    settings: &str,
+    cx: &mut TestAppContext,
+) -> Flow {
     let dir = tempfile::tempdir().unwrap();
     let support = tempfile::tempdir().unwrap();
     let settings_path = support.path().join("settings.json");
     fs::write(&settings_path, settings).unwrap();
-    fs::write(dir.path().join("doc.md"), text).unwrap();
+    fs::write(dir.path().join(name), bytes).unwrap();
     let paths = AppPaths {
         settings: Some(settings_path),
         default_settings: None,
@@ -98,7 +120,7 @@ fn open_without_frame(text: &str, settings: &str, cx: &mut TestAppContext) -> Fl
     cx.update(|cx| open_folders(vec![dir.path().to_path_buf()], cx));
     cx.run_until_parked();
     let root = fs::canonicalize(dir.path()).unwrap();
-    let path = root.join("doc.md");
+    let path = root.join(name);
     view.update(cx, |view, cx| view.open_file(path, None, cx));
     Flow {
         _dirs: [dir, support],
@@ -129,7 +151,7 @@ impl Flow {
             .expect("a file is open")
     }
 
-    fn mode(&self, cx: &TestAppContext) -> ViewMode {
+    pub(crate) fn mode(&self, cx: &TestAppContext) -> ViewMode {
         let document = self.document(cx);
         cx.read(|cx| document.read(cx).mode())
     }
@@ -148,7 +170,7 @@ impl Flow {
         VisualTestContext::from_window(self.handle, cx)
     }
 
-    fn editor_text(&self, cx: &TestAppContext) -> String {
+    pub(crate) fn editor_text(&self, cx: &TestAppContext) -> String {
         let document = self.document(cx);
         cx.read(|cx| {
             let editor = document.read(cx).editor().expect("the editor exists");
@@ -167,7 +189,7 @@ impl Flow {
     }
 
     /// Debug text of every preview item.
-    fn preview_items(&self, cx: &TestAppContext) -> Vec<String> {
+    pub(crate) fn preview_items(&self, cx: &TestAppContext) -> Vec<String> {
         let preview = self.preview(cx);
         cx.read(|cx| {
             preview
@@ -921,7 +943,7 @@ fn large_text() -> String {
 }
 
 impl Flow {
-    fn word_count(&self, cx: &TestAppContext) -> Option<usize> {
+    pub(crate) fn word_count(&self, cx: &TestAppContext) -> Option<usize> {
         let document = self.document(cx);
         cx.read(|cx| document.read(cx).word_count(cx))
     }
@@ -931,13 +953,13 @@ impl Flow {
         cx.read(|cx| document.read(cx).is_preview_stale())
     }
 
-    fn large_file_notice(&self, cx: &TestAppContext) -> Option<&'static str> {
+    pub(crate) fn large_file_notice(&self, cx: &TestAppContext) -> Option<&'static str> {
         let document = self.document(cx);
         cx.read(|cx| document.read(cx).large_file_notice(cx))
     }
 
     /// Type `text` at the end, and wait longer than the parse debounce.
-    fn type_at_end(&self, text: &str, cx: &mut TestAppContext) {
+    pub(crate) fn type_at_end(&self, text: &str, cx: &mut TestAppContext) {
         let document = self.document(cx);
         document.update_in(&mut self.visual(cx), |document, window, cx| {
             document.focus(window, cx)

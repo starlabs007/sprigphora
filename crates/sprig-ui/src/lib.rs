@@ -7,10 +7,12 @@
 pub mod actions;
 pub mod assets;
 pub mod code;
+pub mod code_highlighter;
 #[cfg(test)]
 mod code_samples;
 pub mod document_view;
 pub mod editor_commands;
+pub mod file_kind;
 pub mod file_tree;
 pub mod find_bar;
 pub mod highlighter;

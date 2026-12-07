@@ -32,7 +32,8 @@ mod format;
 pub use disk::{DiskChange, DiskCheck, DiskState, check_disk, disk_change, hash, write_atomic};
 pub use document::{Document, LoadError, SaveJob, SaveOutcome, Saved, load};
 pub use format::{
-    BOM, ByteFormat, Decoded, LineEnding, ReadOnlyReason, decode, encode, normalize_line_endings,
+    BINARY_CHECK_BYTES, BOM, ByteFormat, Decoded, LineEnding, ReadOnlyReason, decode, encode,
+    is_binary, normalize_line_endings,
 };
 /// The rope type of the document text (the same as the editor's, C-1).
 pub use ropey::Rope;
