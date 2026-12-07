@@ -1036,6 +1036,13 @@ review of #59:
   and 400 MB for all frames; the first bad frame stops the decode (a
   decoder can repeat its error for ever). A decoder panic is caught and is
   an error.
+- After the decode, an image with a side over 4,096 px
+  (`MAX_DISPLAY_SIDE`) is made smaller (same aspect ratio, before the
+  RGBA copy; animation frames too). The pane is never wider than the
+  screen (5K: 5,120 px), and a decoded image costs its RGBA bytes twice:
+  in RAM and as a GPU texture (unified memory). Measured on #96 (release):
+  maps of 58 and 73 MP keep 33 and 45 MB, not 233 and 291 MB; decode
+  0.5–0.6 s; peak while one decodes 280–335 MB, freed after.
   Extra bytes after an image are never used.
 - SVG: a local `.svg` file still goes to gpui `img(path)` (resvg), as in
   M0. Remote SVG does not load (placeholder): an SVG file can need much

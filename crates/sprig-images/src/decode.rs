@@ -13,6 +13,11 @@
 //!   returns [`DecodeError::Panicked`].
 //! - A decoder can give an error on each call for a broken animation: the
 //!   first error stops the decode.
+//!
+//! After the decode, an image with a side over [`MAX_DISPLAY_SIDE`] is
+//! made smaller. The preview never shows it wider than the pane, so the
+//! extra pixels only cost memory: once in RAM and once more as a GPU
+//! texture (#96: two maps of 58 and 73 MP took about 1 GB).
 
 use std::{
     io::Cursor,
@@ -22,6 +27,7 @@ use std::{
 use image::{
     AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, Rgba,
     codecs::{gif::GifDecoder, jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder},
+    imageops,
 };
 
 /// Most pixels in one image or one animation frame: 100 megapixels (owner
@@ -34,6 +40,13 @@ pub const MAX_SIDE: u32 = 16_384;
 
 /// Most frames in one animation (owner decision on #59).
 pub const MAX_FRAMES: usize = 300;
+
+/// Most pixels on one side of a decoded image: a larger image is made
+/// smaller to fit, with the same aspect ratio. Not a safety limit (that is
+/// [`MAX_PIXELS`]), a memory limit: the preview pane is narrower than the
+/// screen, and the widest Mac screen (5K, Retina) is 5,120 pixels wide, so
+/// 4,096 pixels stay sharp in a pane.
+pub const MAX_DISPLAY_SIDE: u32 = 4_096;
 
 /// Bytes per pixel of a decoded image (8-bit RGBA).
 pub const BYTES_PER_PIXEL: u64 = 4;
@@ -68,6 +81,9 @@ pub struct DecodeLimits {
     pub max_frames: usize,
     /// Most bytes of all decoded frames together.
     pub max_decoded_bytes: u64,
+    /// Most pixels on one side after the decode: larger images are made
+    /// smaller.
+    pub max_display_side: u32,
 }
 
 impl Default for DecodeLimits {
@@ -77,6 +93,7 @@ impl Default for DecodeLimits {
             max_side: MAX_SIDE,
             max_frames: MAX_FRAMES,
             max_decoded_bytes: MAX_DECODED_BYTES,
+            max_display_side: MAX_DISPLAY_SIDE,
         }
     }
 }
@@ -189,9 +206,45 @@ fn check_size(decoder: &mut impl ImageDecoder, limits: &DecodeLimits) -> Result<
 
 fn still(mut decoder: impl ImageDecoder, limits: &DecodeLimits) -> Result<Vec<Frame>, DecodeError> {
     check_size(&mut decoder, limits)?;
-    let mut image = DynamicImage::from_decoder(decoder)?.into_rgba8();
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    // Smaller first, then RGBA: the RGBA copy is then of the small image.
+    if let Some((width, height)) =
+        display_size(image.width(), image.height(), limits.max_display_side)
+    {
+        image = image.thumbnail_exact(width, height);
+    }
+    let mut image = image.into_rgba8();
     to_bgra(&mut image);
     Ok(vec![Frame::new(image)])
+}
+
+/// The size to which an image of `width` × `height` is made smaller to fit
+/// `max_side`, with the same aspect ratio, or `None` if it fits.
+fn display_size(width: u32, height: u32, max_side: u32) -> Option<(u32, u32)> {
+    let longest = width.max(height);
+    if longest <= max_side {
+        return None;
+    }
+    let scale = |side: u32| {
+        let scaled = u64::from(side) * u64::from(max_side) / u64::from(longest);
+        // At least 1 pixel; at most `max_side`, so it fits in a `u32`.
+        scaled.clamp(1, u64::from(max_side)) as u32
+    };
+    Some((scale(width), scale(height)))
+}
+
+/// `frame` made smaller to `width` × `height`; its place in the
+/// animation and its delay stay.
+fn smaller_frame(frame: &Frame, width: u32, height: u32) -> Frame {
+    let buffer = frame.buffer();
+    let scale_x = |x: u32| (u64::from(x) * u64::from(width) / u64::from(buffer.width())) as u32;
+    let scale_y = |y: u32| (u64::from(y) * u64::from(height) / u64::from(buffer.height())) as u32;
+    Frame::from_parts(
+        imageops::thumbnail(buffer, width, height),
+        scale_x(frame.left()),
+        scale_y(frame.top()),
+        frame.delay(),
+    )
 }
 
 fn frames<'a>(
@@ -223,6 +276,11 @@ fn frames<'a>(
         total_bytes += pixels * BYTES_PER_PIXEL;
         if total_bytes > limits.max_decoded_bytes {
             return Err(DecodeError::AnimationTooLarge);
+        }
+        if let Some((width, height)) =
+            display_size(buffer.width(), buffer.height(), limits.max_display_side)
+        {
+            frame = smaller_frame(&frame, width, height);
         }
         to_bgra(frame.buffer_mut());
         out.push(frame);
@@ -367,6 +425,45 @@ mod tests {
             decode(&png(3, 2), &limits),
             Err(DecodeError::TooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn a_large_image_is_made_smaller_with_its_aspect_ratio() {
+        let limits = DecodeLimits {
+            max_display_side: 10,
+            ..DecodeLimits::default()
+        };
+        let frames = decode(&png(40, 20), &limits).unwrap();
+        assert_eq!(frames[0].buffer().dimensions(), (10, 5));
+        // The color stays, in BGRA order.
+        assert_eq!(frames[0].buffer().get_pixel(3, 3).0, [30, 20, 10, 255]);
+        let frames = decode(&png(3, 400), &limits).unwrap();
+        assert_eq!(frames[0].buffer().dimensions(), (1, 10));
+        // An image that fits keeps its size.
+        let frames = decode(&png(10, 7), &limits).unwrap();
+        assert_eq!(frames[0].buffer().dimensions(), (10, 7));
+    }
+
+    #[test]
+    fn animation_frames_are_made_smaller_too() {
+        let limits = DecodeLimits {
+            max_display_side: 1,
+            ..DecodeLimits::default()
+        };
+        let frames = decode(&gif(3), &limits).unwrap();
+        assert_eq!(frames.len(), 3);
+        for frame in &frames {
+            assert_eq!(frame.buffer().dimensions(), (1, 1));
+            assert_eq!(frame.delay(), Delay::from_numer_denom_ms(10, 1));
+        }
+    }
+
+    #[test]
+    fn display_sizes() {
+        assert_eq!(display_size(4096, 100, 4096), None);
+        assert_eq!(display_size(10_315, 7_049, 4096), Some((4096, 2799)));
+        assert_eq!(display_size(10_800, 5_400, 4096), Some((4096, 2048)));
+        assert_eq!(display_size(16_384, 1, 4096), Some((4096, 1)));
     }
 
     #[test]
