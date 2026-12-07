@@ -16,6 +16,7 @@ pub mod find_bar;
 pub mod highlighter;
 pub mod layout;
 pub mod preview;
+pub mod quick_open;
 pub mod settings;
 pub mod strings;
 pub mod theme;
@@ -30,6 +31,7 @@ pub use document_view::{
 pub use file_tree::{FileTreeEvent, FileTreeView};
 pub use find_bar::{FindBar, FindBarEvent, FindMemory, FindOption};
 pub use preview::{PreviewEvent, PreviewView};
+pub use quick_open::{FileIndexModel, QuickOpenEvent, QuickOpenView};
 pub use settings::{SettingsProblem, SettingsStore};
 pub use sprig_markdown::commands::MAX_HEADING_LEVEL;
 pub use sprig_workspace::{MAX_CLOSED_TABS, MAX_TAB_NUMBER, TabId};

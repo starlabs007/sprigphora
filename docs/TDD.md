@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.31 (watcher and live reload §8.2, §8.3, #54) |
+| Status | Draft v0.32 (Quick Open, file index and visibility classes §8.1, #55) |
 | Date | 2026-12-06 |
-| Based on | `docs/PRD.md` v0.14 |
+| Based on | `docs/PRD.md` v0.15 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -111,7 +111,7 @@ its action exists.
 | Diff | `similar` | Line diff and word diff. |
 | Watch | `notify` (FSEvents) + own debouncer | §8. |
 | Search | `ignore`, `grep-searcher`, `grep-regex`, `grep-matcher` | §10. |
-| Fuzzy match | `nucleo-matcher` | Quick Open (T-6). |
+| Quick Open match | Own substring matcher (`sprig-search`) | T-6, #55: no fuzzy match, so no `nucleo-matcher` (MPL-2.0). |
 | Encoding | `encoding_rs`, `chardetng` | Detect non-UTF-8 files for read-only view (F-10). |
 | Settings | `serde`, `serde_json`, `serde_ignored` | JSON with comments and trailing commas: an own pass turns them into spaces, so `serde_json` errors keep the line and column. `serde_ignored` lists unknown keys. §12.2. |
 | Errors | `thiserror` in libraries, `anyhow` in the app | |
@@ -695,8 +695,55 @@ One workspace per window in v1.0 (W-1). Data:
 - `tree: FileTree`: nodes with `name`, `kind`, `children: Option<Vec<NodeId>>`
   (`None` = not loaded yet, lazy load, W-4), git badge, change dot.
 - `file_index`: a flat list of all files (respect `.gitignore`), for Quick
-  Open (T-6). Built on the background executor with `ignore::WalkParallel`,
-  then kept up to date from watch events.
+  Open (T-6). See "File index and Quick Open" below.
+
+Visibility classes (#55, `sprig-workspace/src/visibility.rs`). Every item
+of the workspace folder is in one class:
+
+| Class | Items | Tree, tree filter | Quick Open, search (M2) |
+| --- | --- | --- | --- |
+| Never shown | `.git` (folder or file), `.DS_Store`, `._*` (AppleDouble), `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems`, `.DocumentRevisions-V100`, `Icon\r` (`NEVER_SHOWN_NAMES`, `APPLE_DOUBLE_PREFIX`) | no | no |
+| Ignored | `.gitignore`, `.ignore`, `.git/info/exclude` and the global git excludes ignore them (`.gitignore` only in a git repository, as git and ripgrep do) | yes | no |
+| Shown | all others, also dot files that are not ignored (`.github/`, `.vscode/`) | yes | yes |
+
+The watcher still reports events in `.git` (M3 needs them); the tree and
+the index drop them. W-5 (v1.1) adds settings to hide the ignored class
+and the dot files of the shown class.
+
+File index and Quick Open (T-6, M1-10, issue #55):
+
+- `FileIndex` (`sprig-workspace/src/index.rs`): the relative paths of all
+  shown files, sorted, in an `Arc<Vec<PathBuf>>`. `FileIndexModel`
+  (`sprig-ui/src/quick_open.rs`) makes it with `FileIndex::build` (an
+  `ignore` walk) on the background executor when the folder opens.
+- Each watch batch goes to `FileIndex::updated` on the background executor,
+  one batch after the other. It walks again only the paths of the batch,
+  from the root and only through the folders on the way to them, so the
+  ignore files above a path count, as in a full walk. A changed `.gitignore`
+  or `.ignore` walks its folder again; a changed `.git/info/exclude`, a new
+  or removed `.git`, or a `Rescan` of the root walks the whole workspace. The
+  files below each path go out of the sorted list (one run each), and the
+  new ones merge in. `None` when nothing changed, so a save does not run
+  the query again.
+- Matcher (`sprig-search`, no fuzzy match, owner decision on #55): the query
+  splits at spaces into words; each word must occur in the relative path
+  as one unit. Smart case: with no uppercase letter in the query, case is
+  ignored (Unicode lowercase, char by char). Rank: `MatchTier` (file name
+  same as the query, name starts with it, name contains all words, only the
+  path contains them), then fewer chars, then Finder order. At most
+  `MAX_RESULTS` (200) results; bold ranges only for those. 10,000 paths:
+  under 2 ms per query in release (`benches/quick_open.rs`; budget 16 ms).
+- Panel (`QuickOpenView`): ⌘P (File ▸ Quick Open…) shows it over the
+  content area, below the title bar; ⌘P again focuses its field. Each change
+  of the query matches on the background executor; a result of an old
+  query is dropped. The index entity notifies the panel, so a new or removed
+  file shows at once. Rows show the file name, then the folder in the muted
+  color; matched text is bold. ↑ ↓ stop at the first and last row (bound in
+  `QuickOpen > Input`: the one-line input takes ↑ ↓ in its own context and
+  does nothing with them). ⏎ or a click opens the file in a tab, or
+  activates its tab; Esc or a click outside closes the panel. An empty
+  query shows no files until M1-11 gives recent files (#55 Q2). All files
+  show, not only Markdown; they open as from the tree (#55 Q3).
 
 v1.1 (W-2, W-3): a window holds `Vec<Workspace>`. Keep tab and pane state
 in a `WorkspaceState` struct now, so v1.1 only adds the list.

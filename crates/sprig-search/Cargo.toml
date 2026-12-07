@@ -1,0 +1,21 @@
+[package]
+name = "sprig-search"
+description = "Workspace search and the Quick Open matcher. No gpui."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+sprig-workspace.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "quick_open"
+harness = false
+
+[lints]
+workspace = true

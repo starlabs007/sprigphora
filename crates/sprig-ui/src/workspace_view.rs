@@ -8,7 +8,7 @@ use gpui::{
     App, AppContext as _, Context, ElementId, Entity, ExternalPaths, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, PromptButton, PromptLevel, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    WeakEntity, Window, deferred, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _, TitleBar,
@@ -29,9 +29,9 @@ use sprig_workspace::{
 use crate::{
     actions::{
         ActivateTab, CloseTab, CycleViewMode, Find, FindAndReplace, FindNext, FindPrevious,
-        NewFile, NextTab, OpenFolder, OpenFolderPaths, OpenSettings, PreviousTab, RefreshPreview,
-        ReopenClosedTab, ResetZoom, Save, SaveAs, SwapSplitSides, ToggleScrollSync, ToggleSidebar,
-        ZoomIn, ZoomOut,
+        NewFile, NextTab, OpenFolder, OpenFolderPaths, OpenSettings, PreviousTab, QuickOpen,
+        RefreshPreview, ReopenClosedTab, ResetZoom, Save, SaveAs, SwapSplitSides, ToggleScrollSync,
+        ToggleSidebar, ZoomIn, ZoomOut,
     },
     assets::icons,
     document_view::{
@@ -41,6 +41,7 @@ use crate::{
     find_bar::FindMemory,
     layout,
     preview::PreviewView,
+    quick_open::{FileIndexModel, QuickOpenEvent, QuickOpenView},
     settings::{SettingsProblem, SettingsStore},
     strings,
     theme::ThemeStore,
@@ -132,6 +133,10 @@ pub struct WorkspaceView {
     root: Option<PathBuf>,
     workspace: Option<Entity<Workspace>>,
     file_tree: Option<Entity<FileTreeView>>,
+    /// The file index for Quick Open (T-6), while a folder is open.
+    file_index: Option<Entity<FileIndexModel>>,
+    /// The Quick Open panel, while it shows.
+    quick_open: Option<Entity<QuickOpenView>>,
     /// The document of each open tab. The tab order and the active tab are
     /// in the [`WorkspaceState`] of the workspace.
     documents: HashMap<TabId, Entity<DocumentView>>,
@@ -210,6 +215,8 @@ impl WorkspaceView {
             root: None,
             workspace: None,
             file_tree: None,
+            file_index: None,
+            quick_open: None,
             documents: HashMap::new(),
             active_document: None,
             closed_tabs: ClosedTabs::default(),
@@ -250,7 +257,10 @@ impl WorkspaceView {
         let workspace = cx.new(|_| Workspace::with_canonical_root(root.clone()));
         let file_tree = cx.new(|cx| FileTreeView::new(workspace.clone(), window, cx));
         cx.subscribe(&file_tree, Self::on_file_tree_event).detach();
+        // The first walk runs on the background executor (TDD §8.1).
+        let file_index = cx.new(|cx| FileIndexModel::new(root.clone(), cx));
         self.watches.watch_root(&root, cx);
+        self.file_index = Some(file_index);
         self.root = Some(root);
         self.workspace = Some(workspace);
         self.file_tree = Some(file_tree);
@@ -265,6 +275,16 @@ impl WorkspaceView {
     /// The file tree of this window, if a folder is open.
     pub fn file_tree(&self) -> Option<&Entity<FileTreeView>> {
         self.file_tree.as_ref()
+    }
+
+    /// The file index of Quick Open, if a folder is open.
+    pub fn file_index(&self) -> Option<&Entity<FileIndexModel>> {
+        self.file_index.as_ref()
+    }
+
+    /// The Quick Open panel, while it shows.
+    pub fn quick_open_panel(&self) -> Option<&Entity<QuickOpenView>> {
+        self.quick_open.as_ref()
     }
 
     /// The document of the active tab, if a tab is open.
@@ -490,8 +510,8 @@ impl WorkspaceView {
         self.watches.set_folders(folders, cx);
     }
 
-    /// A batch of the watcher: the tree follows it (W-7), and each tab whose
-    /// file it touches checks the disk (F-5).
+    /// A batch of the watcher: the tree and the file index follow it (W-7),
+    /// and each tab whose file it touches checks the disk (F-5).
     fn on_watch_batch(&mut self, batch: Vec<FsEvent>, cx: &mut Context<Self>) {
         let documents: Vec<_> = self
             .documents
@@ -507,8 +527,47 @@ impl WorkspaceView {
         for document in documents {
             document.update(cx, |document, cx| document.check_disk(cx));
         }
+        if let Some(index) = &self.file_index {
+            let batch = batch.clone();
+            index.update(cx, |index, cx| index.apply_batch(batch, cx));
+        }
         if let Some(tree) = &self.file_tree {
             tree.update(cx, |tree, cx| tree.apply_batch(batch, cx));
+        }
+    }
+
+    /// ⌘P: show the Quick Open panel (T-6), or focus its field if it shows.
+    fn quick_open(&mut self, _: &QuickOpen, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = &self.quick_open {
+            panel.update(cx, |panel, cx| panel.focus(window, cx));
+            return;
+        }
+        let (Some(root), Some(index)) = (self.root.clone(), self.file_index.clone()) else {
+            return;
+        };
+        let panel = cx.new(|cx| QuickOpenView::new(root, index, window, cx));
+        cx.subscribe(&panel, Self::on_quick_open_event).detach();
+        self.quick_open = Some(panel);
+        cx.notify();
+    }
+
+    fn on_quick_open_event(
+        &mut self,
+        _: Entity<QuickOpenView>,
+        event: &QuickOpenEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_quick_open(cx);
+        if let QuickOpenEvent::Open(path) = event {
+            self.open_file(path.clone(), None, cx);
+        }
+    }
+
+    /// Close the Quick Open panel; the active tab gets the focus again.
+    fn close_quick_open(&mut self, cx: &mut Context<Self>) {
+        if self.quick_open.take().is_some() {
+            self.focus_active = true;
+            cx.notify();
         }
     }
 
@@ -1238,6 +1297,30 @@ impl WorkspaceView {
             )
     }
 
+    /// The Quick Open panel over the window, at the top of the content
+    /// area. A click outside the panel closes it.
+    fn render_quick_open(
+        &self,
+        panel: Entity<QuickOpenView>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        deferred(
+            div()
+                .id("quick-open-backdrop")
+                .absolute()
+                .inset_0()
+                .pt(px(layout::TITLE_BAR_HEIGHT + layout::QUICK_OPEN_TOP))
+                .flex()
+                .justify_center()
+                .items_start()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.close_quick_open(cx)),
+                )
+                .child(panel),
+        )
+    }
+
     fn render_content(&self, cx: &Context<Self>) -> impl IntoElement {
         let content = v_flex().id("content").flex_1().min_w_0().h_full();
         if self.root.is_some() {
@@ -1396,7 +1479,11 @@ impl Render for WorkspaceView {
             Some(document.entity_id()) != active
                 && document.focus_handle(cx).contains_focused(window, cx)
         });
-        if std::mem::take(&mut self.focus_active) || focus_hidden {
+        let quick_open_focused = self
+            .quick_open
+            .as_ref()
+            .is_some_and(|panel| panel.read(cx).input().focus_handle(cx).is_focused(window));
+        if (std::mem::take(&mut self.focus_active) || focus_hidden) && !quick_open_focused {
             match self.active_document.clone() {
                 Some(document) => document.update(cx, |d, cx| d.focus(window, cx)),
                 // No tab is left: keep the keys (⌘⇧T) in this window.
@@ -1422,6 +1509,7 @@ impl Render for WorkspaceView {
         let theme = cx.theme();
         v_flex()
             .id("workspace")
+            .relative()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_scroll_sync))
@@ -1459,6 +1547,7 @@ impl Render for WorkspaceView {
             })
             .when(self.root.is_some(), |this| {
                 this.on_action(cx.listener(Self::new_file))
+                    .on_action(cx.listener(Self::quick_open))
             })
             .on_drop(cx.listener(Self::drop_paths))
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
@@ -1478,6 +1567,9 @@ impl Render for WorkspaceView {
                     .child(self.render_content(cx)),
             )
             .child(self.render_status_bar(cx))
+            .when_some(self.quick_open.clone(), |this, panel| {
+                this.child(self.render_quick_open(panel, cx))
+            })
     }
 }
 

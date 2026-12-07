@@ -20,16 +20,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use crate::{sort::compare_entries, tree_update::TreeChange};
-
-/// Name of the git folder. The tree never shows it (issue #24). In a git
-/// worktree or a submodule, `.git` is a file; the tree hides it too.
-pub const GIT_DIR_NAME: &str = ".git";
-
-/// Whether the tree hides an entry with this name.
-pub fn is_hidden_name(name: &OsStr) -> bool {
-    name == GIT_DIR_NAME
-}
+use crate::{sort::compare_entries, tree_update::TreeChange, visibility::is_never_shown};
 
 /// Id of a node in a [`FileTree`]. Ids are not used again after their node
 /// is removed, so an old id never points to a different node.
@@ -115,7 +106,7 @@ pub fn read_folder(path: &Path) -> io::Result<Vec<Entry>> {
         // is not shown.
         let Ok(entry) = entry else { continue };
         let name = entry.file_name();
-        if is_hidden_name(&name) {
+        if is_never_shown(&name) {
             continue;
         }
         entries.push(Entry {
@@ -268,7 +259,7 @@ impl FileTree {
             .collect();
         let mut children = Vec::with_capacity(entries.len());
         for entry in entries {
-            if is_hidden_name(&entry.name) {
+            if is_never_shown(&entry.name) {
                 continue;
             }
             let key = (entry.name, entry.kind);
@@ -328,7 +319,7 @@ impl FileTree {
     /// not in the workspace.
     pub fn add_path(&mut self, path: &Path, kind: NodeKind) -> Option<NodeId> {
         let name = path.file_name()?;
-        if is_hidden_name(name) {
+        if is_never_shown(name) {
             return None;
         }
         let parent = self.find(path.parent()?)?;
@@ -381,7 +372,7 @@ impl FileTree {
             let loaded = self
                 .node(parent)
                 .is_some_and(|n| n.is_folder() && n.children.is_some());
-            (loaded && !is_hidden_name(name)).then(|| (parent, name.to_os_string()))
+            (loaded && !is_never_shown(name)).then(|| (parent, name.to_os_string()))
         });
         self.detach(id);
         let Some((parent, name)) = target else {

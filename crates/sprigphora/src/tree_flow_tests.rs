@@ -122,7 +122,7 @@ impl Flow {
 
 /// Bytes of every file below `root`, with the paths.
 fn disk_bytes(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    sprig_workspace::walk_files(root)
+    sprig_workspace::walk_files(root, sprig_workspace::IgnoredFiles::Include)
         .into_iter()
         .chain([PathBuf::from(".git/HEAD")])
         .map(|p| {
