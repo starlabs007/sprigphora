@@ -36,6 +36,7 @@ fn open(bytes: &[u8], cx: &mut TestAppContext) -> Flow {
     let paths = AppPaths {
         settings: None,
         default_settings: None,
+        session: None,
     };
     cx.update(|cx| init_with(paths, cx));
     let (handle, view) = cx

@@ -10,6 +10,8 @@ repository.workspace = true
 [dependencies]
 sprig-ui.workspace = true
 sprig-settings.workspace = true
+# The session file (F-9).
+sprig-workspace.workspace = true
 gpui-kit.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
@@ -24,7 +26,6 @@ sprig-document.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 # For `#[gpui::test]` (same crate as gpui-kit uses).
 gpui = { workspace = true, features = ["test-support"] }
-sprig-workspace.workspace = true
 sprig-theme.workspace = true
 tempfile.workspace = true
 # Editor highlighter tests (issue #49).

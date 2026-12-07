@@ -151,8 +151,8 @@ impl ViewMode {
     }
 }
 
-/// Size and side order of one split direction (E-2b, E-2c). Kept in memory
-/// only in M0 (session restore F-9 is M1).
+/// Size and side order of one split direction (E-2b, E-2c). The session
+/// file keeps it (F-9).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct SplitLayout {
     /// Part of the width or height that the editor has, from 0 to 1.
@@ -175,8 +175,9 @@ impl SplitLayout {
     };
 }
 
-/// What a closed tab needs to come back as it was (⌘⇧T, T-1, #47 Q4):
-/// mode, split layouts, cursor and scroll.
+/// What a closed tab needs to come back as it was (⌘⇧T, T-1, #47 Q4), and
+/// what the session file keeps of a tab (F-9): mode, split layouts, cursor
+/// and scroll.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ViewState {
     /// The view mode.

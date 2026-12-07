@@ -132,7 +132,26 @@ sprig_actions!(
     /// Format: remove the heading marker of the selected lines (they become
     /// paragraphs). Enabled only when a selected line is a heading.
     RemoveHeading,
+    /// File ▸ Open Recent ▸ Clear Menu (F-7): forget the recent workspaces
+    /// and files.
+    ClearRecentItems,
 );
+
+/// File ▸ Open Recent (F-7): open a recent workspace folder.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = sprigphora, no_json)]
+pub struct OpenRecentWorkspace {
+    /// The workspace folder.
+    pub path: PathBuf,
+}
+
+/// File ▸ Open Recent (F-7): open a recent file.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = sprigphora, no_json)]
+pub struct OpenRecentFile {
+    /// The file.
+    pub path: PathBuf,
+}
 
 /// Format (E-10): set the heading level of the selected lines, 1 to 6.
 /// [`RemoveHeading`] makes them paragraphs.

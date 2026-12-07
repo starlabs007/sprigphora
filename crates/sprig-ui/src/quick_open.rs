@@ -16,7 +16,7 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FontWeight, HighlightStyle,
+    App, AppContext as _, Context, Entity, EventEmitter, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
@@ -147,6 +147,9 @@ pub struct QuickOpenView {
     results_query: String,
     /// The match that runs now. A new query drops it.
     match_task: Option<Task<()>>,
+    /// The recent files of the workspace (relative to the root), the most
+    /// recent first: the list for an empty query (#55 Q2, F-7).
+    recent: Vec<PathBuf>,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -155,10 +158,12 @@ impl EventEmitter<QuickOpenEvent> for QuickOpenView {}
 
 impl QuickOpenView {
     /// A panel for the workspace `root` (canonical) with its file index.
-    /// The field gets the focus.
+    /// `recent` (relative to `root`, the most recent first) shows while the
+    /// query is empty. The field gets the focus.
     pub fn new(
         root: PathBuf,
         index: Entity<FileIndexModel>,
+        recent: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -170,7 +175,7 @@ impl QuickOpenView {
             // A new or removed file shows at once (#55).
             cx.observe(&index, |this, _, cx| this.start_match(cx)),
         ];
-        Self {
+        let mut this = Self {
             root,
             index,
             input,
@@ -179,9 +184,29 @@ impl QuickOpenView {
             selected: None,
             results_query: String::new(),
             match_task: None,
+            recent,
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
-        }
+        };
+        this.results = this.recent_rows(cx);
+        this.selected = (!this.results.is_empty()).then_some(0);
+        this
+    }
+
+    /// The rows of the recent files. Once the index exists, only files that
+    /// it has (a file can be deleted or hidden meanwhile).
+    fn recent_rows(&self, cx: &App) -> Vec<ResultRow> {
+        let files = self.index.read(cx).index().map(|index| index.files());
+        self.recent
+            .iter()
+            .filter(|path| files.is_none_or(|files| files.contains(path)))
+            .map(|path| ResultRow {
+                text: path.to_string_lossy().into_owned().into(),
+                name_start: file_name_start(path),
+                highlights: Vec::new(),
+                path: path.clone(),
+            })
+            .collect()
     }
 
     /// The field of the panel.
@@ -236,12 +261,12 @@ impl QuickOpenView {
             .index()
             .map(|index| index.files().clone());
         let Some(files) = files.filter(|_| !query.trim().is_empty()) else {
-            // An empty query shows no files (#55 Q2: recent files come
-            // with M1-11). Without an index, the walk starts the match
-            // when it ends.
+            // An empty query shows the recent files (#55 Q2). Without an
+            // index, the walk starts the match when it ends.
             self.match_task = None;
             if query.trim().is_empty() {
-                self.set_results(query, Vec::new(), cx);
+                let recent = self.recent_rows(cx);
+                self.set_results(query, recent, cx);
             }
             cx.notify();
             return;

@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.32 (Quick Open, file index and visibility classes §8.1, #55) |
+| Status | Draft v0.33 (session restore and recent items §12.3, #56) |
 | Date | 2026-12-06 |
 | Based on | `docs/PRD.md` v0.15 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1033,8 +1033,8 @@ Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
 - Each direction has its own `SplitLayout` (editor fraction, side order).
   The fraction is of the two panes without the divider (flex grow), so the
   minimum size (`MIN_PANE_WIDTH`, `MIN_PANE_HEIGHT`) is the same on both
-  sides. Double-click resets the fraction, not the order. In M0 this state
-  is in memory only (session restore F-9 is M1).
+  sides. Double-click resets the fraction, not the order. The session
+  file keeps both layouts of each tab (§12.3).
 - The divider is a gpui drag (`on_drag` + `on_drag_move` on the split); its
   center follows the mouse.
 - Source mode (E-1a, M1-16, issue #63): the editor fills the pane; no
@@ -1234,6 +1234,11 @@ repos).
 - Load the theme and settings synchronously (small files), so the first
   frame has the right colors.
 - Find git and build the file index after the first frame.
+- The log has a `first frame` line with the time from the start of `main`.
+  Spot check (#56, release, Apple silicon): a 10-tab session gives the
+  first frame in 386–412 ms after a warm start, the same as no session
+  (386–389 ms). The first start of a new binary took 817 ms (macOS
+  checks the binary on its first run).
 
 ### 11.3 Frame time (P-2, P-4, P-8)
 
@@ -1458,13 +1463,59 @@ pub struct TokenStyle {
 ### 12.3 Session state (F-9)
 
 - File: `~/Library/Application Support/Sprigphora/session.json`. This is
-  app state, not user text, so the app writes it.
-- Content: windows (frame, workspace root), tabs (path, mode, split
-  fraction and order, cursor, scroll anchor), active tab, recent files and
-  workspaces (F-7).
-- Write: debounced 1 s after a change, and on quit. Atomic write.
-- Restore: skip missing files with a notice. Restore never writes a
-  document file.
+  app state, not user text, so the app writes it. The model, read and
+  atomic write are in `sprig-workspace` (`session.rs`, no gpui).
+- Content: a format `version`; windows in the order they opened (frame
+  and state: normal, maximized, full screen; workspace root; sidebar
+  shown; zoom; scroll sync), the active window, tabs with a file (path,
+  mode, last split mode, both split layouts, cursor or selection as byte
+  offsets, editor scroll, preview top block and offset), the active tab,
+  the recent lists (F-7), and the state of closed workspace windows (see
+  below). Untitled tabs are not kept.
+- Read: once at start, before the first window (a small file, as the
+  settings; the windows need their frames). A missing file is the first
+  start. A bad file or another `version` gives the default start (one
+  empty window) and a log line, no crash. Values out of range take their
+  defaults.
+- Write: 1 s after the last change of a window, a tab or the recent
+  items (each change starts the time again), and on quit (`on_app_quit`,
+  after the F-6 guard, while the windows still exist). Only a text that
+  is not the same as the last one is written; after a failed write the
+  next save writes again. Writes run in order on the background
+  executor: a temporary file in the same folder, then a rename. The
+  active window is the workspace window that was active last, also when
+  the app is not in front. The session holds only saved state; unsaved buffers are lost
+  after the guard (#56 Q4; recovery is v1.1, PRD §8.2).
+- Restore (§11.2): each window opens with its frame (the default frame
+  if the saved one is on no display now), then checks on the background
+  executor which tab files exist, then loads them in parallel. A window
+  whose workspace folder is gone does not open (log line). Missing files
+  are skipped; a tab that the user opens during the check stays active;
+  the status bar says how many (tooltip: the paths) until a
+  click hides it. Restore never writes a document file (F-11). A start
+  with a path (command line, M1-12) restores the session first, then
+  opens the path (#56 Q3).
+- Closed windows: when a workspace window closes (not on quit), its
+  state (frame as last seen, sidebar, zoom, scroll sync, tabs) is kept
+  for its folder, at most one per folder and 10 in all. When the folder
+  opens again (Open Recent, Open Folder, a drop, the command line) in a
+  new window, the window gets that frame and its tabs come back as on
+  restore. In an empty window that shows already, the tabs and view
+  settings come back, but the window keeps its frame. A move, resize,
+  maximize or full screen change saves the session as any other change.
+  gpui on macOS reports a maximized (zoomed) window as a normal window
+  with the size of the screen; it comes back with that size.
+- Recent items (F-7): 10 workspaces and 10 files, the newest first. A
+  workspace enters when it opens; a file when it opens in a tab, comes
+  back with ⌘⇧T or is saved to a new path. Not on restore (the order
+  stays). macOS gets each item too (`add_recent_document`: Dock menu,
+  Apple menu ▸ Recent Items; #56 Q2). File ▸ Open Recent lists
+  workspaces, then files, then Clear Menu (our lists only; gpui has no
+  API to clear the macOS list). An item that is gone shows an alert and
+  leaves the lists. A recent file opens in the window whose workspace
+  holds it, else in the active window if it has a workspace, else its
+  folder opens as a workspace. The empty Quick Open list shows the
+  recent files of the workspace (#55 Q2).
 
 ### 12.4 UI text
 

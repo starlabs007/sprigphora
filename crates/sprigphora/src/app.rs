@@ -14,19 +14,20 @@ use gpui_kit::{
     point, px, size,
 };
 use sprig_ui::{
-    GuardResult, SettingsStore, ThemeStore, WorkspaceView,
+    GuardResult, RecentItems, SettingsStore, ThemeStore, WorkspaceView,
     actions::{
-        About, CloseWindow, Hide, HideOthers, Minimize, OpenFolder, OpenFolderPaths, OpenSettings,
-        Quit, ShowAll, ShowDefaultSettings, ShowHelp, ToggleFullScreen, Zoom,
+        About, ClearRecentItems, CloseWindow, Hide, HideOthers, Minimize, OpenFolder,
+        OpenFolderPaths, OpenRecentFile, OpenRecentWorkspace, OpenSettings, Quit, ShowAll,
+        ShowDefaultSettings, ShowHelp, ToggleFullScreen, Zoom,
     },
     layout, strings,
 };
 
-use crate::keymap;
+use crate::{keymap, session};
 
 /// Default window size (width, height) in points. Used only when there is
-/// no saved window frame: on the first start, or with no session. From M1,
-/// session restore (F-9, TDD §12.3) opens each window with its saved frame.
+/// no saved window frame: on the first start, or with no session. Session
+/// restore (F-9, TDD §12.3) opens each window with its saved frame.
 pub const DEFAULT_WINDOW_SIZE: (f32, f32) = (1100., 760.);
 
 /// Smallest window size (width, height) in points: the sidebar and two
@@ -49,6 +50,8 @@ pub struct AppPaths {
     pub settings: Option<PathBuf>,
     /// The read-only copy of the default settings.
     pub default_settings: Option<PathBuf>,
+    /// `session.json` (F-9). `None`: no session restore and no save.
+    pub session: Option<PathBuf>,
 }
 
 impl Global for AppPaths {}
@@ -59,6 +62,7 @@ impl AppPaths {
         Self {
             settings: sprig_settings::settings_path(),
             default_settings: sprig_settings::default_settings_path(),
+            session: sprig_settings::session_path(),
         }
     }
 }
@@ -119,6 +123,8 @@ pub fn init_with(paths: AppPaths, cx: &mut App) {
     cx.set_global(FileOpener::system());
     cx.set_global(Workspaces::default());
     cx.set_global(QuitState::default());
+    // Reads the session file and sets the recent items (F-9, F-7).
+    session::init(cx);
     register_actions(cx);
     keymap::bind_default_keys(cx);
 }
@@ -143,6 +149,15 @@ fn register_actions(cx: &mut App) {
         let OpenFolderPaths { paths, target } = action.clone();
         // Deferred: see `with_active_window`.
         cx.defer(move |cx| open_folders_for(paths, target, cx));
+    });
+    cx.on_action(|_: &ClearRecentItems, cx| RecentItems::clear(cx));
+    cx.on_action(|action: &OpenRecentWorkspace, cx| {
+        let path = action.path.clone();
+        cx.defer(move |cx| open_recent(path, true, cx));
+    });
+    cx.on_action(|action: &OpenRecentFile, cx| {
+        let path = action.path.clone();
+        cx.defer(move |cx| open_recent(path, false, cx));
     });
     cx.on_action(|_: &CloseWindow, cx| with_active_window(cx, close_window));
     cx.on_action(|_: &Minimize, cx| with_active_window(cx, |window, _| window.minimize_window()));
@@ -264,22 +279,31 @@ fn with_active_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'sta
 }
 
 /// The options of a new workspace window.
+#[cfg(test)]
 pub fn window_options(cx: &mut App) -> WindowOptions {
+    window_options_with(None, cx)
+}
+
+/// The options of a new workspace window with `bounds` (a saved frame), or
+/// with the default frame.
+fn window_options_with(bounds: Option<WindowBounds>, cx: &mut App) -> WindowOptions {
     let (width, height) = DEFAULT_WINDOW_SIZE;
     let (min_width, min_height) = MIN_WINDOW_SIZE;
     let window_size = size(px(width), px(height));
-    let active_bounds = cx
-        .active_window()
-        .and_then(|handle| handle.update(cx, |_, window, _| window.bounds()).ok());
-    let bounds = match active_bounds {
-        Some(active) => Bounds::new(
-            active.origin + point(px(CASCADE_OFFSET), px(CASCADE_OFFSET)),
-            window_size,
-        ),
-        None => Bounds::centered(None, window_size, cx),
-    };
+    let bounds = bounds.unwrap_or_else(|| {
+        let active_bounds = cx
+            .active_window()
+            .and_then(|handle| handle.update(cx, |_, window, _| window.bounds()).ok());
+        WindowBounds::Windowed(match active_bounds {
+            Some(active) => Bounds::new(
+                active.origin + point(px(CASCADE_OFFSET), px(CASCADE_OFFSET)),
+                window_size,
+            ),
+            None => Bounds::centered(None, window_size, cx),
+        })
+    });
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(bounds),
         window_min_size: Some(size(px(min_width), px(min_height))),
         titlebar: Some(TitlebarOptions {
             title: Some(strings::APP_NAME.into()),
@@ -294,7 +318,17 @@ pub fn open_workspace_window(
     root: Option<PathBuf>,
     cx: &mut App,
 ) -> Option<(AnyWindowHandle, Entity<WorkspaceView>)> {
-    let options = window_options(cx);
+    open_workspace_window_with(root, None, cx)
+}
+
+/// As [`open_workspace_window`], with `bounds` (a saved frame) or the
+/// default frame. The session observes the window (F-9).
+pub fn open_workspace_window_with(
+    root: Option<PathBuf>,
+    bounds: Option<WindowBounds>,
+    cx: &mut App,
+) -> Option<(AnyWindowHandle, Entity<WorkspaceView>)> {
+    let options = window_options_with(bounds, cx);
     match gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| WorkspaceView::new(root, window, cx))
     }) {
@@ -302,6 +336,7 @@ pub fn open_workspace_window(
             let workspaces = &mut cx.global_mut::<Workspaces>().0;
             workspaces.retain(|(_, view)| view.upgrade().is_some());
             workspaces.push((handle, view.downgrade()));
+            session::watch(&view, cx);
             Some((handle, view))
         }
         Err(err) => {
@@ -354,6 +389,7 @@ fn open_folders_for(paths: Vec<PathBuf>, target: Option<AnyWindowHandle>, cx: &m
 }
 
 fn open_folder(root: PathBuf, target: Option<AnyWindowHandle>, cx: &mut App) {
+    RecentItems::add_workspace(&root, cx);
     let windows = live_workspaces(cx);
     let has_root = |view: &Entity<WorkspaceView>, cx: &App| view.read(cx).root().is_some();
 
@@ -371,19 +407,119 @@ fn open_folder(root: PathBuf, target: Option<AnyWindowHandle>, cx: &mut App) {
         .filter(|(_, view)| !has_root(view, cx))
         .min_by_key(|(handle, _)| (Some(*handle) != target, Some(*handle) != active))
         .cloned();
+    // The folder comes back as its window was when it closed (F-9).
+    let remembered = session::take_closed(&root, cx);
     match empty {
         Some((handle, view)) => {
+            // The empty window keeps its frame: it is on screen already.
             let result = handle.update(cx, |_, window, cx| {
-                view.update(cx, |view, cx| view.set_root(root, window, cx));
+                view.update(cx, |view, cx| {
+                    view.set_root(root, window, cx);
+                    if let Some(state) = remembered {
+                        view.restore_session(state, window, cx);
+                    }
+                });
             });
             if let Err(err) = result {
                 tracing::warn!("cannot use the empty window: {err:#}");
             }
         }
         None => {
-            open_workspace_window(Some(root), cx);
+            let bounds = remembered
+                .as_ref()
+                .and_then(|state| state.frame)
+                .and_then(|frame| session::window_bounds(frame, cx));
+            let opened = open_workspace_window_with(Some(root), bounds, cx);
+            if let (Some((handle, view)), Some(state)) = (opened, remembered) {
+                let result = handle.update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| view.restore_session(state, window, cx));
+                });
+                if let Err(err) = result {
+                    tracing::warn!("cannot restore the window: {err:#}");
+                }
+            }
         }
     }
+}
+
+/// File ▸ Open Recent (F-7): open the recent workspace (`folder`) or file
+/// at `path`. The check runs on the background executor. A path that does
+/// not exist any more is removed from the menu, and an alert tells the
+/// user.
+fn open_recent(path: PathBuf, folder: bool, cx: &mut App) {
+    let check = cx.background_spawn({
+        let path = path.clone();
+        async move {
+            std::fs::canonicalize(&path)
+                .ok()
+                .filter(|p| if folder { p.is_dir() } else { p.is_file() })
+        }
+    });
+    cx.spawn(async move |cx| {
+        let found = check.await;
+        cx.update(|cx| match found {
+            Some(found) if folder => open_folder(found, None, cx),
+            Some(found) => open_file_in_workspace(found, cx),
+            None => {
+                RecentItems::remove(&path, cx);
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned();
+                with_active_window(cx, move |window, cx| {
+                    drop(window.prompt(
+                        PromptLevel::Warning,
+                        &strings::recent_item_missing(&name),
+                        Some(strings::RECENT_ITEM_MISSING_DETAIL),
+                        &[strings::OK],
+                        cx,
+                    ));
+                });
+            }
+        });
+    })
+    .detach();
+}
+
+/// Open the file at `path` (canonical) in a tab: in the window whose
+/// workspace holds it (the deepest one), else in the active window if it
+/// has a workspace, else its folder opens as a workspace first.
+pub fn open_file_in_workspace(path: PathBuf, cx: &mut App) {
+    let windows = live_workspaces(cx);
+    let holder = windows
+        .iter()
+        .filter_map(|(handle, view)| {
+            let root = view.read(cx).root()?;
+            path.starts_with(root)
+                .then(|| (root.components().count(), *handle, view.clone()))
+        })
+        .max_by_key(|(depth, _, _)| *depth)
+        .map(|(_, handle, view)| (handle, view));
+    let active = cx.active_window();
+    let target = holder.or_else(|| {
+        windows
+            .iter()
+            .find(|(handle, view)| Some(*handle) == active && view.read(cx).root().is_some())
+            .cloned()
+    });
+    let target = match target {
+        Some(target) => Some(target),
+        None => path.parent().and_then(|folder| {
+            open_folder(folder.to_path_buf(), None, cx);
+            live_workspaces(cx)
+                .into_iter()
+                .find(|(_, view)| view.read(cx).root() == Some(folder))
+        }),
+    };
+    let Some((handle, view)) = target else {
+        tracing::warn!(path = %path.display(), "no window for the file");
+        return;
+    };
+    let _ = handle.update(cx, |_, window, cx| {
+        window.activate_window();
+        view.update(cx, |view, cx| view.open_file(path, None, cx));
+    });
 }
 
 /// ⌘⇧W: close `window` if the unsaved-changes guard (F-6) lets it.
@@ -473,7 +609,8 @@ fn approve_quit(cx: &mut App) {
     cx.quit();
 }
 
-fn live_workspaces(cx: &App) -> Vec<(AnyWindowHandle, Entity<WorkspaceView>)> {
+/// The open workspace windows, in the order they opened.
+pub fn live_workspaces(cx: &App) -> Vec<(AnyWindowHandle, Entity<WorkspaceView>)> {
     cx.global::<Workspaces>()
         .0
         .iter()

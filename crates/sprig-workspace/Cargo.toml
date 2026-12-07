@@ -10,6 +10,10 @@ repository.workspace = true
 [dependencies]
 ignore.workspace = true
 notify.workspace = true
+# The session file (F-9, TDD §12.3).
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
