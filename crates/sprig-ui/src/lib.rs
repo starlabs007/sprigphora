@@ -16,6 +16,7 @@ pub mod file_kind;
 pub mod file_tree;
 pub mod find_bar;
 pub mod highlighter;
+pub mod images;
 pub mod layout;
 pub mod preview;
 pub mod quick_open;

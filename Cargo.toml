@@ -24,6 +24,7 @@ sprig-theme = { path = "crates/sprig-theme" }
 sprig-document = { path = "crates/sprig-document" }
 sprig-markdown = { path = "crates/sprig-markdown" }
 sprig-highlight = { path = "crates/sprig-highlight" }
+sprig-images = { path = "crates/sprig-images" }
 sprig-test-support = { path = "crates/sprig-test-support" }
 
 # UI. Pin exact versions and update them together (TDD §4, R-2).
@@ -108,6 +109,14 @@ regex = "1.13.2"
 encoding_rs = "0.8.44"
 # Hash of the file bytes in `DiskState` (TDD §5.2).
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+
+# Remote images in the preview (M-5, TDD §9.1, #59). Small, no async
+# runtime. TLS from macOS (Security framework) with the system trust store:
+# `native-tls-no-default` brings no root certificates of its own (the
+# `webpki-roots` data has the CDLA-Permissive-2.0 license, not on our list).
+# Exact pin: we use its `unversioned` resolver API, which does not follow
+# semver.
+ureq = { version = "=3.6.0", default-features = false, features = ["native-tls-no-default"] }
 
 # File watcher (W-7, F-5, TDD §8.2). The same version as gpui-component
 # uses; FSEvents on macOS (default feature).

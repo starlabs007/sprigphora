@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.17 (K-1 settings in a tab, #58) |
+| Status | Draft v0.18 (M-5 remote images in M1, #59) |
 | Date | 2026-12-07 |
 | License | MIT (public, free, open source) |
 | Platform | macOS 13 Ventura or later (Apple silicon and Intel) |
@@ -270,7 +270,7 @@ removes this exception with find in the preview (issue #81).
 | M-2 | GFM: tables (with alignment), task lists, strikethrough, autolinks, footnotes. | P0 |
 | M-3 | GFM alerts (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`). | P0 |
 | M-4 | Raw HTML: render safe inline/block HTML subset; never run scripts. | v1.1 |
-| M-5 | Images: show local and remote images in preview. Relative paths resolve from the document folder. Remote images load by default; a setting blocks them. | P0 |
+| M-5 | Images: show local and remote images in preview. Relative paths resolve from the document folder. Remote images load by default; a setting blocks them. Formats: PNG, JPEG, GIF (also animated), WebP; local images also SVG, BMP, ICO and TIFF; remote SVG not in v1.0. Images over the size limits (TDD §9.1) show a placeholder. | P0 |
 | M-6 | Links: ⌘-click opens a relative `.md` link in a tab, a heading anchor in place, and a URL in the browser. | P0 |
 | M-7 | **Source highlighting**: color each Markdown element in the source: heading markers and text by level, emphasis, strong, strikethrough, inline code, links (text, URL, title separate), images, lists and task markers, quotes, tables (pipes, header), HTML, footnotes, and dim syntax markers. Quality target: as good as Moeka. | P0 |
 | M-8 | Code fences: highlight by language in source and preview. Support at least 40 common languages. In the preview, a code block shows its language name and a copy button. | P0 |
@@ -453,7 +453,9 @@ Measure on a base Apple silicon Mac (M1, 8 GB) unless noted.
   full keyboard use, respect "Reduce motion" and "Increase contrast".
 - **Private.** No telemetry. No network calls except git remotes and remote
   images (setting to block).
-- **Secure.** No script execution from documents. Sanitize HTML.
+- **Secure.** No script execution from documents. Sanitize HTML. Image data
+  from documents and servers is decoded only by memory-safe decoders, with
+  size limits (#59).
 
 ### 8.3 Engineering
 
@@ -475,7 +477,7 @@ The architecture, the crate layout and the design rules are in
 | Milestone | Content |
 | --- | --- |
 | M0 Foundation | Repo setup, CI, app shell in the Markforge style: window, title bar, one workspace, file tree, Read and Split modes, settings, built-in light/dark. Spikes: inline Markdown styles (M-7) in gpui-component `Input`, and the other spikes in TDD §16. |
-| M1 Editor core | Tabs, Quick Open, Markdown source highlighting (M-7), code fence highlighting, syntax highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), live reload, session restore, recent items (F-7), open files from ⌘O, drops, Finder, the Dock and the command line (F-1), the `.app` bundle with document types (F-2), no-passive-edit tests (F-11). |
+| M1 Editor core | Tabs, Quick Open, Markdown source highlighting (M-7), code fence highlighting, syntax highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), live reload, session restore, recent items (F-7), open files from ⌘O, drops, Finder, the Dock and the command line (F-1), the `.app` bundle with document types (F-2), remote images in the preview (M-5), no-passive-edit tests (F-11). |
 | M2 Search | Workspace search. |
 | M3 Git read | Status, badges, gutter marks, side-by-side and inline source diff. |
 | M4 Git write | Stage/unstage, discard, commit, branches, fetch/pull/push. |

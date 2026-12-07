@@ -4,7 +4,7 @@
 //! size of the settings. The values follow the GitHub Markdown style, so a
 //! document looks as the user knows it from GitHub.
 
-use std::{ops::Range, sync::Arc};
+use std::{cell::RefCell, ops::Range, path::Path, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, ClipboardItem, ElementId, FontWeight, HighlightStyle, Hsla,
@@ -20,12 +20,13 @@ use sprig_markdown::{AlertKind, Align, FrontMatterKind};
 use sprig_theme::{MdToken, Theme};
 
 use super::{
-    PreviewView,
+    PreviewView, ViewImages,
     model::{ImageRef, ImageSource, LinkTarget, ListItem, Marker, Node, RichText, Segment},
 };
 use crate::{
     assets::icons,
     code::{self, CodeKey, Pending},
+    images::{self, ImageKey, ImageState},
     layout,
     settings::SettingsStore,
     strings,
@@ -103,6 +104,13 @@ pub(super) struct Ctx {
     /// fences that the view has asked colors for.
     code_theme: Arc<HighlightTheme>,
     code_pending: Pending,
+    /// The images of the view (M-5).
+    images: Rc<RefCell<ViewImages>>,
+    /// Whether `preview.block_remote_images` is on.
+    block_remote_images: bool,
+    /// The list item that is being made, to update it when its image is
+    /// ready.
+    item_ix: usize,
     /// Counts the ids of text elements in one list item.
     next_id: u64,
 }
@@ -113,6 +121,7 @@ impl Ctx {
         front_matter_open: bool,
         zoom: Zoom,
         code_pending: Pending,
+        images: Rc<RefCell<ViewImages>>,
         cx: &App,
     ) -> Self {
         let settings = SettingsStore::global(cx);
@@ -132,6 +141,9 @@ impl Ctx {
             front_matter_open,
             code_theme: ui.highlight_theme.clone(),
             code_pending,
+            images,
+            block_remote_images: settings.settings().preview.block_remote_images,
+            item_ix: 0,
             next_id: 0,
         }
     }
@@ -175,6 +187,7 @@ impl Ctx {
         cx: &mut App,
     ) -> AnyElement {
         self.next_id = 0;
+        self.item_ix = ix;
         let content = self.node(node, window, cx);
         let pad_y = px(layout::PREVIEW_PADDING_Y);
         div()
@@ -208,7 +221,7 @@ impl Ctx {
         match node {
             Node::FrontMatter { kind, text } => self.front_matter(*kind, text),
             Node::Heading { level, text } => self.heading(*level, text),
-            Node::Paragraph(segments) => self.paragraph(segments),
+            Node::Paragraph(segments) => self.paragraph(segments, cx),
             Node::Code { lang, code } => self.code(lang.as_deref(), code, cx),
             Node::List(items) => self.list(items, window, cx),
             Node::Quote { alert, children } => self.quote(*alert, children, window, cx),
@@ -311,27 +324,41 @@ impl Ctx {
             .into_any_element()
     }
 
-    fn paragraph(&mut self, segments: &[Segment]) -> AnyElement {
+    fn paragraph(&mut self, segments: &[Segment], cx: &mut App) -> AnyElement {
         let gap = self.em(LIST_ITEM_GAP_EM);
         let mut out = v_flex().w_full().min_w_0().gap(gap);
         for segment in segments {
             out = match segment {
                 Segment::Text(text) => out.child(self.rich_text(text, None)),
-                Segment::Image(image) => out.child(self.image(image)),
+                Segment::Image(image) => out.child(self.image(image, cx)),
             };
         }
         out.into_any_element()
     }
 
-    fn image(&mut self, image: &ImageRef) -> AnyElement {
-        let placeholder = self.image_placeholder(match &image.source {
-            ImageSource::Remote(_) => strings::image_remote(alt_or_default(&image.alt)),
-            _ => alt_or_default(&image.alt).to_owned(),
-        });
+    /// An image (M-5): the decoded image when it is ready, else a
+    /// placeholder with the alt text and the reason.
+    fn image(&mut self, image: &ImageRef, cx: &mut App) -> AnyElement {
+        let alt = alt_or_default(&image.alt);
+        let placeholder = |this: &Self, label: String| {
+            div()
+                .debug_selector(|| IMAGE_PLACEHOLDER_SELECTOR.into())
+                .child(this.image_placeholder(label).render())
+                .into_any_element()
+        };
+        let shown = |source: gpui::ImageSource| {
+            div()
+                .debug_selector(|| IMAGE_SELECTOR.into())
+                .child(img(source).max_w_full())
+                .into_any_element()
+        };
         let element = match &image.source {
-            ImageSource::Local(path) => {
-                let fallback = placeholder.clone();
+            // SVG: gpui draws it, as in M0. Only local files: remote SVG
+            // does not load (#59).
+            ImageSource::Local(path) if is_svg(path) => {
+                let fallback = self.image_placeholder(alt.to_owned());
                 div()
+                    .debug_selector(|| IMAGE_SELECTOR.into())
                     .child(
                         img(path.clone())
                             .max_w_full()
@@ -339,7 +366,22 @@ impl Ctx {
                     )
                     .into_any_element()
             }
-            ImageSource::Remote(_) | ImageSource::Unsupported(_) => placeholder.render(),
+            ImageSource::Local(path) => match self.image_state(ImageKey::Local(path.clone()), cx) {
+                ImageState::Ready(image) => shown(image.into()),
+                ImageState::Loading | ImageState::Failed => placeholder(self, alt.to_owned()),
+            },
+            ImageSource::Remote(_) if self.block_remote_images => {
+                placeholder(self, strings::image_remote_blocked(alt))
+            }
+            ImageSource::Remote(url) => match self.image_state(ImageKey::Remote(url.clone()), cx) {
+                ImageState::Ready(image) => shown(image.into()),
+                ImageState::Loading => placeholder(self, alt.to_owned()),
+                ImageState::Failed => placeholder(self, strings::image_remote(alt)),
+            },
+            ImageSource::RemoteOverLimit(_) => {
+                placeholder(self, strings::image_remote_over_limit(alt))
+            }
+            ImageSource::Unsupported(_) => placeholder(self, alt.to_owned()),
         };
         let Some(target) = image.link.clone() else {
             return element;
@@ -350,6 +392,21 @@ impl Ctx {
             .child(element)
             .on_click(move |_, window, cx| follow_on_command_click(&view, &target, window, cx))
             .into_any_element()
+    }
+
+    /// The state of the image `key`: from the view if it holds the image,
+    /// else from the store (which starts the load if needed).
+    fn image_state(&self, key: ImageKey, cx: &mut App) -> ImageState {
+        let mut view_images = self.images.borrow_mut();
+        if let Some(image) = view_images.held.get(&key) {
+            return ImageState::Ready(image.clone());
+        }
+        let state = images::image(&key, (self.view.clone(), self.item_ix), cx);
+        if let ImageState::Ready(image) = &state {
+            view_images.held.insert(key.clone(), image.clone());
+        }
+        view_images.asked.insert(key);
+        state
     }
 
     fn image_placeholder(&self, label: String) -> Placeholder {
@@ -737,6 +794,21 @@ impl Placeholder {
             .into_any_element()
     }
 }
+
+/// Debug selector of a shown image (tests).
+pub const IMAGE_SELECTOR: &str = "preview-image";
+/// Debug selector of an image placeholder (tests).
+pub const IMAGE_PLACEHOLDER_SELECTOR: &str = "preview-image-placeholder";
+
+/// Whether `path` is an SVG file, by its extension.
+fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(SVG_EXTENSION))
+}
+
+/// File extension of SVG images.
+const SVG_EXTENSION: &str = "svg";
 
 fn alt_or_default(alt: &str) -> &str {
     if alt.is_empty() {

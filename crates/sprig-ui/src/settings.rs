@@ -375,6 +375,8 @@ impl SettingsStore {
                 let changed = store.settings != loaded.settings || store.fonts != fonts;
                 store.settings = loaded.settings;
                 store.fonts = fonts;
+                let block_remote_images = store.settings.preview.block_remote_images;
+                crate::images::set_remote_blocked(block_remote_images, cx);
                 if changed {
                     apply_to_theme(cx);
                     crate::ThemeStore::settings_changed(cx);

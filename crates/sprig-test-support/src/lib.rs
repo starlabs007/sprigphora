@@ -7,6 +7,8 @@
 #![forbid(unsafe_code)]
 
 pub mod golden;
+pub mod http;
 pub mod watcher;
 
+pub use http::{Route, TestServer};
 pub use watcher::FakeWatcher;

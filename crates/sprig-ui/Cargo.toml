@@ -78,6 +78,7 @@ sprig-settings.workspace = true
 sprig-theme.workspace = true
 sprig-markdown.workspace = true
 sprig-highlight.workspace = true
+sprig-images.workspace = true
 sprig-document.workspace = true
 futures-channel.workspace = true
 ropey.workspace = true

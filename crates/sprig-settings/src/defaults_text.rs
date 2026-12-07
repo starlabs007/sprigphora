@@ -2,11 +2,12 @@
 //! list of all keys with their defaults ("Default Settings").
 
 use crate::{
-    CONTENT_WIDTH_RANGE, DEFAULT_EDITOR_FONT_FAMILY, DEFAULT_EDITOR_FONT_SIZE,
-    DEFAULT_LINE_NUMBERS, DEFAULT_MARKDOWN_HIGHLIGHTING, DEFAULT_PLAIN_SOURCE_MB,
-    DEFAULT_PREVIEW_CONTENT_WIDTH, DEFAULT_PREVIEW_FONT_FAMILY, DEFAULT_PREVIEW_FONT_SIZE,
-    DEFAULT_PREVIEW_ON_SAVE_MB, DEFAULT_SCROLL_SYNC, DEFAULT_SOFT_WRAP, DEFAULT_UI_FONT_FAMILY,
-    DEFAULT_UI_FONT_SIZE, FONT_SIZE_RANGE, LARGE_FILE_MB_RANGE, SYSTEM_FONT, Settings,
+    CONTENT_WIDTH_RANGE, DEFAULT_BLOCK_REMOTE_IMAGES, DEFAULT_EDITOR_FONT_FAMILY,
+    DEFAULT_EDITOR_FONT_SIZE, DEFAULT_LINE_NUMBERS, DEFAULT_MARKDOWN_HIGHLIGHTING,
+    DEFAULT_PLAIN_SOURCE_MB, DEFAULT_PREVIEW_CONTENT_WIDTH, DEFAULT_PREVIEW_FONT_FAMILY,
+    DEFAULT_PREVIEW_FONT_SIZE, DEFAULT_PREVIEW_ON_SAVE_MB, DEFAULT_SCROLL_SYNC, DEFAULT_SOFT_WRAP,
+    DEFAULT_UI_FONT_FAMILY, DEFAULT_UI_FONT_SIZE, FONT_SIZE_RANGE, LARGE_FILE_MB_RANGE,
+    SYSTEM_FONT, Settings,
 };
 
 /// Text of a new `settings.json`. The app writes it only when the user opens
@@ -90,7 +91,10 @@ pub fn default_settings_text() -> String {
     "font_size": {DEFAULT_PREVIEW_FONT_SIZE},
     // Largest width of the text ({width_min} to {width_max}). The default
     // fills the pane; with a smaller value, a wider pane centers the text.
-    "content_width": {DEFAULT_PREVIEW_CONTENT_WIDTH}
+    "content_width": {DEFAULT_PREVIEW_CONTENT_WIDTH},
+    // true: do not load images from the internet (http, https). The
+    // preview shows a placeholder, and no request goes to any server.
+    "block_remote_images": {DEFAULT_BLOCK_REMOTE_IMAGES}
   }},
 
   // Large files: sizes in MB ({mb_min} to {mb_max}). Some features turn off

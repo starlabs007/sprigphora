@@ -8,7 +8,8 @@
 //! test can check what the preview shows without pixels.
 
 use std::{
-    collections::HashMap,
+    cell::RefCell,
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash as _, Hasher as _},
     ops::Range,
     path::{Component, Path, PathBuf},
@@ -23,9 +24,13 @@ use sprig_theme::MdToken;
 /// (for example `file:` or `javascript:`) do nothing.
 const OPEN_SCHEMES: &[&str] = &["http", "https", "mailto", "ftp", "xmpp"];
 
-/// Image sources that load over the network. M0 does not load them: it
-/// shows a placeholder with the alt text (remote images come in M1).
+/// Image sources that load over the network (M-5).
 const REMOTE_IMAGE_SCHEMES: &[&str] = &["http", "https"];
+
+/// Most remote images (different URLs) that one document loads (#59).
+/// More show a placeholder, so one document cannot make very many
+/// requests. A README with badges has a few dozen.
+pub const MAX_REMOTE_IMAGES: usize = 200;
 
 /// File extensions of Markdown files: a relative link to one of these opens
 /// it in the app (M-6).
@@ -165,8 +170,11 @@ pub struct ImageRef {
 pub enum ImageSource {
     /// A local file, resolved from the document folder.
     Local(PathBuf),
-    /// A remote URL. M0 shows a placeholder.
+    /// A remote URL (`http` or `https`).
     Remote(String),
+    /// A remote URL after [`MAX_REMOTE_IMAGES`] others in the document: it
+    /// does not load.
+    RemoteOverLimit(String),
     /// A source that the preview does not load (for example `data:`).
     Unsupported(String),
 }
@@ -229,7 +237,11 @@ impl PreviewDoc {
     /// folder, for links and images that start with `/`, as on GitHub.
     /// Without it, such a path is a path of the file system.
     pub fn new(doc: &MdDoc, text: &str, dir: &Path, root: Option<&Path>) -> Self {
-        let builder = Builder { dir, root };
+        let builder = Builder {
+            dir,
+            root,
+            remote: RefCell::default(),
+        };
         let mut items = Vec::with_capacity(doc.blocks.len() + 1);
         if let Some(front) = &doc.front_matter {
             items.push(Item {
@@ -339,6 +351,8 @@ fn source_hash(source: &str) -> u64 {
 struct Builder<'a> {
     dir: &'a Path,
     root: Option<&'a Path>,
+    /// The remote image URLs so far, for [`MAX_REMOTE_IMAGES`].
+    remote: RefCell<HashSet<String>>,
 }
 
 impl Builder<'_> {
@@ -518,7 +532,13 @@ impl Builder<'_> {
             Some(scheme)
                 if REMOTE_IMAGE_SCHEMES.contains(&scheme.to_ascii_lowercase().as_str()) =>
             {
-                ImageSource::Remote(dest.to_owned())
+                let mut remote = self.remote.borrow_mut();
+                if remote.contains(dest) || remote.len() < MAX_REMOTE_IMAGES {
+                    remote.insert(dest.to_owned());
+                    ImageSource::Remote(dest.to_owned())
+                } else {
+                    ImageSource::RemoteOverLimit(dest.to_owned())
+                }
             }
             Some(_) => ImageSource::Unsupported(dest.to_owned()),
             None => {
@@ -962,6 +982,37 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn remote_images_over_the_limit_do_not_load() {
+        // The limit counts different URLs: the same URL again still loads.
+        let mut src = String::from("![a](https://e.com/0.png)\n\n");
+        for n in 0..=MAX_REMOTE_IMAGES {
+            src.push_str(&format!("![a](https://e.com/{n}.png)\n\n"));
+        }
+        let doc = preview(&src);
+        let sources: Vec<_> = doc
+            .items
+            .iter()
+            .map(|item| match &item.node {
+                Node::Paragraph(segments) => match &segments[..] {
+                    [Segment::Image(image)] => image.source.clone(),
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(sources.len(), MAX_REMOTE_IMAGES + 2);
+        assert!(
+            sources[..=MAX_REMOTE_IMAGES]
+                .iter()
+                .all(|s| matches!(s, ImageSource::Remote(_)))
+        );
+        assert_eq!(
+            sources[MAX_REMOTE_IMAGES + 1],
+            ImageSource::RemoteOverLimit(format!("https://e.com/{MAX_REMOTE_IMAGES}.png"))
+        );
     }
 
     #[test]
