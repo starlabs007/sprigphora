@@ -457,9 +457,12 @@ fn open_folder(root: PathBuf, target: Option<AnyWindowHandle>, cx: &mut App) {
     }
 
     let active = cx.active_window();
+    // Only a window with no folder and no tabs takes the folder. Files that
+    // opened alone (for example settings.json) do not join the workspace
+    // and its saved session: the folder opens in a new window.
     let empty = windows
         .iter()
-        .filter(|(_, view)| !has_root(view, cx))
+        .filter(|(_, view)| !has_root(view, cx) && view.read(cx).tab_documents(cx).is_empty())
         .min_by_key(|(handle, _)| (Some(*handle) != target, Some(*handle) != active))
         .cloned();
     // The folder comes back as its window was when it closed (F-9).

@@ -294,10 +294,12 @@ impl WorkspaceView {
     }
 
     /// Open `root` as the workspace folder of this window. `root` must be a
-    /// canonical folder path. The window title becomes the folder name, and
-    /// the file tree starts to load.
+    /// canonical folder path. The window title becomes the folder name, the
+    /// sidebar shows (a window for a file alone hides it), and the file tree
+    /// starts to load. A restored session sets the sidebar after this.
     pub fn set_root(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         window.set_window_title(&workspace_name(&root));
+        self.sidebar_visible = true;
         // The open tabs stay open: they move to the workspace.
         let tabs = self.loose_tabs.update(cx, |tabs, _| std::mem::take(tabs));
         let workspace = cx.new(|_| {

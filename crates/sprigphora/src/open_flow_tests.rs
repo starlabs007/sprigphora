@@ -2,7 +2,8 @@
 //! that Finder, the Dock, the command line, ⌘O and drops use. A file in a
 //! workspace opens in that window; a file outside all workspaces opens as a
 //! tab in the front window (#57 Q1); with no window, a new window with no
-//! folder opens, with the sidebar hidden.
+//! folder opens, with the sidebar hidden. A folder does not take the tabs of
+//! such a window: it opens in a new window.
 
 use std::{
     fs,
@@ -153,23 +154,46 @@ fn a_file_with_no_window_opens_a_window_with_no_folder(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn the_tabs_of_a_window_with_no_folder_stay_when_a_folder_opens(cx: &mut TestAppContext) {
+fn a_folder_does_not_take_the_tabs_of_a_window_with_no_folder(cx: &mut TestAppContext) {
+    // A file that opened alone (for example settings.json) must not join
+    // the workspace and its saved session.
     let setup = setup();
     init(cx);
     open(vec![setup.outside.clone()], cx);
-    let (_, view) = workspaces(cx).remove(0);
-    assert_eq!(cx.read(|cx| view.read(cx).breadcrumb_parts(cx)), ["out.md"]);
+    let (_, first) = workspaces(cx).remove(0);
+    assert!(!cx.read(|cx| first.read(cx).sidebar_visible()));
 
     open(vec![setup.root.clone()], cx);
-    assert_eq!(root(&view, cx), Some(setup.root.clone()));
-    assert_eq!(tabs(&view, cx), std::slice::from_ref(&setup.outside));
-    // A file of the new workspace opens next to it.
-    open(vec![setup.inside.clone()], cx);
-    assert_eq!(
-        tabs(&view, cx),
-        [setup.outside.clone(), setup.inside.clone()]
-    );
+    let windows = workspaces(cx);
+    assert_eq!(windows.len(), 2);
+    // The first window is as it was.
+    assert_eq!(root(&first, cx), None);
+    assert_eq!(tabs(&first, cx), std::slice::from_ref(&setup.outside));
+    // The folder is in a new window, with the sidebar.
+    let (_, second) = windows
+        .into_iter()
+        .find(|(_, view)| view != &first)
+        .unwrap();
+    assert_eq!(root(&second, cx), Some(setup.root.clone()));
+    assert!(tabs(&second, cx).is_empty());
+    assert!(cx.read(|cx| second.read(cx).sidebar_visible()));
+}
+
+#[gpui::test]
+fn a_window_with_no_folder_and_no_tabs_takes_the_folder(cx: &mut TestAppContext) {
+    let setup = setup();
+    init(cx);
+    open(vec![setup.outside.clone()], cx);
+    let (handle, view) = workspaces(cx).remove(0);
+    cx.dispatch_action(handle, sprig_ui::actions::CloseTab);
+    cx.run_until_parked();
+    assert!(tabs(&view, cx).is_empty());
+
+    open(vec![setup.root.clone()], cx);
     assert_eq!(workspaces(cx).len(), 1);
+    assert_eq!(root(&view, cx), Some(setup.root.clone()));
+    // The window hid its sidebar for the file; the folder shows it.
+    assert!(cx.read(|cx| view.read(cx).sidebar_visible()));
 }
 
 #[gpui::test]
