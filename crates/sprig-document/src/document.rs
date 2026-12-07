@@ -251,11 +251,12 @@ pub fn load(path: &Path) -> Result<Document, LoadError> {
         return Err(LoadError::Binary);
     }
     let disk = DiskState::of(path, &bytes)?;
-    Ok(Document::from_decoded(
-        path.to_path_buf(),
-        decode(&bytes),
-        disk,
-    ))
+    let mut document = Document::from_decoded(path.to_path_buf(), decode(&bytes), disk);
+    // A reason of the text comes first: it stays after a chmod.
+    if document.read_only.is_none() && std::fs::metadata(path)?.permissions().readonly() {
+        document.read_only = Some(ReadOnlyReason::NoWritePermission);
+    }
+    Ok(document)
 }
 
 #[cfg(test)]
@@ -300,6 +301,20 @@ mod tests {
             load(&dir.path().join("missing.md")),
             Err(LoadError::Io(_))
         ));
+    }
+
+    #[test]
+    fn a_file_with_no_write_permission_loads_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.json");
+        fs::write(&path, b"{}").unwrap();
+        assert_eq!(load(&path).unwrap().read_only(), None);
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        let doc = load(&path).unwrap();
+        assert_eq!(doc.read_only(), Some(ReadOnlyReason::NoWritePermission));
+        assert_eq!(doc.text(), "{}");
     }
 
     #[test]

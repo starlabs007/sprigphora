@@ -4,7 +4,6 @@ use std::{
     fs, io,
     io::Write as _,
     path::{Path, PathBuf},
-    rc::Rc,
 };
 
 use gpui_kit::{
@@ -67,22 +66,6 @@ impl AppPaths {
     }
 }
 
-/// A function that opens a file in another app.
-pub type OpenWithSystem = dyn Fn(&Path, &mut App);
-
-/// Opens a file in its default macOS app. A global, so that tests can
-/// record the files (the test platform cannot open files).
-#[derive(Clone)]
-pub struct FileOpener(pub Rc<OpenWithSystem>);
-
-impl Global for FileOpener {}
-
-impl FileOpener {
-    fn system() -> Self {
-        Self(Rc::new(|path, cx| cx.open_with_system(path)))
-    }
-}
-
 /// The open workspace windows.
 #[derive(Default)]
 struct Workspaces(Vec<(AnyWindowHandle, WeakEntity<WorkspaceView>)>);
@@ -120,7 +103,6 @@ pub fn init_with(paths: AppPaths, cx: &mut App) {
     // Needs the settings (`appearance`); re-applies the fonts.
     ThemeStore::init(cx);
     cx.set_global(paths);
-    cx.set_global(FileOpener::system());
     cx.set_global(Workspaces::default());
     cx.set_global(QuitState::default());
     // Reads the session file and sets the recent items (F-9, F-7).
@@ -181,10 +163,10 @@ fn register_actions(cx: &mut App) {
     });
 }
 
-/// Open `settings.json` in the default macOS editor (K-1 in M0). If the file
-/// does not exist, make it first with a short header: the user asked for
-/// it, so this is not a passive edit (F-11). The app reads the file again
-/// when the user comes back to a window.
+/// Open `settings.json` in a tab, as any other file (K-1, #58). If the
+/// file does not exist, make it first with a short header: the user asked
+/// for it, so this is not a passive edit (F-11). A save applies it
+/// (`SettingsStore`).
 fn open_settings(cx: &mut App) {
     let Some(path) = cx.global::<AppPaths>().settings.clone() else {
         tracing::warn!("no settings file: HOME is not set");
@@ -195,8 +177,9 @@ fn open_settings(cx: &mut App) {
     open_when_ready(task, path, cx);
 }
 
-/// Write all settings with their defaults to a read-only file and open it.
-/// The file is made again each time, so it always matches this version.
+/// Write all settings with their defaults to a read-only file and open it
+/// in a tab: the file has no write permission, so the tab is read-only. The
+/// file is made again each time, so it always matches this version.
 fn show_default_settings(cx: &mut App) {
     let Some(path) = cx.global::<AppPaths>().default_settings.clone() else {
         tracing::warn!("no default settings file: HOME is not set");
@@ -239,14 +222,19 @@ fn write_default_settings(path: &Path) -> io::Result<()> {
     fs::set_permissions(path, permissions)
 }
 
-/// When `task` is done, open `path`, or tell the user why it cannot open.
+/// When `task` is done, open `path` in a tab of the front window (the
+/// window of its workspace, if one holds it), or tell the user why it
+/// cannot open.
 fn open_when_ready(task: Task<io::Result<()>>, path: PathBuf, cx: &mut App) {
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| match result {
             Ok(()) => {
-                let opener = cx.global::<FileOpener>().0.clone();
-                opener(&path, cx);
+                // ⌘, may have made the folder: watch it now.
+                if !SettingsStore::global(cx).is_watching() {
+                    SettingsStore::watch(cx);
+                }
+                open_paths_for(vec![path], cx.active_window(), cx);
             }
             Err(err) => {
                 tracing::error!(path = %path.display(), "cannot make the settings file: {err}");

@@ -218,12 +218,9 @@ impl WorkspaceView {
     pub fn new(root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
-        // K-1 in M0: the user edits settings.json in another app. Read it
-        // again when the user comes back to a Sprigphora window.
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 cx.set_global(LastActiveWorkspace(Some(window.window_handle())));
-                SettingsStore::reload(cx).detach();
                 this.publish_menu_checks(cx);
             }
         });
@@ -449,6 +446,13 @@ impl WorkspaceView {
             // A link in the preview opens another file (M-6).
             DocumentEvent::OpenFile { path, anchor } => {
                 self.open_file(path.clone(), anchor.clone(), cx);
+            }
+            // A save of `settings.json` applies it at once (K-1). The watch
+            // of the store would see it too, a little later.
+            DocumentEvent::Saved { path } => {
+                if SettingsStore::global(cx).is_settings_file(path) {
+                    SettingsStore::reload(cx).detach();
+                }
             }
             // Save As: the user agreed to replace a file that another tab
             // shows (#46 Q3), so that tab closes. It does not go on the
@@ -1656,6 +1660,11 @@ impl WorkspaceView {
         // A file that is not Markdown shows its language (F-3).
         let language = document.and_then(|document| document.kind().label());
         let dirty = document.is_some_and(DocumentView::is_dirty);
+        // A file that cannot be edited. A tab with no preview (Source mode,
+        // F-3) has no other place that says so.
+        let read_only = document
+            .and_then(DocumentView::document)
+            .is_some_and(|document| document.read_only().is_some());
         let large_file = document.and_then(|document| document.large_file_notice(cx));
         let loading = document.is_some_and(|document| document.is_loading(cx));
         StatusBar::new()
@@ -1696,6 +1705,14 @@ impl WorkspaceView {
                                 // A warning, as the settings warnings.
                                 .text_color(theme.warning)
                                 .child(strings::UNSAVED_CHANGES),
+                        )
+                    })
+                    .when(read_only, |bar| {
+                        bar.child(
+                            div()
+                                .id("read-only")
+                                .debug_selector(|| "read-only".into())
+                                .child(strings::READ_ONLY),
                         )
                     })
                     .when_some(large_file, |bar, notice| {

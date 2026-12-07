@@ -1,29 +1,30 @@
-//! gpui tests for settings (M0-09): ⌘, opens the file, a changed file
-//! applies when a window becomes active, a bad file keeps the last good
-//! values and shows the error (K-1, K-2).
+//! gpui tests for settings (M0-09, M1-13 #58): ⌘, opens the file in a
+//! tab, a save or a change on disk applies it, a bad file keeps the last
+//! good values and shows the error (K-1, K-2), Default Settings opens in a
+//! read-only tab, and `view.default_mode` sets the mode of new tabs.
 
-use std::{
-    cell::RefCell,
-    path::{Path, PathBuf},
-    rc::Rc,
-};
+use std::{fs, path::PathBuf, sync::Arc};
 
 use gpui::{TestAppContext, VisualTestContext};
 use gpui_kit::{AnyWindowHandle, Entity, component::Theme, px};
+use sprig_document::ReadOnlyReason;
+use sprig_test_support::FakeWatcher;
 use sprig_ui::{
-    SettingsStore, WorkspaceView,
+    DocumentView, FileWatcher, SettingsStore, ViewMode, WorkspaceView,
     actions::ShowDefaultSettings,
+    file_kind::FileKind,
     settings::{GPUI_SYSTEM_FONT, SettingsProblem},
 };
+use sprig_workspace::FsEvent;
 use tempfile::TempDir;
 
-use crate::app::{AppPaths, FileOpener, init_with, open_workspace_window};
+use crate::app::{AppPaths, init_with, open_workspace_window};
 
 pub(crate) struct Setup {
     dir: TempDir,
     pub(crate) handle: AnyWindowHandle,
     view: Entity<WorkspaceView>,
-    opened: Rc<RefCell<Vec<PathBuf>>>,
+    watcher: FakeWatcher,
 }
 
 impl Setup {
@@ -39,12 +40,51 @@ impl Setup {
         std::fs::write(self.settings_path(), text).unwrap();
     }
 
-    /// The user goes to another app and comes back to the window.
-    pub(crate) fn reactivate(&self, cx: &mut TestAppContext) {
+    /// The watcher reports a change of the settings file (another app
+    /// wrote it).
+    pub(crate) fn settings_changed(&self, cx: &mut TestAppContext) {
+        let path = fs::canonicalize(self.settings_path()).unwrap();
+        self.watcher.send(vec![FsEvent::Modified(path)]);
+        cx.run_until_parked();
+    }
+
+    fn draw(&self, cx: &mut TestAppContext) {
+        cx.run_until_parked();
         let mut vcx = VisualTestContext::from_window(self.handle, cx);
-        vcx.deactivate_window();
-        vcx.update(|window, _| window.activate_window());
-        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+
+    fn keys(&self, keys: &str, cx: &mut TestAppContext) {
+        cx.simulate_keystrokes(self.handle, keys);
+        self.draw(cx);
+    }
+
+    /// The document of the active tab.
+    fn document(&self, cx: &TestAppContext) -> Entity<DocumentView> {
+        cx.read(|cx| self.view.read(cx).document().cloned())
+            .expect("a tab is open")
+    }
+
+    fn tab_count(&self, cx: &TestAppContext) -> usize {
+        cx.read(|cx| self.view.read(cx).tab_documents(cx).len())
+    }
+
+    /// Put `text` in the editor of the active tab in place of all its
+    /// text, as the user types it, and save with ⌘S.
+    fn type_and_save(&self, text: &str, cx: &mut TestAppContext) {
+        let document = self.document(cx);
+        let mut vcx = VisualTestContext::from_window(self.handle, cx);
+        document.update_in(&mut vcx, |document, window, cx| document.focus(window, cx));
+        self.keys("cmd-a", cx);
+        VisualTestContext::from_window(self.handle, cx).simulate_input(text);
+        self.keys("cmd-s", cx);
+    }
+
+    fn open_file(&self, path: PathBuf, cx: &mut TestAppContext) {
+        self.view
+            .update(cx, |view, cx| view.open_file(path, None, cx));
+        self.draw(cx);
     }
 
     /// The rem size of the window: the gpui-component root sets it from the
@@ -83,13 +123,10 @@ pub(crate) fn start(settings: Option<&str>, cx: &mut TestAppContext) -> Setup {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    cx.update(|cx| init_with(paths, cx));
-    let opened = Rc::new(RefCell::new(Vec::new()));
-    let record = opened.clone();
+    let watcher = FakeWatcher::new();
     cx.update(|cx| {
-        cx.set_global(FileOpener(Rc::new(move |path: &Path, _| {
-            record.borrow_mut().push(path.to_path_buf());
-        })));
+        init_with(paths, cx);
+        cx.set_global(FileWatcher(Arc::new(watcher.clone())));
     });
     let (handle, view) = cx
         .update(|cx| open_workspace_window(None, cx))
@@ -101,7 +138,7 @@ pub(crate) fn start(settings: Option<&str>, cx: &mut TestAppContext) -> Setup {
         dir,
         handle,
         view,
-        opened,
+        watcher,
     }
 }
 
@@ -132,39 +169,46 @@ fn no_file_gives_defaults(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn cmd_comma_creates_and_opens_settings(cx: &mut TestAppContext) {
+fn cmd_comma_creates_and_opens_settings_in_a_tab(cx: &mut TestAppContext) {
     let setup = start(None, cx);
-    cx.simulate_keystrokes(setup.handle, "cmd-,");
-    cx.run_until_parked();
+    setup.keys("cmd-,", cx);
     let path = setup.settings_path();
     assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
+        fs::read_to_string(&path).unwrap(),
         sprig_settings::NEW_FILE_TEXT
     );
-    assert_eq!(*setup.opened.borrow(), std::slice::from_ref(&path));
+    let document = setup.document(cx);
+    cx.read(|cx| {
+        let document = document.read(cx);
+        assert_eq!(
+            document.path(),
+            Some(fs::canonicalize(&path).unwrap().as_path())
+        );
+        // A JSON file: Source mode only, JSON colors (#77).
+        assert_eq!(document.kind(), FileKind::Code("json"));
+        assert_eq!(document.mode(), ViewMode::Source);
+        assert!(!document.is_read_only());
+    });
+    // ⌘, made the folder: the store watches it now.
+    assert!(cx.read(|cx| SettingsStore::global(cx).is_watching()));
 
-    // An existing file does not change.
+    // An existing file does not change, and its tab is used again.
     let text = "{ \"appearance\": \"dark\" }";
     setup.write_settings(text);
-    cx.simulate_keystrokes(setup.handle, "cmd-,");
-    cx.run_until_parked();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
-    assert_eq!(setup.opened.borrow().len(), 2);
+    setup.keys("cmd-,", cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    assert_eq!(setup.tab_count(cx), 1);
 }
 
 #[gpui::test]
-fn changed_file_applies_on_activation(cx: &mut TestAppContext) {
+fn a_save_in_the_tab_applies_the_settings(cx: &mut TestAppContext) {
     let setup = start(Some(r#"{ "ui": { "font_size": 15 } }"#), cx);
-    assert_eq!(ui_font_size(cx), 15.);
-    assert_eq!(setup.rem_size(cx), 15.);
-
-    setup.write_settings(
+    setup.keys("cmd-,", cx);
+    setup.type_and_save(
         "// comment\n{ \"ui\": { \"font_size\": 18, \"font_family\": \"Helvetica\" },\n \
          \"editor\": { \"font_size\": 20 }, }",
+        cx,
     );
-    // Nothing changes until the window becomes active again.
-    assert_eq!(ui_font_size(cx), 15.);
-    setup.reactivate(cx);
     assert_eq!(ui_font_size(cx), 18.);
     assert_eq!(setup.rem_size(cx), 18.);
     cx.read(|cx| {
@@ -173,6 +217,43 @@ fn changed_file_applies_on_activation(cx: &mut TestAppContext) {
         assert_eq!(theme.mono_font_size, px(20.));
     });
     assert_eq!(setup.status(cx), None);
+
+    // A bad value: an error with line and column; the last good values
+    // stay (K-2).
+    setup.type_and_save("{\n  \"ui\": {\n    \"font_size\": \"big\"\n  }\n}", cx);
+    assert_eq!(ui_font_size(cx), 18.);
+    let status = setup.status(cx).expect("the error shows");
+    assert!(status.contains("line 3, column"), "{status}");
+    assert!(setup.status_is_drawn(cx));
+}
+
+#[gpui::test]
+fn a_change_on_disk_applies_through_the_watch(cx: &mut TestAppContext) {
+    let setup = start(Some(r#"{ "ui": { "font_size": 15 } }"#), cx);
+    assert!(cx.read(|cx| SettingsStore::global(cx).is_watching()));
+    setup.write_settings(r#"{ "ui": { "font_size": 18 } }"#);
+    // No tab shows the file, and nothing changes until the watch reports
+    // the change.
+    assert_eq!(ui_font_size(cx), 15.);
+    setup.settings_changed(cx);
+    assert_eq!(ui_font_size(cx), 18.);
+    assert_eq!(setup.rem_size(cx), 18.);
+
+    // A change of another file in the folder (the session) reads nothing.
+    setup.write_settings(r#"{ "ui": { "font_size": 20 } }"#);
+    let other = fs::canonicalize(setup.settings_path().parent().unwrap())
+        .unwrap()
+        .join("session.json");
+    setup.watcher.send(vec![FsEvent::Modified(other)]);
+    cx.run_until_parked();
+    assert_eq!(ui_font_size(cx), 18.);
+    // A window that becomes active reads nothing either (the M0 path is
+    // gone).
+    let mut vcx = VisualTestContext::from_window(setup.handle, cx);
+    vcx.deactivate_window();
+    vcx.update(|window, _| window.activate_window());
+    vcx.run_until_parked();
+    assert_eq!(ui_font_size(cx), 18.);
 }
 
 #[gpui::test]
@@ -181,7 +262,7 @@ fn bad_file_keeps_last_good_values_and_shows_error(cx: &mut TestAppContext) {
     assert!(!setup.status_is_drawn(cx));
 
     setup.write_settings("{\n  \"ui\": {\n    \"font_size\": \"big\"\n  }\n}");
-    setup.reactivate(cx);
+    setup.settings_changed(cx);
     assert_eq!(ui_font_size(cx), 15.);
     assert_eq!(setup.rem_size(cx), 15.);
     let status = setup.status(cx).expect("the error shows");
@@ -194,7 +275,7 @@ fn bad_file_keeps_last_good_values_and_shows_error(cx: &mut TestAppContext) {
 
     // Fix the file: the new values apply and the error goes away.
     setup.write_settings(r#"{ "ui": { "font_size": 17 } }"#);
-    setup.reactivate(cx);
+    setup.settings_changed(cx);
     assert_eq!(ui_font_size(cx), 17.);
     assert_eq!(setup.status(cx), None);
     assert!(!setup.status_is_drawn(cx));
@@ -224,20 +305,90 @@ fn unknown_key_shows_warning(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn default_settings_open_read_only(cx: &mut TestAppContext) {
+fn default_settings_open_in_a_read_only_tab(cx: &mut TestAppContext) {
     let setup = start(None, cx);
     let path = setup.default_settings_path();
-    // Twice: the second time replaces the read-only file.
+    // Twice: the second time replaces the read-only file and uses the tab
+    // again.
     for _ in 0..2 {
         cx.dispatch_action(setup.handle, ShowDefaultSettings);
-        cx.run_until_parked();
+        setup.draw(cx);
     }
     assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
+        fs::read_to_string(&path).unwrap(),
         sprig_settings::default_settings_text()
     );
-    assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
-    assert_eq!(*setup.opened.borrow(), [path.clone(), path]);
+    assert!(fs::metadata(&path).unwrap().permissions().readonly());
+    assert_eq!(setup.tab_count(cx), 1);
+    let document = setup.document(cx);
+    cx.read(|cx| {
+        let document = document.read(cx);
+        assert_eq!(
+            document.path(),
+            Some(fs::canonicalize(&path).unwrap().as_path())
+        );
+        assert_eq!(
+            document.document().and_then(|d| d.read_only()),
+            Some(ReadOnlyReason::NoWritePermission)
+        );
+        assert!(document.is_read_only());
+        assert_eq!(document.mode(), ViewMode::Source);
+    });
+    let mut vcx = VisualTestContext::from_window(setup.handle, cx);
+    assert!(vcx.debug_bounds("read-only").is_some());
+    // Typing changes nothing.
+    setup.keys("a", cx);
+    let text = cx.read(|cx| document.read(cx).document().unwrap().text().to_string());
+    assert_eq!(text, sprig_settings::default_settings_text());
     // The user settings file is not made.
     assert!(!setup.settings_path().exists());
+}
+
+#[gpui::test]
+fn default_mode_sets_the_mode_of_new_tabs_only(cx: &mut TestAppContext) {
+    let setup = start(
+        Some(r#"{ "view": { "default_mode": "split_horizontal" } }"#),
+        cx,
+    );
+    let a = setup.dir.path().join("a.md");
+    let b = setup.dir.path().join("b.md");
+    fs::write(&a, "# A\n").unwrap();
+    fs::write(&b, "# B\n").unwrap();
+    setup.open_file(a, cx);
+    let first = setup.document(cx);
+    assert_eq!(
+        cx.read(|cx| first.read(cx).mode()),
+        ViewMode::SplitHorizontal
+    );
+    assert_eq!(
+        cx.read(|cx| first.read(cx).last_split()),
+        ViewMode::SplitHorizontal
+    );
+
+    setup.write_settings(r#"{ "view": { "default_mode": "source" } }"#);
+    setup.settings_changed(cx);
+    // The open tab keeps its mode; a new tab gets the new default.
+    assert_eq!(
+        cx.read(|cx| first.read(cx).mode()),
+        ViewMode::SplitHorizontal
+    );
+    setup.open_file(b, cx);
+    let second = setup.document(cx);
+    assert_ne!(first, second);
+    assert_eq!(cx.read(|cx| second.read(cx).mode()), ViewMode::Source);
+}
+
+#[gpui::test]
+fn line_numbers_follow_the_setting(cx: &mut TestAppContext) {
+    let setup = start(Some(r#"{ "editor": { "line_numbers": false } }"#), cx);
+    let path = setup.dir.path().join("main.rs");
+    fs::write(&path, "fn main() {}\n").unwrap();
+    setup.open_file(path, cx);
+    let document = setup.document(cx);
+    assert!(!cx.read(|cx| document.read(cx).shows_line_numbers()));
+
+    setup.write_settings(r#"{ "editor": { "line_numbers": true } }"#);
+    setup.settings_changed(cx);
+    setup.draw(cx);
+    assert!(cx.read(|cx| document.read(cx).shows_line_numbers()));
 }

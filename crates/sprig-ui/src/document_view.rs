@@ -39,7 +39,7 @@ use sprig_document::{
     DiskChange, DiskState, Document, LineEnding, ReadOnlyReason, SaveJob, SaveOutcome, Saved,
     disk_change, find::Matcher,
 };
-use sprig_settings::LargeFileSettings;
+use sprig_settings::{DefaultMode, LargeFileSettings};
 
 use crate::{
     code_highlighter,
@@ -153,6 +153,17 @@ impl ViewMode {
     }
 }
 
+impl From<DefaultMode> for ViewMode {
+    fn from(mode: DefaultMode) -> Self {
+        match mode {
+            DefaultMode::Read => ViewMode::Read,
+            DefaultMode::SplitVertical => ViewMode::SplitVertical,
+            DefaultMode::SplitHorizontal => ViewMode::SplitHorizontal,
+            DefaultMode::Source => ViewMode::Source,
+        }
+    }
+}
+
 /// Size and side order of one split direction (E-2b, E-2c). The session
 /// file keeps it (F-9).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -218,6 +229,11 @@ pub enum DocumentEvent {
         path: PathBuf,
         /// The heading anchor, without `#`.
         anchor: Option<String>,
+    },
+    /// The document was written to `path` (a save or Save As).
+    Saved {
+        /// The file.
+        path: PathBuf,
     },
     /// Save As gave the document a new path.
     PathChanged {
@@ -472,6 +488,9 @@ impl DocumentView {
                 cx.notify();
             }),
         ];
+        // A new tab opens in the default mode (K-2, PRD §7.4). A change of
+        // the setting does not change open tabs.
+        let mode = ViewMode::from(SettingsStore::global(cx).settings().view.default_mode);
         Self {
             root,
             kind: FileKind::default(),
@@ -482,8 +501,12 @@ impl DocumentView {
             pending_text: None,
             editor_options: None,
             version: 0,
-            mode: ViewMode::default(),
-            last_split: ViewMode::SplitVertical,
+            mode,
+            last_split: if mode.is_split() {
+                mode
+            } else {
+                ViewMode::SplitVertical
+            },
             vertical: SplitLayout::VERTICAL,
             horizontal: SplitLayout::HORIZONTAL,
             pending_doc: None,
@@ -1163,6 +1186,12 @@ impl DocumentView {
         })
     }
 
+    /// Whether the editor shows line numbers (`editor.line_numbers`).
+    pub fn shows_line_numbers(&self) -> bool {
+        self.editor_options
+            .is_some_and(|options| options.line_numbers)
+    }
+
     /// Whether the editor wraps long lines: the setting, but never for a
     /// large file (#74).
     pub fn soft_wraps(&self) -> bool {
@@ -1533,6 +1562,7 @@ impl DocumentView {
         if moved || self.preview_stale {
             self.parse_now(cx);
         }
+        cx.emit(DocumentEvent::Saved { path: new.clone() });
         if moved {
             cx.emit(DocumentEvent::PathChanged { old, new });
         }

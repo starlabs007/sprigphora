@@ -79,6 +79,9 @@ pub enum ReadOnlyReason {
     /// The file is not UTF-8 (F-10). The text was decoded from this
     /// encoding (its WHATWG name, for example `windows-1252`).
     Encoding(&'static str),
+    /// The file has no write permission (for example Default Settings,
+    /// K-1): a save would fail.
+    NoWritePermission,
 }
 
 /// Decoded file text.

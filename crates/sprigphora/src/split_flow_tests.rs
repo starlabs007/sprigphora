@@ -913,9 +913,7 @@ fn highlighting_never_changes_the_text(cx: &mut TestAppContext) {
             format!(r#"{{"editor": {{"markdown_highlighting": {value}}}}}"#),
         )
         .unwrap();
-        let mut vcx = flow.visual(cx);
-        vcx.deactivate_window();
-        vcx.update(|window, _| window.activate_window());
+        cx.update(|cx| sprig_ui::SettingsStore::reload(cx).detach());
         flow.draw(cx);
         let on = cx.read(|cx| {
             sprig_ui::SettingsStore::global(cx)
