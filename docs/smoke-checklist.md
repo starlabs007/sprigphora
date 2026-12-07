@@ -57,7 +57,7 @@ release" part before each release.
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 3.1 | Open a workspace and some tabs in different modes. Quit with ⌘Q. Start the app. | The same windows, tabs, modes and cursors. |
+| 3.1 | Open a workspace and some tabs in different modes. Quit with ⌘Q. Start the app. | The same windows, tabs, modes and cursors. Note: the cursor stops blinking 5 s after the last key or click and stays visible (C-12, idle CPU); this is not a bug. |
 | 3.2 | File ▸ Open Recent: open a file and a workspace. Then Clear Menu. | They open. The list is empty after Clear Menu. |
 | 3.3 | Put a window in full screen (⌃⌘F). Quit. Start the app. | The window opens in full screen. |
 
@@ -101,4 +101,4 @@ release" part before each release.
 
 | Date | Version | macOS | Mac | Checks | Fails (issue) |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-07 | 0.1.0 (`dev` + this checklist) | 26 | Apple silicon | 1.1–1.9, 2.1, 2.3, 2.4, 2.6, 2.7 pass; 2.2 step corrected (no Open With for folders) | 2.5: no drop feedback over panes, and a stale highlight between two windows; fixed in PR #101 (checked by hand) |
+| 2026-12-07 | 0.1.0 (`dev` + this checklist) | 26 | Apple silicon | 1.1–1.9, 2.1, 2.3, 2.4, 2.6, 2.7, 3.1–3.3 pass; 2.2 step corrected (no Open With for folders) | 2.5: no drop feedback over panes, and a stale highlight between two windows; fixed in PR #101 (checked by hand) |
