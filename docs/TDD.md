@@ -1575,7 +1575,11 @@ translation is easy later (PRD §2.2).
   opens, with the sidebar hidden. The files of one open go to one window.
   A setting to open the parent folder as a workspace instead is #89.
 - A window with no folder holds its tabs in the view (`loose_tabs`).
-  When a folder opens in that window, the tabs move to the workspace. The
+  A folder opens only in a window with no folder and no tabs; else it
+  opens in a new window. So a file that opened alone (for example
+  `settings.json`) never joins a workspace and its saved session (owner
+  decision, 2026-12-07, after a bug found by hand). A folder that opens
+  shows the sidebar, also in a window that hid it for a file. The
   breadcrumb of a window with no folder shows the file name only.
 - gpui's file picker has no file type filter: it shows all files. A file
   that is not Markdown opens as text (F-3).
