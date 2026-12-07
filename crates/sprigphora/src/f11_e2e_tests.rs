@@ -1,0 +1,578 @@
+//! F-11 end-to-end test (issue #60, TDD §13.3 "UI level"): one gpui test
+//! runs flows 1–7 and 10 of TDD §13.2 on a copy of the round-trip corpus
+//! (`fixtures/roundtrip/`). The corpus files are only opened, shown in each
+//! mode, scrolled and restored, never edited. At the end every corpus file
+//! must have the same bytes as the source fixture and the same modification
+//! time as after the copy. The edits of flows 2–5 go to a scratch file
+//! next to the corpus. Flows 8 (search) and 9 (git) join in M2 and M3.
+//!
+//! The test compares the full bytes, not a hash: that is a stronger check
+//! with the same result.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use gpui::{
+    Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, point, px,
+};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, Entity};
+use sprig_test_support::FakeWatcher;
+use sprig_ui::{
+    DiskNotice, DocumentView, SplitLayout, ViewMode, WorkspaceView,
+    document_view::SCROLL_DRIVER_HOLD, strings,
+};
+use sprig_workspace::FsEvent;
+use tempfile::TempDir;
+
+use crate::{
+    app::{AppPaths, init_with, live_workspaces, open_folders, open_workspace_window},
+    session,
+    split_flow_tests::long_text,
+    tab_flow_tests::disk_state,
+};
+
+/// The folder of the corpus copy in the workspace.
+const CORPUS: &str = "corpus";
+/// The file that flows 2–5 edit. It is not part of the corpus.
+const NOTES: &str = "notes.md";
+/// The long file of flows 6 and 7. It is not part of the corpus.
+const LONG: &str = "long.md";
+/// The first text of [`NOTES`].
+const NOTES_TEXT: &str = "line0\nline1\nline2\n";
+/// Corpus files that must open read-only (TDD §13.3).
+const READ_ONLY_DIR: &str = "read-only";
+/// How far the test drags the split divider, in points.
+const DRAG: f32 = 100.;
+
+/// The source corpus in the repository.
+fn corpus_source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/roundtrip")
+}
+
+/// Copy the files below `from` to `to`, byte for byte.
+fn copy_tree(from: &Path, to: &Path) {
+    for relative in sprig_workspace::walk_files(from, sprig_workspace::IgnoredFiles::Include) {
+        let target = to.join(&relative);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::copy(from.join(&relative), target).unwrap();
+    }
+}
+
+/// The workspace folder (canonical), with the corpus copy and the scratch
+/// files, and the session file.
+struct Setup {
+    _dir: TempDir,
+    root: PathBuf,
+    session: PathBuf,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        copy_tree(&corpus_source(), &root.join(CORPUS));
+        fs::write(root.join(NOTES), NOTES_TEXT).unwrap();
+        fs::write(root.join(LONG), long_text()).unwrap();
+        Setup {
+            root: fs::canonicalize(&root).unwrap(),
+            session: dir.path().join("support").join("session.json"),
+            _dir: dir,
+        }
+    }
+
+    fn corpus(&self) -> PathBuf {
+        self.root.join(CORPUS)
+    }
+
+    fn notes(&self) -> PathBuf {
+        self.root.join(NOTES)
+    }
+
+    /// The corpus files, relative to the corpus folder, in a fixed order.
+    fn corpus_files(&self) -> Vec<PathBuf> {
+        let mut files =
+            sprig_workspace::walk_files(&self.corpus(), sprig_workspace::IgnoredFiles::Include);
+        files.sort();
+        files
+    }
+}
+
+/// The app window of the test, with a fake watcher.
+struct App {
+    handle: AnyWindowHandle,
+    view: Entity<WorkspaceView>,
+    watcher: FakeWatcher,
+}
+
+/// Start the app as `main` does (init, restore the session, one empty
+/// window if none opened), with a fake watcher.
+fn start(setup: &Setup, cx: &mut TestAppContext) -> App {
+    let watcher = FakeWatcher::new();
+    let paths = AppPaths {
+        settings: None,
+        default_settings: None,
+        session: Some(setup.session.clone()),
+    };
+    cx.update(|cx| {
+        init_with(paths, cx);
+        cx.set_global(sprig_ui::FileWatcher(Arc::new(watcher.clone())));
+        session::restore(cx);
+        if cx.windows().is_empty() {
+            open_workspace_window(None, cx);
+        }
+    });
+    cx.run_until_parked();
+    let windows = cx.read(live_workspaces);
+    assert_eq!(windows.len(), 1, "one window");
+    let (handle, view) = windows[0].clone();
+    let app = App {
+        handle,
+        view,
+        watcher,
+    };
+    app.draw(cx);
+    app
+}
+
+impl App {
+    fn draw(&self, cx: &mut TestAppContext) {
+        cx.run_until_parked();
+        cx.update(|cx| {
+            self.handle
+                .update(cx, |_, window, cx| window.render_frame(cx))
+                .unwrap()
+        });
+        cx.run_until_parked();
+    }
+
+    fn open(&self, path: PathBuf, cx: &mut TestAppContext) {
+        self.view
+            .update(cx, |view, cx| view.open_file(path, None, cx));
+        self.draw(cx);
+    }
+
+    fn keys(&self, keys: &str, cx: &mut TestAppContext) {
+        cx.simulate_keystrokes(self.handle, keys);
+        self.draw(cx);
+    }
+
+    fn visual(&self, cx: &TestAppContext) -> VisualTestContext {
+        VisualTestContext::from_window(self.handle, cx)
+    }
+
+    fn type_text(&self, text: &str, cx: &mut TestAppContext) {
+        self.visual(cx).simulate_input(text);
+        self.draw(cx);
+    }
+
+    fn shows(&self, selector: &'static str, cx: &TestAppContext) -> bool {
+        self.visual(cx).debug_bounds(selector).is_some()
+    }
+
+    fn click(&self, selector: &'static str, cx: &mut TestAppContext) {
+        let bounds = self
+            .visual(cx)
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} shows"));
+        self.visual(cx)
+            .simulate_click(bounds.center(), Modifiers::none());
+        self.draw(cx);
+    }
+
+    /// Answer the open dialog with `button`.
+    fn answer(&self, button: &str, cx: &mut TestAppContext) {
+        cx.simulate_prompt_answer(button);
+        self.draw(cx);
+    }
+
+    /// The fake watcher reports `events`, as FSEvents would.
+    fn send(&self, events: Vec<FsEvent>, cx: &mut TestAppContext) {
+        self.watcher.send(events);
+        self.draw(cx);
+    }
+
+    fn document(&self, cx: &TestAppContext) -> Entity<DocumentView> {
+        cx.read(|cx| self.view.read(cx).document().cloned())
+            .expect("a tab is open")
+    }
+
+    fn mode(&self, cx: &TestAppContext) -> ViewMode {
+        self.document(cx).read_with(cx, |d, _| d.mode())
+    }
+
+    fn dirty(&self, cx: &TestAppContext) -> bool {
+        self.document(cx).read_with(cx, |d, _| d.is_dirty())
+    }
+
+    fn tabs(&self, cx: &TestAppContext) -> Vec<String> {
+        cx.read(|cx| {
+            self.view
+                .read(cx)
+                .tab_documents(cx)
+                .iter()
+                .map(|d| d.read(cx).name())
+                .collect()
+        })
+    }
+
+    fn editor_text(&self, cx: &TestAppContext) -> String {
+        let document = self.document(cx);
+        cx.read(|cx| {
+            let editor = document.read(cx).editor().expect("the editor exists");
+            editor.read(cx).text().to_string()
+        })
+    }
+
+    fn cursor(&self, cx: &TestAppContext) -> usize {
+        let document = self.document(cx);
+        cx.read(|cx| {
+            let editor = document.read(cx).editor().expect("the editor exists");
+            editor.read(cx).selected_range().start
+        })
+    }
+
+    fn set_cursor(&self, offset: usize, cx: &mut TestAppContext) {
+        let document = self.document(cx);
+        let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+        editor.update(cx, |editor, cx| {
+            editor.set_selected_range(offset..offset, cx)
+        });
+        self.draw(cx);
+    }
+
+    fn cursor_to_end(&self, cx: &mut TestAppContext) {
+        let end = self.editor_text(cx).len();
+        self.set_cursor(end, cx);
+    }
+
+    /// The top-level rows of the file tree, as paths relative to the root.
+    fn tree_rows(&self, cx: &TestAppContext) -> Vec<PathBuf> {
+        cx.read(|cx| {
+            let tree = self.view.read(cx).file_tree().unwrap().read(cx);
+            let model = tree.workspace().read(cx).tree();
+            tree.rows()
+                .iter()
+                .filter_map(|row| model.relative_path(row.id))
+                .collect()
+        })
+    }
+
+    fn layout(&self, cx: &TestAppContext) -> SplitLayout {
+        self.document(cx).read_with(cx, |d, _| match d.mode() {
+            ViewMode::SplitHorizontal => d.horizontal_layout(),
+            _ => d.vertical_layout(),
+        })
+    }
+
+    fn divider(&self, cx: &TestAppContext) -> gpui::Bounds<gpui::Pixels> {
+        self.visual(cx)
+            .debug_bounds("split-divider")
+            .expect("the divider shows")
+    }
+}
+
+/// Flow 1: open the workspace, the tree loads, every corpus file opens in a
+/// tab. The files in `read-only/` open read-only.
+fn flow_1_open(setup: &Setup, app: &App, cx: &mut TestAppContext) {
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    app.draw(cx);
+    let rows = app.tree_rows(cx);
+    for name in [CORPUS, LONG, NOTES] {
+        assert!(rows.contains(&PathBuf::from(name)), "the tree shows {name}");
+    }
+
+    let files = setup.corpus_files();
+    for relative in &files {
+        app.open(setup.corpus().join(relative), cx);
+        let document = app.document(cx);
+        let read_only = relative.starts_with(READ_ONLY_DIR);
+        assert_eq!(
+            document.read_with(cx, |d, _| d.is_read_only()),
+            read_only,
+            "{} read-only",
+            relative.display()
+        );
+    }
+    assert_eq!(app.tabs(cx).len(), files.len(), "one tab per corpus file");
+
+    // Typing and ⌘S in a read-only file change nothing.
+    let read_only = files
+        .iter()
+        .find(|f| f.starts_with(READ_ONLY_DIR))
+        .expect("the corpus has a read-only file");
+    app.open(setup.corpus().join(read_only), cx);
+    app.keys("cmd-e", cx);
+    let text = app.editor_text(cx);
+    app.cursor_to_end(cx);
+    app.type_text("x", cx);
+    app.keys("cmd-s", cx);
+    assert_eq!(app.editor_text(cx), text);
+    assert!(!app.dirty(cx));
+    // Back to Read for the mode cycle of flow 6.
+    app.keys("cmd-e cmd-e cmd-e", cx);
+    assert_eq!(app.mode(cx), ViewMode::Read);
+}
+
+/// Flow 2: type → dirty → ⌘S → the bytes on disk equal the buffer → clean.
+fn flow_2_save(setup: &Setup, app: &App, cx: &mut TestAppContext) {
+    app.open(setup.notes(), cx);
+    app.keys("cmd-e", cx);
+    app.cursor_to_end(cx);
+    app.type_text("line3\n", cx);
+    assert!(app.dirty(cx));
+    app.keys("cmd-s", cx);
+    assert!(!app.dirty(cx));
+    assert_eq!(
+        fs::read_to_string(setup.notes()).unwrap(),
+        app.editor_text(cx)
+    );
+}
+
+/// Flow 3: another app changes the clean file: the tab reloads and the
+/// cursor stays on its line.
+fn flow_3_reload(setup: &Setup, app: &App, cx: &mut TestAppContext) {
+    app.set_cursor("line0\nli".len(), cx);
+    let new = "NEW0\nline1 changed\n";
+    fs::write(setup.notes(), new).unwrap();
+    app.send(vec![FsEvent::Modified(setup.notes())], cx);
+    assert_eq!(app.editor_text(cx), new);
+    assert_eq!(app.cursor(cx), "NEW0\nli".len(), "same line and column");
+    assert!(!app.dirty(cx));
+    assert!(!app.shows("disk-bar", cx));
+}
+
+/// Flow 4: another app changes the dirty file: the bar shows. Reload (with
+/// Discard) takes the file; Keep Mine and ⌘S write our text.
+fn flow_4_conflict(setup: &Setup, app: &App, cx: &mut TestAppContext) {
+    app.set_cursor(0, cx);
+    app.type_text("mine ", cx);
+    fs::write(setup.notes(), "theirs\n").unwrap();
+    app.send(vec![FsEvent::Modified(setup.notes())], cx);
+    assert!(matches!(
+        app.document(cx).read_with(cx, |d, _| d.disk_notice()),
+        Some(DiskNotice::Changed(_))
+    ));
+    assert!(app.shows("disk-bar", cx));
+    app.click("disk-reload", cx);
+    app.answer(strings::DISCARD, cx);
+    assert_eq!(app.editor_text(cx), "theirs\n");
+    assert!(!app.dirty(cx));
+
+    app.set_cursor(0, cx);
+    app.type_text("mine ", cx);
+    fs::write(setup.notes(), "theirs again\n").unwrap();
+    app.send(vec![FsEvent::Modified(setup.notes())], cx);
+    app.click("disk-keep-mine", cx);
+    assert!(!app.shows("disk-bar", cx));
+    app.keys("cmd-s", cx);
+    assert!(!cx.has_pending_prompt(), "no save-conflict alert");
+    assert_eq!(fs::read_to_string(setup.notes()).unwrap(), "mine theirs\n");
+    assert!(!app.dirty(cx));
+}
+
+/// Flow 5: close the dirty tab: the guard asks. Cancel keeps the tab; Don't
+/// Save closes it and the file stays as it is.
+fn flow_5_guard(setup: &Setup, app: &App, cx: &mut TestAppContext) {
+    let on_disk = fs::read(setup.notes()).unwrap();
+    app.type_text("unsaved", cx);
+    app.keys("cmd-w", cx);
+    assert_eq!(
+        cx.pending_prompt().expect("the dialog shows").0,
+        strings::save_changes(NOTES)
+    );
+    app.answer(strings::CANCEL, cx);
+    assert!(app.dirty(cx));
+    assert!(app.tabs(cx).contains(&NOTES.to_owned()));
+
+    app.keys("cmd-w", cx);
+    app.answer(strings::DONT_SAVE, cx);
+    assert!(!app.tabs(cx).contains(&NOTES.to_owned()));
+    assert_eq!(fs::read(setup.notes()).unwrap(), on_disk);
+}
+
+/// Flow 6: every corpus tab goes through all modes (⌘E) and the swap
+/// (⌥⌘E). On the long file: divider drag and the double-click reset.
+fn flow_6_modes(setup: &Setup, app: &App, cx: &mut TestAppContext) {
+    for relative in setup.corpus_files() {
+        app.open(setup.corpus().join(&relative), cx);
+        assert_eq!(app.mode(cx), ViewMode::Read, "{}", relative.display());
+        app.keys("cmd-e", cx);
+        assert_eq!(app.mode(cx), ViewMode::SplitVertical);
+        app.keys("alt-cmd-e alt-cmd-e cmd-e", cx);
+        assert_eq!(app.mode(cx), ViewMode::SplitHorizontal);
+        app.keys("cmd-e", cx);
+        assert_eq!(app.mode(cx), ViewMode::Source);
+        app.keys("cmd-e", cx);
+        assert_eq!(app.mode(cx), ViewMode::Read);
+    }
+
+    app.open(setup.root.join(LONG), cx);
+    app.keys("cmd-e", cx);
+    assert_eq!(app.layout(cx), SplitLayout::VERTICAL);
+    let start = app.divider(cx).center();
+    let mut visual = app.visual(cx);
+    visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    // The first move starts the drag; the next moves resize.
+    for x in [start.x + px(DRAG / 2.), start.x + px(DRAG)] {
+        visual.simulate_mouse_move(point(x, start.y), MouseButton::Left, Modifiers::none());
+    }
+    visual.simulate_mouse_up(
+        point(start.x + px(DRAG), start.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    app.draw(cx);
+    assert_ne!(app.layout(cx), SplitLayout::VERTICAL, "the drag resized");
+
+    let center = app.divider(cx).center();
+    app.visual(cx).simulate_event(MouseDownEvent {
+        position: center,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    app.visual(cx)
+        .simulate_mouse_up(center, MouseButton::Left, Modifiers::none());
+    app.draw(cx);
+    assert_eq!(app.layout(cx), SplitLayout::VERTICAL, "double-click resets");
+}
+
+/// Flow 7: scroll sync both ways in the split of the long file.
+fn flow_7_scroll_sync(app: &App, cx: &mut TestAppContext) {
+    let document = app.document(cx);
+    let preview = cx.read(|cx| document.read(cx).preview().clone());
+    let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+    let anchor =
+        |name: &str, cx: &TestAppContext| cx.read(|cx| preview.read(cx).document().anchors[name]);
+    let line_of = |item: usize, cx: &TestAppContext| {
+        cx.read(|cx| preview.read(cx).document().items[item].lines.start)
+    };
+
+    // Preview → editor.
+    let part_20 = anchor("part-20", cx);
+    preview.update(cx, |preview, cx| preview.scroll_to_item(part_20, cx));
+    app.draw(cx);
+    app.draw(cx);
+    let top_line = cx.read(|cx| {
+        let editor = editor.read(cx);
+        let line_height = f64::from(f32::from(editor.line_height().unwrap()));
+        let row = (-editor.scroll_y_f64() / line_height).round() as usize;
+        editor.display_map().display_row_to_buffer_line(row) as u32
+    });
+    assert_eq!(top_line, line_of(part_20, cx));
+
+    // Editor → preview, after the hold time of the preview as driver.
+    cx.executor().advance_clock(SCROLL_DRIVER_HOLD);
+    cx.run_until_parked();
+    let part_40 = anchor("part-40", cx);
+    let line = line_of(part_40, cx);
+    let distance = cx.read(|cx| {
+        let editor = editor.read(cx);
+        let line_height = f64::from(f32::from(editor.line_height().unwrap()));
+        let row = editor
+            .display_map()
+            .buffer_line_to_display_row(line as usize);
+        row as f64 * line_height + editor.scroll_y_f64()
+    });
+    let pane = app.visual(cx).debug_bounds("editor-pane").unwrap();
+    app.visual(cx).simulate_event(ScrollEvent {
+        position: pane.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-(distance as f32)))),
+        ..ScrollEvent::default()
+    });
+    app.draw(cx);
+    app.draw(cx);
+    assert_eq!(cx.read(|cx| preview.read(cx).scroll_top()).item_ix, part_40);
+}
+
+/// Put some corpus tabs in other modes for flow 10. Returns the tab names
+/// and modes before the quit.
+fn set_modes_for_restore(
+    setup: &Setup,
+    app: &App,
+    cx: &mut TestAppContext,
+) -> Vec<(String, ViewMode)> {
+    let files = setup.corpus_files();
+    // Split, Source and Read (each file keeps its own mode).
+    for (relative, keys) in files.iter().zip(["cmd-e", "cmd-e cmd-e cmd-e", ""]) {
+        app.open(setup.corpus().join(relative), cx);
+        if !keys.is_empty() {
+            app.keys(keys, cx);
+        }
+    }
+    let states = cx.read(|cx| {
+        app.view
+            .read(cx)
+            .tab_documents(cx)
+            .iter()
+            .map(|d| (d.read(cx).name(), d.read(cx).mode()))
+            .collect::<Vec<_>>()
+    });
+    assert!(states.iter().any(|(_, m)| *m == ViewMode::SplitVertical));
+    assert!(states.iter().any(|(_, m)| *m == ViewMode::Source));
+    states
+}
+
+/// Every corpus file has the bytes of its source fixture.
+fn assert_corpus_matches_source(setup: &Setup) {
+    let source = corpus_source();
+    let files = setup.corpus_files();
+    let mut expected = sprig_workspace::walk_files(&source, sprig_workspace::IgnoredFiles::Include);
+    expected.sort();
+    assert_eq!(files, expected, "the same corpus files");
+    for relative in files {
+        assert_eq!(
+            fs::read(setup.corpus().join(&relative)).unwrap(),
+            fs::read(source.join(&relative)).unwrap(),
+            "{} has the bytes of the fixture",
+            relative.display()
+        );
+    }
+}
+
+#[gpui::test]
+fn flows_on_the_corpus_never_change_a_corpus_file(cx: &mut TestAppContext) {
+    let setup = Setup::new();
+    assert_corpus_matches_source(&setup);
+    let before = disk_state(&setup.corpus());
+
+    let app = start(&setup, cx);
+    flow_1_open(&setup, &app, cx);
+    flow_2_save(&setup, &app, cx);
+    flow_3_reload(&setup, &app, cx);
+    flow_4_conflict(&setup, &app, cx);
+    flow_5_guard(&setup, &app, cx);
+    flow_6_modes(&setup, &app, cx);
+    flow_7_scroll_sync(&app, cx);
+    assert_eq!(
+        disk_state(&setup.corpus()),
+        before,
+        "flows 1–7 wrote no corpus file"
+    );
+
+    // Flow 10: quit → start gives the same tabs and modes.
+    let tabs = set_modes_for_restore(&setup, &app, cx);
+    cx.quit();
+    assert!(setup.session.exists(), "quit writes the session file");
+    let mut cx = cx.new_app();
+    let app = start(&setup, &mut cx);
+    let restored = cx.read(|cx| {
+        app.view
+            .read(cx)
+            .tab_documents(cx)
+            .iter()
+            .map(|d| (d.read(cx).name(), d.read(cx).mode()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(restored, tabs);
+
+    // F-11: no corpus file changed in bytes or modification time.
+    assert_eq!(disk_state(&setup.corpus()), before);
+    assert_corpus_matches_source(&setup);
+}

@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.38 (minimum macOS 14, #60) |
+| Status | Draft v0.39 (F-11 UI-level test, #60) |
 | Date | 2026-12-07 |
 | Based on | `docs/PRD.md` v0.19 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1760,6 +1760,9 @@ The corpus, property and edit locality tests are in
 `crates/sprig-document/tests/f11.rs` (core crate: the fast CI job runs
 them). The save flows (flow 2, no write without edit, the disk change
 alert, Save As) are in `crates/sprigphora/src/save_flow_tests.rs`.
+The UI-level test is in `crates/sprigphora/src/f11_e2e_tests.rs` (macOS
+job): flows 1–7 and 10 on a copy of the corpus; flows 8 and 9 join in M2
+and M3. It compares the full bytes of each corpus file, not a hash.
 
 ### 13.4 Git integration tests
 
