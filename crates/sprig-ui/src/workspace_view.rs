@@ -23,7 +23,8 @@ use gpui_component::{
 use gpui_kit::assets::IconName;
 use sprig_settings::ModeSwitch;
 use sprig_workspace::{
-    ClosedTabs, FsEvent, TabId, Workspace, WorkspaceState, same_file, tab_details,
+    ClosedTabs, FsEvent, TabId, TabSession, WindowSession, Workspace, WorkspaceState, same_file,
+    tab_details,
 };
 
 use crate::{
@@ -42,6 +43,8 @@ use crate::{
     layout,
     preview::PreviewView,
     quick_open::{FileIndexModel, QuickOpenEvent, QuickOpenView},
+    recent::RecentItems,
+    session,
     settings::{SettingsProblem, SettingsStore},
     strings,
     theme::ThemeStore,
@@ -173,6 +176,14 @@ pub struct WorkspaceView {
     /// The "edited" mark of the window (the dot in the close button), as
     /// last set.
     window_edited: bool,
+    /// Files of the last session that were not found (F-9). The status bar
+    /// tells the user until a click hides it.
+    missing_session_files: Vec<PathBuf>,
+    /// The session restore checks which files exist.
+    restore_task: Option<Task<()>>,
+    /// The tabs and active tab of the session while the restore checks
+    /// them: a session save meanwhile keeps them.
+    restoring_tabs: Option<(Vec<TabSession>, Option<usize>)>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -205,6 +216,9 @@ impl WorkspaceView {
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
             ThemeStore::system_appearance_changed(window.appearance(), cx);
         });
+        // The window frame is part of the session (F-9): the app observes
+        // this view to save the session.
+        let bounds = cx.observe_window_bounds(window, |_, _, cx| cx.notify());
         // F-6: the red button asks first if a tab has unsaved changes.
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -233,8 +247,11 @@ impl WorkspaceView {
             sidebar_visible: true,
             sidebar_panel: SidebarPanel::default(),
             window_edited: false,
+            missing_session_files: Vec::new(),
+            restore_task: None,
+            restoring_tabs: None,
             focus_handle,
-            _subscriptions: vec![activation, settings, appearance],
+            _subscriptions: vec![activation, settings, appearance, bounds],
         };
         // A new window comes to the front.
         this.publish_menu_checks(cx);
@@ -413,6 +430,7 @@ impl WorkspaceView {
                     }
                     state.set_path(id, new.clone());
                 });
+                RecentItems::add_file(new, cx);
                 for other in replaced {
                     self.documents.remove(&other);
                 }
@@ -429,6 +447,7 @@ impl WorkspaceView {
         let Some((id, new)) = self.update_state(cx, |state| state.open_file(path.clone())) else {
             return;
         };
+        RecentItems::add_file(&path, cx);
         if new {
             let document = self.make_document(id, cx);
             document.update(cx, |document, cx| document.open_file(path, anchor, cx));
@@ -545,7 +564,8 @@ impl WorkspaceView {
         let (Some(root), Some(index)) = (self.root.clone(), self.file_index.clone()) else {
             return;
         };
-        let panel = cx.new(|cx| QuickOpenView::new(root, index, window, cx));
+        let recent = RecentItems::files_in(&root, cx);
+        let panel = cx.new(|cx| QuickOpenView::new(root, index, recent, window, cx));
         cx.subscribe(&panel, Self::on_quick_open_event).detach();
         self.quick_open = Some(panel);
         cx.notify();
@@ -767,6 +787,7 @@ impl WorkspaceView {
         let Some((id, new)) = self.update_state(cx, |state| state.open_file(path)) else {
             return;
         };
+        RecentItems::add_file(&closed.path, cx);
         if new {
             let document = self.make_document(id, cx);
             document.update(cx, |document, cx| {
@@ -922,6 +943,157 @@ impl WorkspaceView {
 
     fn reset_zoom(&mut self, _: &ResetZoom, _: &mut Window, cx: &mut Context<Self>) {
         self.set_zoom(Zoom::default(), cx);
+    }
+
+    /// The session state of this window (F-9): workspace, sidebar, zoom,
+    /// scroll sync and the tabs with a file. The app adds the frame.
+    pub fn session(&self, cx: &App) -> WindowSession {
+        let mut tabs = Vec::new();
+        let mut active_tab = None;
+        if let Some((restoring, active)) = &self.restoring_tabs {
+            tabs.clone_from(restoring);
+            active_tab = *active;
+        } else if let Some(state) = self.state(cx) {
+            for tab in state.tabs() {
+                let (Some(path), Some(document)) = (&tab.path, self.documents.get(&tab.id)) else {
+                    // Untitled tabs have no file to open again.
+                    continue;
+                };
+                if state.active_tab().is_some_and(|active| active.id == tab.id) {
+                    active_tab = Some(tabs.len());
+                }
+                let view = document.read(cx).view_state(cx);
+                tabs.push(session::tab_session(path.clone(), &view));
+            }
+        }
+        WindowSession {
+            frame: None,
+            root: self.root.clone(),
+            sidebar_visible: self.sidebar_visible,
+            zoom_percent: Some(self.zoom.percent()),
+            scroll_sync: Some(self.scroll_sync),
+            tabs,
+            active_tab,
+        }
+    }
+
+    /// Restore the state of `session` in this new window (F-9, TDD §11.2):
+    /// sidebar, zoom and scroll sync now; the tabs after a check on the
+    /// background executor of which files exist. Missing files are skipped,
+    /// and the status bar tells the user. The files load in parallel on
+    /// the background executor; they are only read (F-11).
+    pub fn restore_session(
+        &mut self,
+        session: WindowSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_visible = session.sidebar_visible;
+        if let Some(percent) = session.zoom_percent {
+            self.set_zoom(Zoom::from_percent(percent), cx);
+        }
+        if let Some(on) = session.scroll_sync {
+            self.set_scroll_sync(on, window, cx);
+        }
+        let WindowSession {
+            tabs, active_tab, ..
+        } = session;
+        if tabs.is_empty() || self.workspace.is_none() {
+            cx.notify();
+            return;
+        }
+        let paths: Vec<PathBuf> = tabs.iter().map(|tab| tab.path.clone()).collect();
+        self.restoring_tabs = Some((tabs.clone(), active_tab));
+        let check = cx.background_spawn(async move {
+            paths.iter().map(|path| path.is_file()).collect::<Vec<_>>()
+        });
+        self.restore_task = Some(cx.spawn(async move |this, cx| {
+            let found = check.await;
+            let _ = this.update(cx, |this, cx| {
+                this.restore_task = None;
+                this.restoring_tabs = None;
+                this.restore_tabs(tabs, active_tab, found, cx);
+            });
+        }));
+    }
+
+    /// Open the tabs of the session whose file is `found`.
+    fn restore_tabs(
+        &mut self,
+        tabs: Vec<TabSession>,
+        active_tab: Option<usize>,
+        found: Vec<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut active = None;
+        let mut missing = Vec::new();
+        for (ix, (tab, found)) in tabs.into_iter().zip(found).enumerate() {
+            if !found {
+                missing.push(tab.path);
+                continue;
+            }
+            let Some((id, new)) = self.update_state(cx, |state| state.open_file(tab.path.clone()))
+            else {
+                return;
+            };
+            if new {
+                let document = self.make_document(id, cx);
+                let view = session::view_state(&tab);
+                document.update(cx, |document, cx| {
+                    document.restore_view(view, cx);
+                    document.open_file(tab.path, None, cx);
+                });
+            }
+            if Some(ix) == active_tab {
+                active = Some(id);
+            }
+        }
+        if let Some(id) = active {
+            self.update_state(cx, |state| state.activate(id));
+        }
+        if !missing.is_empty() {
+            tracing::info!(
+                count = missing.len(),
+                "files of the last session were not found"
+            );
+            self.missing_session_files = missing;
+        }
+        self.tab_changed(true, cx);
+    }
+
+    /// Whether the session restore still checks which files exist.
+    pub fn is_restoring(&self) -> bool {
+        self.restore_task.is_some()
+    }
+
+    /// The notice about files of the last session that were not found, if
+    /// it shows.
+    pub fn session_notice(&self) -> Option<String> {
+        (!self.missing_session_files.is_empty())
+            .then(|| strings::session_files_missing(self.missing_session_files.len()))
+    }
+
+    fn render_session_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let notice = self.session_notice()?;
+        let paths: Vec<String> = self
+            .missing_session_files
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        let tooltip: SharedString = strings::session_files_missing_tooltip(&paths).into();
+        Some(
+            div()
+                .id("session-notice")
+                .debug_selector(|| "session-notice".into())
+                .text_color(cx.theme().warning)
+                .cursor_pointer()
+                .child(notice)
+                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.missing_session_files.clear();
+                    cx.notify();
+                })),
+        )
     }
 
     /// Whether the left sidebar is visible.
@@ -1448,6 +1620,7 @@ impl WorkspaceView {
             .right(
                 h_flex()
                     .gap(px(layout::STATUS_ITEM_GAP))
+                    .children(self.render_session_notice(cx))
                     .children(self.render_settings_status(cx))
                     .when_some(line_ending, |bar, line_ending| {
                         bar.child(div().id("line-ending").child(line_ending))

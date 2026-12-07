@@ -89,6 +89,7 @@ fn open_without_frame(text: &str, settings: &str, cx: &mut TestAppContext) -> Fl
     let paths = AppPaths {
         settings: Some(settings_path),
         default_settings: None,
+        session: None,
     };
     cx.update(|cx| init_with(paths, cx));
     let (handle, view) = cx

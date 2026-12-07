@@ -76,6 +76,7 @@ pub(crate) fn start(settings: Option<&str>, cx: &mut TestAppContext) -> Setup {
     let paths = AppPaths {
         settings: Some(dir.path().join("support/settings.json")),
         default_settings: Some(dir.path().join("cache/default-settings.json")),
+        session: None,
     };
     if let Some(text) = settings {
         let path = paths.settings.as_ref().unwrap();

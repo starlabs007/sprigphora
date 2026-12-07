@@ -27,7 +27,7 @@ fn long_text(title: &str) -> String {
 }
 
 /// Bytes and modification time of every file below `root`.
-fn disk_state(root: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
+pub(crate) fn disk_state(root: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
     let mut files: Vec<_> =
         sprig_workspace::walk_files(root, sprig_workspace::IgnoredFiles::Include)
             .into_iter()
@@ -59,6 +59,7 @@ pub(crate) fn open(files: &[(&str, &str)], cx: &mut TestAppContext) -> Flow {
     let paths = AppPaths {
         settings: None,
         default_settings: None,
+        session: None,
     };
     cx.update(|cx| init_with(paths, cx));
     let (handle, view) = cx

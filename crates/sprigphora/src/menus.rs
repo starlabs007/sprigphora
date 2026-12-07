@@ -6,27 +6,30 @@
 //! disabled.
 
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+use std::path::Path;
+
 use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType};
 
 use sprig_ui::{
-    MAX_HEADING_LEVEL, MenuChecks,
+    MAX_HEADING_LEVEL, MenuChecks, RecentItems,
     actions::{
-        About, CloseTab, CloseWindow, CycleViewMode, Find, FindAndReplace, FindNext, FindPrevious,
-        Hide, HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFolder, OpenSettings,
-        PreviousTab, QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom,
-        Save, SaveAs, SetHeading, ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides,
-        ToggleBold, ToggleBulletList, ToggleFullScreen, ToggleInlineCode, ToggleItalic,
-        ToggleNumberedList, ToggleQuote, ToggleScrollSync, ToggleSidebar, ToggleTaskList, Zoom,
-        ZoomIn, ZoomOut,
+        About, ClearRecentItems, CloseTab, CloseWindow, CycleViewMode, Find, FindAndReplace,
+        FindNext, FindPrevious, Hide, HideOthers, InsertLink, Minimize, NewFile, NextTab,
+        OpenFolder, OpenRecentFile, OpenRecentWorkspace, OpenSettings, PreviousTab, QuickOpen,
+        Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs, SetHeading,
+        ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides, ToggleBold, ToggleBulletList,
+        ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote,
+        ToggleScrollSync, ToggleSidebar, ToggleTaskList, Zoom, ZoomIn, ZoomOut,
     },
     strings,
 };
 
 /// Set the menu bar of the app, and set it again when the checkmarks of
-/// the active window change ([`MenuChecks`]).
+/// the active window ([`MenuChecks`]) or the recent items change.
 pub fn install(cx: &mut App) {
     set_menus(cx);
     cx.observe_global::<MenuChecks>(set_menus).detach();
+    cx.observe_global::<RecentItems>(set_menus).detach();
 }
 
 /// Set the menu bar of the app, with the checkmarks of the active window.
@@ -50,6 +53,7 @@ pub fn set_menus(cx: &mut App) {
         Menu::new(strings::MENU_FILE).items([
             MenuItem::action(strings::MENU_NEW_FILE, NewFile),
             MenuItem::action(strings::MENU_OPEN_FOLDER, OpenFolder),
+            MenuItem::submenu(Menu::new(strings::MENU_OPEN_RECENT).items(recent_items(cx))),
             MenuItem::action(strings::MENU_QUICK_OPEN, QuickOpen),
             MenuItem::separator(),
             MenuItem::action(strings::MENU_SAVE, Save),
@@ -116,6 +120,53 @@ pub fn set_menus(cx: &mut App) {
         ]),
         Menu::new(strings::MENU_HELP).items([MenuItem::action(strings::menu_help(), ShowHelp)]),
     ]);
+}
+
+/// File ▸ Open Recent (F-7): the recent workspaces, the recent files, then
+/// Clear Menu.
+pub fn recent_items(cx: &App) -> Vec<MenuItem> {
+    let lists = RecentItems::lists(cx);
+    let workspaces = lists.workspaces.iter().map(|path| {
+        let path = path.clone();
+        MenuItem::action(recent_label(&path), OpenRecentWorkspace { path })
+    });
+    let files = lists.files.iter().map(|path| {
+        let path = path.clone();
+        MenuItem::action(recent_label(&path), OpenRecentFile { path })
+    });
+    let mut items: Vec<MenuItem> = workspaces.collect();
+    if !items.is_empty() && !lists.files.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    items.extend(files);
+    if !items.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    items.push(MenuItem::action(
+        strings::MENU_CLEAR_RECENT,
+        ClearRecentItems,
+    ));
+    items
+}
+
+/// The menu text of a recent item: its name, and the folder that holds
+/// it, with `~` for the home folder.
+fn recent_label(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    let folder = path.parent().unwrap_or(path);
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    let folder = match home
+        .as_deref()
+        .and_then(|home| folder.strip_prefix(home).ok())
+    {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => folder.display().to_string(),
+    };
+    strings::menu_recent_item(&name, &folder)
 }
 
 /// Heading 1 to 6, then Remove Heading.

@@ -43,6 +43,7 @@ fn open(cx: &mut TestAppContext) -> Flow {
     let paths = AppPaths {
         settings: None,
         default_settings: None,
+        session: None,
     };
     cx.update(|cx| {
         init_with(paths, cx);

@@ -1,0 +1,502 @@
+//! The session file (F-9, F-7, TDD §12.3): the windows, tabs and recent
+//! items of the last run, so that the app can restore them on the next
+//! start.
+//!
+//! The file is app state, not user text, so the app writes it. It has a
+//! version number. A file that is bad, or that has another version, gives
+//! the default session (no windows, no recent items) and a log line, not a
+//! crash. The write is atomic (a temporary file, then a rename).
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+
+/// The version of the session file format. A file with another version is
+/// not read: the app starts with the default session.
+pub const SESSION_VERSION: u32 = 1;
+
+/// The most recent workspaces that File ▸ Open Recent shows (#56 Q1).
+pub const MAX_RECENT_WORKSPACES: usize = 10;
+
+/// The most recent files that File ▸ Open Recent shows (#56 Q1).
+pub const MAX_RECENT_FILES: usize = 10;
+
+/// The extension of the temporary file of an atomic write, added to the
+/// file name of the session file.
+const TEMP_EXTENSION: &str = "tmp";
+
+/// All that the app restores on start.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    /// The format version, [`SESSION_VERSION`].
+    pub version: u32,
+    /// The workspace windows, in the order they opened.
+    pub windows: Vec<WindowSession>,
+    /// The index in `windows` of the window that was active, if one was.
+    pub active_window: Option<usize>,
+    /// Recent workspaces and files (F-7).
+    pub recent: RecentLists,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            version: SESSION_VERSION,
+            windows: Vec::new(),
+            active_window: None,
+            recent: RecentLists::default(),
+        }
+    }
+}
+
+/// One workspace window.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowSession {
+    /// The window frame. `None`: the default frame.
+    pub frame: Option<WindowFrame>,
+    /// The workspace folder (canonical), if the window had one.
+    pub root: Option<PathBuf>,
+    /// Whether the left sidebar shows.
+    pub sidebar_visible: bool,
+    /// The editor and preview zoom, in percent (E-12).
+    pub zoom_percent: Option<u16>,
+    /// Split-mode scroll sync of the window (E-3). `None`: the setting.
+    pub scroll_sync: Option<bool>,
+    /// The tabs with a file, in tab bar order. Untitled tabs are not kept.
+    pub tabs: Vec<TabSession>,
+    /// The index in `tabs` of the active tab.
+    pub active_tab: Option<usize>,
+}
+
+/// The position and size of a window, in points, and its state.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct WindowFrame {
+    /// Normal, zoomed (maximized) or full screen.
+    pub state: FrameState,
+    /// Left edge of the normal frame.
+    pub x: f32,
+    /// Top edge of the normal frame.
+    pub y: f32,
+    /// Width of the normal frame.
+    pub width: f32,
+    /// Height of the normal frame.
+    pub height: f32,
+}
+
+impl WindowFrame {
+    /// Whether the frame has a usable size (positive and finite).
+    pub fn is_valid(&self) -> bool {
+        [self.x, self.y, self.width, self.height]
+            .iter()
+            .all(|v| v.is_finite())
+            && self.width > 0.
+            && self.height > 0.
+    }
+}
+
+/// The state of a window frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameState {
+    /// A normal window.
+    #[default]
+    Normal,
+    /// Zoomed to fill the screen (the green button with ⌥).
+    Maximized,
+    /// Full screen.
+    FullScreen,
+}
+
+/// One tab: its file and how it shows.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct TabSession {
+    /// The file.
+    pub path: PathBuf,
+    /// The view mode.
+    #[serde(default)]
+    pub mode: SessionMode,
+    /// The split mode that the title bar switch "Split" goes to.
+    #[serde(default = "SessionMode::default_split")]
+    pub last_split: SessionMode,
+    /// The layout of the vertical split. `None`: the default.
+    #[serde(default)]
+    pub vertical: Option<SessionSplit>,
+    /// The layout of the horizontal split. `None`: the default.
+    #[serde(default)]
+    pub horizontal: Option<SessionSplit>,
+    /// The scroll position of the preview.
+    #[serde(default)]
+    pub preview_top: PreviewTop,
+    /// The editor cursor and scroll, if the tab had an editor.
+    #[serde(default)]
+    pub editor: Option<EditorSession>,
+}
+
+/// A view mode (E-1 to E-2a, E-1a).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionMode {
+    /// Preview only.
+    #[default]
+    Read,
+    /// Editor and preview side by side.
+    SplitVertical,
+    /// Editor and preview one above the other.
+    SplitHorizontal,
+    /// Editor only.
+    Source,
+}
+
+impl SessionMode {
+    fn default_split() -> Self {
+        SessionMode::SplitVertical
+    }
+}
+
+/// Size and side order of one split direction (E-2b, E-2c).
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct SessionSplit {
+    /// Part of the width or height that the editor has, from 0 to 1.
+    pub editor_fraction: f32,
+    /// Whether the editor is left or on top.
+    pub editor_first: bool,
+}
+
+impl SessionSplit {
+    /// The split with its fraction held from 0 to 1. `None` if the fraction
+    /// is not a number.
+    pub fn checked(self) -> Option<Self> {
+        self.editor_fraction.is_finite().then(|| Self {
+            editor_fraction: self.editor_fraction.clamp(0., 1.),
+            ..self
+        })
+    }
+}
+
+/// The scroll position of the preview: a block and the points from its
+/// top.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct PreviewTop {
+    /// The index of the top block.
+    pub item: usize,
+    /// The points of that block above the top of the pane.
+    pub offset: f32,
+}
+
+/// Cursor and scroll position of the editor.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct EditorSession {
+    /// Start of the selection, a byte offset.
+    pub selection_start: usize,
+    /// End of the selection, a byte offset (equal to the start: the
+    /// cursor).
+    pub selection_end: usize,
+    /// The vertical scroll offset, in points (0 or less).
+    pub scroll_y: f64,
+}
+
+/// Recent workspaces and files (F-7), the most recent first.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecentLists {
+    /// Workspace folders, at most [`MAX_RECENT_WORKSPACES`].
+    pub workspaces: Vec<PathBuf>,
+    /// Files, at most [`MAX_RECENT_FILES`].
+    pub files: Vec<PathBuf>,
+}
+
+impl RecentLists {
+    /// Put `path` first in the workspace list. Returns `true` if the list
+    /// changed.
+    pub fn add_workspace(&mut self, path: PathBuf) -> bool {
+        add_first(&mut self.workspaces, path, MAX_RECENT_WORKSPACES)
+    }
+
+    /// Put `path` first in the file list. Returns `true` if the list
+    /// changed.
+    pub fn add_file(&mut self, path: PathBuf) -> bool {
+        add_first(&mut self.files, path, MAX_RECENT_FILES)
+    }
+
+    /// Remove `path` from both lists (it cannot open). Returns `true` if a
+    /// list changed.
+    pub fn remove(&mut self, path: &Path) -> bool {
+        let before = self.workspaces.len() + self.files.len();
+        self.workspaces.retain(|p| p != path);
+        self.files.retain(|p| p != path);
+        before != self.workspaces.len() + self.files.len()
+    }
+
+    /// Whether both lists are empty.
+    pub fn is_empty(&self) -> bool {
+        self.workspaces.is_empty() && self.files.is_empty()
+    }
+
+    /// Hold each list to its maximum (a file from another version).
+    fn truncate(&mut self) {
+        self.workspaces.truncate(MAX_RECENT_WORKSPACES);
+        self.files.truncate(MAX_RECENT_FILES);
+    }
+}
+
+fn add_first(list: &mut Vec<PathBuf>, path: PathBuf, max: usize) -> bool {
+    if list.first() == Some(&path) {
+        return false;
+    }
+    list.retain(|p| *p != path);
+    list.insert(0, path);
+    list.truncate(max);
+    true
+}
+
+/// Why the session file was not used.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    /// The file cannot be read.
+    #[error("cannot read the session file: {0}")]
+    Read(#[from] io::Error),
+    /// The file is not valid JSON of the session format.
+    #[error("the session file is not valid: {0}")]
+    Parse(#[from] serde_json::Error),
+    /// The file has another format version.
+    #[error("the session file has version {found}, not {SESSION_VERSION}")]
+    Version {
+        /// The version in the file.
+        found: u32,
+    },
+}
+
+/// Read the session file at `path`. No file gives `Ok(None)`.
+pub fn read_session(path: &Path) -> Result<Option<Session>, SessionError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    parse_session(&text).map(Some)
+}
+
+/// Parse the text of a session file.
+pub fn parse_session(text: &str) -> Result<Session, SessionError> {
+    #[derive(Deserialize)]
+    struct Versioned {
+        version: u32,
+    }
+    let Versioned { version } = serde_json::from_str(text)?;
+    if version != SESSION_VERSION {
+        return Err(SessionError::Version { found: version });
+    }
+    let mut session: Session = serde_json::from_str(text)?;
+    session.recent.truncate();
+    Ok(session)
+}
+
+/// Read the session file at `path`. A missing, bad or old file gives the
+/// default session; a bad or old file also gives a log line.
+pub fn load_session(path: &Path) -> Session {
+    match read_session(path) {
+        Ok(session) => session.unwrap_or_default(),
+        Err(err) => {
+            tracing::warn!(path = %path.display(), "{err}; the app starts with no session");
+            Session::default()
+        }
+    }
+}
+
+/// The text of a session file.
+pub fn session_text(session: &Session) -> String {
+    // A session of plain data always serializes.
+    serde_json::to_string_pretty(session).unwrap_or_default()
+}
+
+/// Write `text` to `path` atomically: to a temporary file in the same
+/// folder, then a rename. The folder is made if it does not exist.
+pub fn write_session_text(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".");
+    temp.push(TEMP_EXTENSION);
+    let temp = PathBuf::from(temp);
+    fs::write(&temp, text)?;
+    fs::rename(&temp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Session {
+        Session {
+            version: SESSION_VERSION,
+            windows: vec![WindowSession {
+                frame: Some(WindowFrame {
+                    state: FrameState::Normal,
+                    x: 10.,
+                    y: 20.,
+                    width: 900.,
+                    height: 600.,
+                }),
+                root: Some(PathBuf::from("/tmp/work")),
+                sidebar_visible: false,
+                zoom_percent: Some(120),
+                scroll_sync: Some(false),
+                tabs: vec![
+                    TabSession {
+                        path: PathBuf::from("/tmp/work/a.md"),
+                        mode: SessionMode::SplitHorizontal,
+                        last_split: SessionMode::SplitHorizontal,
+                        vertical: Some(SessionSplit {
+                            editor_fraction: 0.4,
+                            editor_first: false,
+                        }),
+                        horizontal: None,
+                        preview_top: PreviewTop {
+                            item: 3,
+                            offset: 12.5,
+                        },
+                        editor: Some(EditorSession {
+                            selection_start: 5,
+                            selection_end: 9,
+                            scroll_y: -40.,
+                        }),
+                    },
+                    TabSession {
+                        path: PathBuf::from("/tmp/other/b.md"),
+                        mode: SessionMode::Source,
+                        last_split: SessionMode::SplitVertical,
+                        vertical: None,
+                        horizontal: None,
+                        preview_top: PreviewTop::default(),
+                        editor: None,
+                    },
+                ],
+                active_tab: Some(1),
+            }],
+            active_window: Some(0),
+            recent: RecentLists {
+                workspaces: vec![PathBuf::from("/tmp/work")],
+                files: vec![PathBuf::from("/tmp/work/a.md")],
+            },
+        }
+    }
+
+    #[test]
+    fn session_file_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("session.json");
+        let session = sample();
+        write_session_text(&path, &session_text(&session)).unwrap();
+        assert_eq!(read_session(&path).unwrap(), Some(session));
+        // No temporary file is left.
+        let names: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("session.json")]);
+    }
+
+    #[test]
+    fn missing_file_gives_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        assert_eq!(read_session(&path).unwrap(), None);
+        assert_eq!(load_session(&path), Session::default());
+    }
+
+    #[test]
+    fn bad_file_gives_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        for text in ["", "{", "[1, 2]", "{\"version\": \"one\"}", "\u{0}\u{1}"] {
+            fs::write(&path, text).unwrap();
+            assert!(read_session(&path).is_err(), "{text:?}");
+            assert_eq!(load_session(&path), Session::default());
+        }
+    }
+
+    #[test]
+    fn other_version_gives_the_default() {
+        let text = session_text(&Session {
+            version: SESSION_VERSION + 1,
+            ..sample()
+        });
+        assert!(matches!(
+            parse_session(&text),
+            Err(SessionError::Version { found }) if found == SESSION_VERSION + 1
+        ));
+    }
+
+    #[test]
+    fn wrong_field_type_gives_an_error() {
+        let text = r#"{"version": 1, "windows": [{"tabs": "no"}]}"#;
+        assert!(matches!(parse_session(text), Err(SessionError::Parse(_))));
+    }
+
+    #[test]
+    fn missing_fields_take_defaults() {
+        let text = r#"{"version": 1, "windows": [{"tabs": [{"path": "/a.md"}]}]}"#;
+        let session = parse_session(text).unwrap();
+        let tab = &session.windows[0].tabs[0];
+        assert_eq!(tab.mode, SessionMode::Read);
+        assert_eq!(tab.last_split, SessionMode::SplitVertical);
+        assert_eq!(tab.editor, None);
+        assert!(session.recent.is_empty());
+    }
+
+    #[test]
+    fn recent_lists_put_the_newest_first() {
+        let mut recent = RecentLists::default();
+        let path = |n: usize| PathBuf::from(format!("/f{n}.md"));
+        for n in 0..MAX_RECENT_FILES + 3 {
+            assert!(recent.add_file(path(n)));
+        }
+        assert_eq!(recent.files.len(), MAX_RECENT_FILES);
+        assert_eq!(recent.files[0], path(MAX_RECENT_FILES + 2));
+        // Again: moves to the top, no duplicate.
+        assert!(recent.add_file(path(5)));
+        assert_eq!(recent.files[0], path(5));
+        assert_eq!(recent.files.iter().filter(|p| **p == path(5)).count(), 1);
+        assert!(!recent.add_file(path(5)));
+
+        assert!(recent.add_workspace(PathBuf::from("/w")));
+        assert!(recent.remove(Path::new("/w")));
+        assert!(!recent.remove(Path::new("/w")));
+        assert!(recent.workspaces.is_empty());
+    }
+
+    #[test]
+    fn long_recent_lists_are_cut() {
+        let mut session = sample();
+        session.recent.files = (0..MAX_RECENT_FILES * 2)
+            .map(|n| PathBuf::from(format!("/f{n}")))
+            .collect();
+        let parsed = parse_session(&session_text(&session)).unwrap();
+        assert_eq!(parsed.recent.files.len(), MAX_RECENT_FILES);
+    }
+
+    #[test]
+    fn frame_and_split_checks() {
+        let frame = sample().windows[0].frame.unwrap();
+        assert!(frame.is_valid());
+        assert!(!WindowFrame { width: 0., ..frame }.is_valid());
+        let split = SessionSplit {
+            editor_fraction: 3.,
+            editor_first: true,
+        };
+        assert_eq!(split.checked().unwrap().editor_fraction, 1.);
+        let nan = SessionSplit {
+            editor_fraction: f32::NAN,
+            editor_first: true,
+        };
+        assert_eq!(nan.checked(), None);
+    }
+}

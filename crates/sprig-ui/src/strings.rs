@@ -305,6 +305,35 @@ pub const SAVE_SKIPPED_CHANGED_DETAIL: &str =
 pub const MENU_NEW_FILE: &str = "New";
 /// File menu: Quick Open (T-6).
 pub const MENU_QUICK_OPEN: &str = "Quick Open…";
+/// File menu: Open Recent (F-7).
+pub const MENU_OPEN_RECENT: &str = "Open Recent";
+/// File ▸ Open Recent: forget the recent items.
+pub const MENU_CLEAR_RECENT: &str = "Clear Menu";
+/// File ▸ Open Recent: a recent item. `name` is the last part of the path,
+/// `folder` the folder that holds it (with `~` for the home folder).
+pub fn menu_recent_item(name: &str, folder: &str) -> String {
+    format!("{name} \u{2014} {folder}")
+}
+/// Alert title: a recent workspace or file does not exist any more.
+pub fn recent_item_missing(name: &str) -> String {
+    format!("\u{201C}{name}\u{201D} cannot be found.")
+}
+/// Alert detail of [`recent_item_missing`].
+pub const RECENT_ITEM_MISSING_DETAIL: &str =
+    "It was moved, renamed or deleted. It is removed from Open Recent.";
+/// Status bar: files of the last session that do not exist any more (F-9).
+/// A click hides the notice.
+pub fn session_files_missing(count: usize) -> String {
+    if count == 1 {
+        "1 file of the last session was not found".to_owned()
+    } else {
+        format!("{count} files of the last session were not found")
+    }
+}
+/// Tooltip of [`session_files_missing`]: one path on each line.
+pub fn session_files_missing_tooltip(paths: &[String]) -> String {
+    paths.join("\n")
+}
 /// File menu: Save.
 pub const MENU_SAVE: &str = "Save";
 /// File menu: Save As.

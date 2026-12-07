@@ -1,0 +1,437 @@
+//! Session restore and recent items (issue #56, F-9, F-7, TDD §13.2 flow
+//! 10): quit → start gives the same windows, tabs, modes, split layouts,
+//! cursors and scroll; a deleted file is skipped with a notice; restore
+//! writes no document file (F-11); File ▸ Open Recent and the empty Quick
+//! Open list.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, Entity, WindowBounds};
+use sprig_ui::{
+    DocumentView, RecentItems, ViewMode, ViewState, WorkspaceView, Zoom,
+    actions::{ClearRecentItems, OpenRecentFile, OpenRecentWorkspace, QuickOpen},
+};
+use sprig_workspace::read_session;
+use tempfile::TempDir;
+
+use crate::{
+    app::{AppPaths, init_with, live_workspaces, open_folders, open_workspace_window},
+    session::{self, SESSION_SAVE_DELAY},
+    tab_flow_tests::disk_state,
+};
+
+/// A document with many blocks, so that the preview can scroll.
+fn long_text(title: &str) -> String {
+    let mut text = format!("# {title}\n\nFirst paragraph.\n\n");
+    for n in 0..60 {
+        text.push_str(&format!("## Part {n}\n\nText {n}, line one.\n\n"));
+    }
+    text
+}
+
+/// A workspace folder and a session file in a temporary folder.
+struct Setup {
+    _dir: TempDir,
+    /// The workspace folder (canonical).
+    root: PathBuf,
+    /// A second workspace folder (canonical).
+    other: PathBuf,
+    /// The session file.
+    session: PathBuf,
+}
+
+fn setup(files: &[(&str, &str)]) -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("work");
+    let other = dir.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    for (name, text) in files {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    Setup {
+        root: fs::canonicalize(&root).unwrap(),
+        other: fs::canonicalize(&other).unwrap(),
+        session: dir.path().join("support").join("session.json"),
+        _dir: dir,
+    }
+}
+
+/// Start the app as `main` does: init, restore the session, then one empty
+/// window if none opened.
+fn start(setup: &Setup, cx: &mut TestAppContext) {
+    let paths = AppPaths {
+        settings: None,
+        default_settings: None,
+        session: Some(setup.session.clone()),
+    };
+    cx.update(|cx| init_with(paths, cx));
+    cx.update(|cx| {
+        session::restore(cx);
+        if cx.windows().is_empty() {
+            open_workspace_window(None, cx);
+        }
+    });
+    draw_all(cx);
+}
+
+fn draw_all(cx: &mut TestAppContext) {
+    cx.run_until_parked();
+    for handle in cx.windows() {
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, window, cx| window.render_frame(cx))
+                .unwrap()
+        });
+    }
+    cx.run_until_parked();
+}
+
+fn windows(cx: &TestAppContext) -> Vec<(AnyWindowHandle, Entity<WorkspaceView>)> {
+    cx.read(live_workspaces)
+}
+
+fn only_window(cx: &TestAppContext) -> (AnyWindowHandle, Entity<WorkspaceView>) {
+    let windows = windows(cx);
+    assert_eq!(windows.len(), 1, "one window");
+    windows[0].clone()
+}
+
+fn open_file(view: &Entity<WorkspaceView>, path: PathBuf, cx: &mut TestAppContext) {
+    view.update(cx, |view, cx| view.open_file(path, None, cx));
+    draw_all(cx);
+}
+
+fn documents(view: &Entity<WorkspaceView>, cx: &TestAppContext) -> Vec<Entity<DocumentView>> {
+    cx.read(|cx| view.read(cx).tab_documents(cx))
+}
+
+fn names(view: &Entity<WorkspaceView>, cx: &TestAppContext) -> Vec<String> {
+    cx.read(|cx| {
+        view.read(cx)
+            .tab_documents(cx)
+            .iter()
+            .map(|d| d.read(cx).name())
+            .collect()
+    })
+}
+
+fn view_states(view: &Entity<WorkspaceView>, cx: &TestAppContext) -> Vec<ViewState> {
+    cx.read(|cx| {
+        view.read(cx)
+            .tab_documents(cx)
+            .iter()
+            .map(|d| d.read(cx).view_state(cx))
+            .collect()
+    })
+}
+
+fn bounds(handle: AnyWindowHandle, cx: &mut TestAppContext) -> WindowBounds {
+    cx.update(|cx| handle.update(cx, |_, window, _| window.window_bounds()))
+        .unwrap()
+}
+
+fn keys(handle: AnyWindowHandle, keys: &str, cx: &mut TestAppContext) {
+    cx.simulate_keystrokes(handle, keys);
+    draw_all(cx);
+}
+
+fn dispatch(handle: AnyWindowHandle, action: impl gpui::Action, cx: &mut TestAppContext) {
+    cx.dispatch_action(handle, action);
+    draw_all(cx);
+}
+
+/// Open `files` of the workspace in the first app, set up the tabs and
+/// the window, and quit. Returns the view states of the tabs.
+fn run_first_session(setup: &Setup, cx: &mut TestAppContext) -> (Vec<ViewState>, WindowBounds) {
+    start(setup, cx);
+    let (handle, view) = only_window(cx);
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    draw_all(cx);
+    for name in ["a.md", "b.md", "sub/c.md"] {
+        open_file(&view, setup.root.join(name), cx);
+    }
+    view.update_in(
+        &mut VisualTestContext::from_window(handle, cx),
+        |view, window, cx| {
+            view.set_scroll_sync(false, window, cx);
+            view.set_zoom(Zoom::from_percent(130), cx);
+        },
+    );
+    keys(handle, "cmd-b", cx);
+
+    // a.md: horizontal split, sides swapped, a selection, both panes
+    // scrolled.
+    keys(handle, "cmd-1", cx);
+    keys(handle, "cmd-e cmd-e alt-cmd-e", cx);
+    let docs = documents(&view, cx);
+    let editor = cx.read(|cx| docs[0].read(cx).editor().cloned()).unwrap();
+    editor.update_in(
+        &mut VisualTestContext::from_window(handle, cx),
+        |editor, _, cx| {
+            editor.set_selected_range(20..31, cx);
+            editor.set_scroll_y_f64(-200., cx);
+        },
+    );
+    let preview = cx.read(|cx| docs[0].read(cx).preview().clone());
+    preview.update(cx, |preview, cx| preview.scroll_to_item(12, cx));
+    draw_all(cx);
+
+    // b.md: Source mode.
+    keys(handle, "cmd-2", cx);
+    keys(handle, "cmd-e cmd-e cmd-e", cx);
+    // c.md: Read, scrolled.
+    keys(handle, "cmd-3", cx);
+    let preview = cx.read(|cx| docs[2].read(cx).preview().clone());
+    preview.update(cx, |preview, cx| preview.scroll_to_item(30, cx));
+    draw_all(cx);
+    // b.md is the active tab.
+    keys(handle, "cmd-2", cx);
+
+    let states = view_states(&view, cx);
+    // The set-up took effect, so the comparison after the restore means
+    // something.
+    let a = states[0];
+    assert_eq!(a.mode, ViewMode::SplitHorizontal);
+    assert!(a.horizontal.editor_first, "sides swapped");
+    assert_eq!(a.editor.map(|e| e.selection), Some((20, 31)));
+    assert!(a.editor.is_some_and(|e| e.scroll_y < 0.));
+    assert_eq!(a.preview_top.item_ix, 12);
+    assert_eq!(states[1].mode, ViewMode::Source);
+    assert_eq!(states[2].preview_top.item_ix, 30);
+    let frame = bounds(handle, cx);
+    cx.quit();
+    (states, frame)
+}
+
+fn session_files() -> Vec<(&'static str, String)> {
+    vec![
+        ("a.md", long_text("A")),
+        ("b.md", "# B\n\nText of B.\n".to_owned()),
+        ("sub/c.md", long_text("C")),
+    ]
+}
+
+#[gpui::test]
+fn quit_and_start_restore_windows_tabs_modes_cursors_and_scroll(cx: &mut TestAppContext) {
+    let files = session_files();
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let setup = setup(&files);
+    let (states, frame) = run_first_session(&setup, cx);
+    assert!(setup.session.exists(), "quit writes the session file");
+    let before = disk_state(&setup.root);
+
+    let mut cx = cx.new_app();
+    start(&setup, &mut cx);
+    let (handle, view) = only_window(&cx);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).root().map(Path::to_path_buf)),
+        Some(setup.root.clone())
+    );
+    assert_eq!(names(&view, &cx), ["a.md", "b.md", "c.md"]);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).active_tab_index(cx)),
+        Some(1),
+        "b.md is active"
+    );
+    let restored = view_states(&view, &cx);
+    assert_eq!(restored[0].mode, ViewMode::SplitHorizontal);
+    assert_eq!(restored[1].mode, ViewMode::Source);
+    assert_eq!(restored[2].mode, ViewMode::Read);
+    assert_eq!(restored, states);
+    assert_eq!(bounds(handle, &mut cx), frame);
+    cx.read(|cx| {
+        let view = view.read(cx);
+        assert!(!view.sidebar_visible());
+        assert!(!view.scroll_sync());
+        assert_eq!(view.zoom(), Zoom::from_percent(130));
+        assert_eq!(view.session_notice(), None);
+    });
+    // F-11: restore writes no document file.
+    assert_eq!(disk_state(&setup.root), before);
+}
+
+#[gpui::test]
+fn a_deleted_file_is_skipped_with_a_notice(cx: &mut TestAppContext) {
+    let files = session_files();
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let setup = setup(&files);
+    run_first_session(&setup, cx);
+    fs::remove_file(setup.root.join("b.md")).unwrap();
+
+    let mut cx = cx.new_app();
+    start(&setup, &mut cx);
+    let (handle, view) = only_window(&cx);
+    assert_eq!(names(&view, &cx), ["a.md", "c.md"]);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).session_notice()),
+        Some(sprig_ui::strings::session_files_missing(1))
+    );
+    // A click hides the notice.
+    let mut visual = VisualTestContext::from_window(handle, &cx);
+    let notice = visual
+        .debug_bounds("session-notice")
+        .expect("the notice shows");
+    visual.simulate_click(notice.center(), Modifiers::none());
+    draw_all(&mut cx);
+    assert_eq!(cx.read(|cx| view.read(cx).session_notice()), None);
+}
+
+#[gpui::test]
+fn a_bad_session_file_gives_the_default_start(cx: &mut TestAppContext) {
+    let setup = setup(&[("a.md", "# A\n")]);
+    fs::create_dir_all(setup.session.parent().unwrap()).unwrap();
+    fs::write(&setup.session, "{ not json").unwrap();
+    start(&setup, cx);
+    let (_, view) = only_window(cx);
+    assert!(cx.read(|cx| view.read(cx).root().is_none()));
+    assert!(cx.read(|cx| RecentItems::lists(cx).is_empty()));
+}
+
+#[gpui::test]
+fn a_missing_workspace_folder_is_not_restored(cx: &mut TestAppContext) {
+    let setup = setup(&[("a.md", "# A\n")]);
+    start(&setup, cx);
+    cx.update(|cx| open_folders(vec![setup.root.clone(), setup.other.clone()], cx));
+    draw_all(cx);
+    assert_eq!(windows(cx).len(), 2);
+    cx.quit();
+    fs::remove_dir_all(&setup.other).unwrap();
+
+    let mut cx = cx.new_app();
+    start(&setup, &mut cx);
+    let (_, view) = only_window(&cx);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).root().map(Path::to_path_buf)),
+        Some(setup.root.clone())
+    );
+}
+
+#[gpui::test]
+fn a_start_with_a_folder_restores_the_session_first(cx: &mut TestAppContext) {
+    let setup = setup(&[("a.md", "# A\n")]);
+    start(&setup, cx);
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    draw_all(cx);
+    cx.quit();
+
+    // As `main` with a folder on the command line (#56 Q3): the session
+    // window, then a new window for the other folder.
+    let mut cx = cx.new_app();
+    start(&setup, &mut cx);
+    cx.update(|cx| open_folders(vec![setup.other.clone()], cx));
+    draw_all(&mut cx);
+    let roots: Vec<_> = windows(&cx)
+        .iter()
+        .map(|(_, view)| cx.read(|cx| view.read(cx).root().map(Path::to_path_buf)))
+        .collect();
+    assert_eq!(roots, [Some(setup.root.clone()), Some(setup.other.clone())]);
+    // The folder of the session does not open a second time.
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    draw_all(&mut cx);
+    assert_eq!(windows(&cx).len(), 2);
+}
+
+#[gpui::test]
+fn the_session_saves_one_second_after_a_change(cx: &mut TestAppContext) {
+    let setup = setup(&[("a.md", "# A\n")]);
+    start(&setup, cx);
+    let (_, view) = only_window(cx);
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    draw_all(cx);
+    cx.executor().advance_clock(SESSION_SAVE_DELAY);
+    cx.run_until_parked();
+    let tabs = |setup: &Setup| {
+        read_session(&setup.session)
+            .unwrap()
+            .map(|s| s.windows[0].tabs.len())
+    };
+    assert_eq!(tabs(&setup), Some(0));
+
+    open_file(&view, setup.root.join("a.md"), cx);
+    let almost = SESSION_SAVE_DELAY - Duration::from_millis(1);
+    cx.executor().advance_clock(almost);
+    cx.run_until_parked();
+    assert_eq!(tabs(&setup), Some(0), "not saved yet");
+    cx.executor().advance_clock(SESSION_SAVE_DELAY - almost);
+    cx.run_until_parked();
+    assert_eq!(tabs(&setup), Some(1));
+}
+
+#[gpui::test]
+fn recent_items_follow_opens_and_clear(cx: &mut TestAppContext) {
+    let setup = setup(&[("a.md", "# A\n"), ("sub/b.md", "# B\n")]);
+    start(&setup, cx);
+    let (handle, view) = only_window(cx);
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    draw_all(cx);
+    let a = setup.root.join("a.md");
+    let b = setup.root.join("sub/b.md");
+    open_file(&view, a.clone(), cx);
+    open_file(&view, b.clone(), cx);
+    cx.read(|cx| {
+        let lists = RecentItems::lists(cx);
+        assert_eq!(lists.workspaces, std::slice::from_ref(&setup.root));
+        assert_eq!(lists.files, [b.clone(), a.clone()]);
+    });
+
+    // The empty Quick Open list shows the recent files (#55 Q2).
+    keys(handle, "cmd-w cmd-w", cx);
+    dispatch(handle, QuickOpen, cx);
+    let results: Vec<PathBuf> = cx.read(|cx| {
+        let panel = view.read(cx).quick_open_panel().unwrap().read(cx);
+        panel
+            .result_paths()
+            .into_iter()
+            .map(Path::to_path_buf)
+            .collect()
+    });
+    assert_eq!(results, [PathBuf::from("sub/b.md"), PathBuf::from("a.md")]);
+    keys(handle, "escape", cx);
+
+    // File ▸ Open Recent opens the file in the window of its workspace.
+    dispatch(handle, OpenRecentFile { path: a.clone() }, cx);
+    assert_eq!(names(&view, cx), ["a.md"]);
+
+    // A recent workspace that is open: its window comes to the front.
+    dispatch(
+        handle,
+        OpenRecentWorkspace {
+            path: setup.root.clone(),
+        },
+        cx,
+    );
+    assert_eq!(windows(cx).len(), 1);
+
+    // A file that is gone: an alert, and it leaves the menu.
+    fs::remove_file(&b).unwrap();
+    dispatch(handle, OpenRecentFile { path: b.clone() }, cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer(sprig_ui::strings::OK);
+    cx.read(|cx| assert_eq!(RecentItems::lists(cx).files, std::slice::from_ref(&a)));
+
+    dispatch(handle, ClearRecentItems, cx);
+    assert!(cx.read(|cx| RecentItems::lists(cx).is_empty()));
+}
+
+#[gpui::test]
+fn a_recent_file_outside_the_open_workspaces_opens_its_folder(cx: &mut TestAppContext) {
+    let setup = setup(&[("a.md", "# A\n")]);
+    let outside = setup.other.join("o.md");
+    fs::write(&outside, "# O\n").unwrap();
+    start(&setup, cx);
+    let (handle, view) = only_window(cx);
+    dispatch(handle, OpenRecentFile { path: outside }, cx);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).root().map(Path::to_path_buf)),
+        Some(setup.other.clone())
+    );
+    assert_eq!(names(&view, cx), ["o.md"]);
+}

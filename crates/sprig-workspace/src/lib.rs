@@ -7,12 +7,13 @@
 //! M0 (issue #24) has the workspace, the lazy file tree with its update API
 //! and the file walk for the tree filter. M1-09 (issue #54) adds the
 //! watcher; M1-10 (issue #55) the file index for Quick Open and the
-//! visibility classes.
+//! visibility classes; M1-11 (issue #56) the session file.
 
 #![forbid(unsafe_code)]
 
 mod index;
 mod notify_watcher;
+mod session;
 mod sort;
 mod tabs;
 mod tree;
@@ -24,6 +25,11 @@ mod workspace;
 
 pub use index::{FileIndex, IGNORE_FILE_NAMES};
 pub use notify_watcher::NotifyWatcher;
+pub use session::{
+    EditorSession, FrameState, MAX_RECENT_FILES, MAX_RECENT_WORKSPACES, PreviewTop, RecentLists,
+    SESSION_VERSION, Session, SessionError, SessionMode, SessionSplit, TabSession, WindowFrame,
+    WindowSession, load_session, parse_session, read_session, session_text, write_session_text,
+};
 pub use sort::{compare_entries, natural_cmp};
 pub use tabs::{
     ClosedTabs, MAX_CLOSED_TABS, MAX_TAB_NUMBER, Tab, TabId, WorkspaceState, same_file, tab_details,

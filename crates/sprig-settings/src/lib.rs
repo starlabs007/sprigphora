@@ -39,6 +39,9 @@ pub const APP_SUPPORT_DIR: &str = "Library/Application Support/Sprigphora";
 /// File name of the user settings, in [`APP_SUPPORT_DIR`].
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
 
+/// File name of the session state (F-9, TDD §12.3), in [`APP_SUPPORT_DIR`].
+pub const SESSION_FILE_NAME: &str = "session.json";
+
 /// Folder for files that the app can make again at any time.
 pub const CACHE_DIR: &str = "Library/Caches/Sprigphora";
 
@@ -51,6 +54,13 @@ pub const DEFAULT_SETTINGS_FILE_NAME: &str = "default-settings.json";
 /// `HOME` is not set.
 pub fn settings_path() -> Option<PathBuf> {
     home().map(|home| home.join(APP_SUPPORT_DIR).join(SETTINGS_FILE_NAME))
+}
+
+/// The path of the session file:
+/// `~/Library/Application Support/Sprigphora/session.json`. `None` if `HOME`
+/// is not set.
+pub fn session_path() -> Option<PathBuf> {
+    home().map(|home| home.join(APP_SUPPORT_DIR).join(SESSION_FILE_NAME))
 }
 
 /// The path of the read-only default settings file:
