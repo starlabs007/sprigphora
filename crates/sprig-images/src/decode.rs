@@ -1,0 +1,422 @@
+//! Decode image bytes with limits (#59).
+//!
+//! The decoders are pure Rust (the `image` crate), so a malformed image
+//! cannot run code through a memory bug, as it can in C decoders. The
+//! limits stop the other attacks:
+//!
+//! - A small file can declare a very large image (a "decompression bomb").
+//!   The size is read from the header and checked before the pixels are
+//!   decoded.
+//! - An animation can have very many frames: the frame count and the total
+//!   size of all frames have limits.
+//! - A decoder can panic on bad input: [`decode`] catches the panic and
+//!   returns [`DecodeError::Panicked`].
+
+use std::{
+    io::Cursor,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
+
+use image::{
+    AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, Rgba,
+    codecs::{gif::GifDecoder, jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder},
+};
+
+/// Most pixels in one image or one animation frame: 100 megapixels (owner
+/// decision on #59).
+pub const MAX_PIXELS: u64 = 100_000_000;
+
+/// Most pixels on one side of an image: the largest texture that Apple
+/// GPUs take (Metal: 16,384). A larger image cannot be drawn.
+pub const MAX_SIDE: u32 = 16_384;
+
+/// Most frames in one animation (owner decision on #59).
+pub const MAX_FRAMES: usize = 300;
+
+/// Bytes per pixel of a decoded image (8-bit RGBA).
+pub const BYTES_PER_PIXEL: u64 = 4;
+
+/// Most bytes of all decoded frames of one image together: one image of
+/// [`MAX_PIXELS`]. An animation of many frames must be smaller.
+pub const MAX_DECODED_BYTES: u64 = MAX_PIXELS * BYTES_PER_PIXEL;
+
+/// The image formats that [`decode`] takes (owner decision on #59). SVG is
+/// not one of them: an SVG file can need a lot of CPU and memory, and it
+/// can point to other files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// PNG. An animated PNG shows its first frame.
+    Png,
+    /// JPEG.
+    Jpeg,
+    /// GIF, also animated.
+    Gif,
+    /// WebP, also animated.
+    WebP,
+}
+
+/// The limits of [`decode`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodeLimits {
+    /// Most pixels in the image or in one frame.
+    pub max_pixels: u64,
+    /// Most pixels on one side.
+    pub max_side: u32,
+    /// Most frames in an animation.
+    pub max_frames: usize,
+    /// Most bytes of all decoded frames together.
+    pub max_decoded_bytes: u64,
+}
+
+impl Default for DecodeLimits {
+    fn default() -> Self {
+        Self {
+            max_pixels: MAX_PIXELS,
+            max_side: MAX_SIDE,
+            max_frames: MAX_FRAMES,
+            max_decoded_bytes: MAX_DECODED_BYTES,
+        }
+    }
+}
+
+/// Why an image did not decode.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum DecodeError {
+    /// The bytes are not PNG, JPEG, GIF or WebP.
+    #[error("not a PNG, JPEG, GIF or WebP image")]
+    UnsupportedFormat,
+    /// The image is larger than the limits.
+    #[error("the image is too large: {width} × {height} pixels")]
+    TooLarge {
+        /// Width in pixels.
+        width: u32,
+        /// Height in pixels.
+        height: u32,
+    },
+    /// The animation has more frames than the limit.
+    #[error("the animation has more than {0} frames")]
+    TooManyFrames(usize),
+    /// The frames of the animation together are larger than the limit.
+    #[error("the animation is too large")]
+    AnimationTooLarge,
+    /// The decoder found an error in the data.
+    #[error("the image is not valid: {0}")]
+    Invalid(String),
+    /// The decoder panicked on the data.
+    #[error("the image decoder failed")]
+    Panicked,
+}
+
+impl From<image::ImageError> for DecodeError {
+    fn from(err: image::ImageError) -> Self {
+        Self::Invalid(err.to_string())
+    }
+}
+
+/// The format of `bytes`, from their first bytes (the "magic number"), or
+/// `None` if it is not one of the formats in [`Format`].
+pub fn sniff(bytes: &[u8]) -> Option<Format> {
+    match image::guess_format(bytes).ok()? {
+        ImageFormat::Png => Some(Format::Png),
+        ImageFormat::Jpeg => Some(Format::Jpeg),
+        ImageFormat::Gif => Some(Format::Gif),
+        ImageFormat::WebP => Some(Format::WebP),
+        _ => None,
+    }
+}
+
+/// Decode `bytes` into frames: one frame for a still image, more for an
+/// animation. The pixels are in BGRA order (the order that the gpui
+/// renderer wants). CPU work: call it on a background thread.
+pub fn decode(bytes: &[u8], limits: &DecodeLimits) -> Result<Vec<Frame>, DecodeError> {
+    let format = sniff(bytes).ok_or(DecodeError::UnsupportedFormat)?;
+    // The decoders are safe Rust, but a bug can still panic. The data is
+    // local to this call, so nothing is left half changed.
+    match catch_unwind(AssertUnwindSafe(|| decode_format(bytes, format, limits))) {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::warn!("image decoder panicked ({format:?})");
+            Err(DecodeError::Panicked)
+        }
+    }
+}
+
+fn decode_format(
+    bytes: &[u8],
+    format: Format,
+    limits: &DecodeLimits,
+) -> Result<Vec<Frame>, DecodeError> {
+    let cursor = Cursor::new(bytes);
+    match format {
+        Format::Png => still(PngDecoder::new(cursor)?, limits),
+        Format::Jpeg => still(JpegDecoder::new(cursor)?, limits),
+        Format::Gif => {
+            let mut decoder = GifDecoder::new(cursor)?;
+            check_size(&mut decoder, limits)?;
+            frames(decoder, limits)
+        }
+        Format::WebP => {
+            let mut decoder = WebPDecoder::new(cursor)?;
+            check_size(&mut decoder, limits)?;
+            if decoder.has_animation() {
+                // Clear, as gpui does: frames show what is behind them.
+                decoder.set_background_color(Rgba([0, 0, 0, 0]))?;
+                frames(decoder, limits)
+            } else {
+                still(decoder, limits)
+            }
+        }
+    }
+}
+
+/// Check the size in the header against `limits`, and give the decoder an
+/// allocation limit too.
+fn check_size(decoder: &mut impl ImageDecoder, limits: &DecodeLimits) -> Result<(), DecodeError> {
+    let (width, height) = decoder.dimensions();
+    let pixels = u64::from(width) * u64::from(height);
+    if width > limits.max_side || height > limits.max_side || pixels > limits.max_pixels {
+        return Err(DecodeError::TooLarge { width, height });
+    }
+    let mut decoder_limits = image::Limits::default();
+    decoder_limits.max_image_width = Some(limits.max_side);
+    decoder_limits.max_image_height = Some(limits.max_side);
+    decoder_limits.max_alloc = Some(limits.max_decoded_bytes);
+    decoder.set_limits(decoder_limits)?;
+    Ok(())
+}
+
+fn still(mut decoder: impl ImageDecoder, limits: &DecodeLimits) -> Result<Vec<Frame>, DecodeError> {
+    check_size(&mut decoder, limits)?;
+    let mut image = DynamicImage::from_decoder(decoder)?.into_rgba8();
+    to_bgra(&mut image);
+    Ok(vec![Frame::new(image)])
+}
+
+fn frames<'a>(
+    decoder: impl AnimationDecoder<'a>,
+    limits: &DecodeLimits,
+) -> Result<Vec<Frame>, DecodeError> {
+    let mut out = Vec::new();
+    let mut total_bytes = 0u64;
+    for frame in decoder.into_frames() {
+        let mut frame = match frame {
+            Ok(frame) => frame,
+            // A limit stops the whole animation, so it does not show
+            // only part of it.
+            Err(image::ImageError::Limits(_)) => return Err(DecodeError::AnimationTooLarge),
+            // As gpui: skip a bad frame, keep the good ones.
+            Err(err) => {
+                tracing::debug!("skip an animation frame: {err}");
+                continue;
+            }
+        };
+        if out.len() == limits.max_frames {
+            return Err(DecodeError::TooManyFrames(limits.max_frames));
+        }
+        let buffer = frame.buffer();
+        let pixels = u64::from(buffer.width()) * u64::from(buffer.height());
+        total_bytes += pixels * BYTES_PER_PIXEL;
+        if total_bytes > limits.max_decoded_bytes {
+            return Err(DecodeError::AnimationTooLarge);
+        }
+        to_bgra(frame.buffer_mut());
+        out.push(frame);
+    }
+    if out.is_empty() {
+        return Err(DecodeError::Invalid("no frame could be decoded".into()));
+    }
+    Ok(out)
+}
+
+/// RGBA → BGRA, in place.
+fn to_bgra(image: &mut image::RgbaImage) {
+    let (pixels, _) = image.as_chunks_mut::<{ BYTES_PER_PIXEL as usize }>();
+    for pixel in pixels {
+        pixel.swap(0, 2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image::{
+        Delay, ImageEncoder as _, RgbaImage,
+        codecs::{gif::GifEncoder, png::PngEncoder},
+    };
+
+    use super::*;
+
+    fn decode_err(bytes: &[u8], limits: &DecodeLimits) -> DecodeError {
+        decode(bytes, limits).err().expect("an error")
+    }
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let image = RgbaImage::from_pixel(width, height, Rgba([10, 20, 30, 255]));
+        let mut out = Vec::new();
+        PngEncoder::new(&mut out)
+            .write_image(&image, width, height, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        out
+    }
+
+    fn gif(frames: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = GifEncoder::new(&mut out);
+            encoder
+                .set_repeat(image::codecs::gif::Repeat::Infinite)
+                .unwrap();
+            for _ in 0..frames {
+                let image = RgbaImage::from_pixel(2, 2, Rgba([1, 2, 3, 255]));
+                encoder
+                    .encode_frame(Frame::from_parts(
+                        image,
+                        0,
+                        0,
+                        Delay::from_numer_denom_ms(10, 1),
+                    ))
+                    .unwrap();
+            }
+        }
+        out
+    }
+
+    /// The PNG signature, an IHDR chunk that declares `width` × `height`
+    /// and an empty IDAT chunk: a "bomb" header in 45 bytes.
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(b"IHDR");
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA, no interlace.
+        let crc = crc32(&ihdr);
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        out.extend_from_slice(&13u32.to_be_bytes());
+        out.extend_from_slice(&ihdr);
+        out.extend_from_slice(&crc.to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(b"IDAT");
+        out.extend_from_slice(&crc32(b"IDAT").to_be_bytes());
+        out
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn a_png_decodes_to_bgra() {
+        let frames = decode(&png(3, 2), &DecodeLimits::default()).unwrap();
+        assert_eq!(frames.len(), 1);
+        let buffer = frames[0].buffer();
+        assert_eq!(buffer.dimensions(), (3, 2));
+        assert_eq!(buffer.get_pixel(0, 0).0, [30, 20, 10, 255]);
+    }
+
+    #[test]
+    fn extra_bytes_after_a_valid_image_do_nothing() {
+        let mut bytes = png(2, 2);
+        bytes.extend_from_slice(b"\x7fELF payload that is never run");
+        assert_eq!(decode(&bytes, &DecodeLimits::default()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_bomb_header_is_refused_before_the_decode() {
+        let bytes = png_header(10_000, 10_001);
+        assert_eq!(
+            decode_err(&bytes, &DecodeLimits::default()),
+            (DecodeError::TooLarge {
+                width: 10_000,
+                height: 10_001
+            })
+        );
+    }
+
+    #[test]
+    fn a_side_over_the_texture_limit_is_refused() {
+        let bytes = png_header(MAX_SIDE + 1, 1);
+        assert!(matches!(
+            decode(&bytes, &DecodeLimits::default()),
+            Err(DecodeError::TooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn the_pixel_limit_applies() {
+        let limits = DecodeLimits {
+            max_pixels: 5,
+            ..DecodeLimits::default()
+        };
+        assert!(decode(&png(2, 2), &limits).is_ok());
+        assert!(matches!(
+            decode(&png(3, 2), &limits),
+            Err(DecodeError::TooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn an_animation_keeps_its_frames() {
+        assert_eq!(decode(&gif(3), &DecodeLimits::default()).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn too_many_frames_are_refused() {
+        let limits = DecodeLimits {
+            max_frames: 2,
+            ..DecodeLimits::default()
+        };
+        assert_eq!(
+            decode_err(&gif(3), &limits),
+            (DecodeError::TooManyFrames(2))
+        );
+    }
+
+    #[test]
+    fn frames_over_the_byte_limit_are_refused() {
+        let limits = DecodeLimits {
+            // Two 2 × 2 frames: 32 bytes.
+            max_decoded_bytes: 31,
+            ..DecodeLimits::default()
+        };
+        assert_eq!(
+            decode_err(&gif(2), &limits),
+            (DecodeError::AnimationTooLarge)
+        );
+    }
+
+    #[test]
+    fn other_formats_are_refused() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#;
+        let bmp = b"BM\x00\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00";
+        for bytes in [&svg[..], &bmp[..], b"", b"<html></html>"] {
+            assert_eq!(
+                decode_err(bytes, &DecodeLimits::default()),
+                (DecodeError::UnsupportedFormat)
+            );
+        }
+    }
+
+    #[test]
+    fn broken_data_is_an_error_not_a_panic() {
+        let mut bytes = png(4, 4);
+        let len = bytes.len();
+        bytes.truncate(len / 2);
+        assert!(matches!(
+            decode(&bytes, &DecodeLimits::default()),
+            Err(DecodeError::Invalid(_))
+        ));
+        let mut jpeg = b"\xff\xd8\xff".to_vec();
+        jpeg.extend(std::iter::repeat_n(0xAB, 64));
+        assert!(decode(&jpeg, &DecodeLimits::default()).is_err());
+    }
+}

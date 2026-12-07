@@ -10,25 +10,45 @@ mod model;
 mod render;
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, Render, SharedString,
-    Styled as _, Subscription, Window, canvas, div, list, prelude::FluentBuilder as _, px,
+    ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, Render, RenderImage,
+    SharedString, Styled as _, Subscription, Window, canvas, div, list,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{ActiveTheme as _, scroll::ScrollableElement as _, v_flex};
 
 pub use load::{LoadedFile, load_file, parse_preview, read_only_notice};
 pub use model::{
-    ImageRef, ImageSource, Item, Link, LinkTarget, ListItem, MARKDOWN_EXTENSIONS, Marker, Node,
-    PreviewDoc, RichText, Segment, Span,
+    ImageRef, ImageSource, Item, Link, LinkTarget, ListItem, MARKDOWN_EXTENSIONS,
+    MAX_REMOTE_IMAGES, Marker, Node, PreviewDoc, RichText, Segment, Span,
+};
+pub use render::{IMAGE_PLACEHOLDER_SELECTOR, IMAGE_SELECTOR};
+
+use crate::{
+    images::{self, ImageKey},
+    layout,
+    settings::SettingsStore,
+    theme::ThemeStore,
+    zoom::Zoom,
 };
 
-use crate::{layout, settings::SettingsStore, theme::ThemeStore, zoom::Zoom};
+/// The images of one preview (M-5).
+#[derive(Default)]
+pub(crate) struct ViewImages {
+    /// The images that the view shows. The view keeps them, also when the
+    /// store's cache lets them go, so a shown image never loads again.
+    held: HashMap<ImageKey, Arc<RenderImage>>,
+    /// All images that the view asked the store for.
+    asked: HashSet<ImageKey>,
+}
 
 /// What the preview asks the window to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +89,8 @@ pub struct PreviewView {
     zoom: Zoom,
     /// Code blocks whose colors are made in the background (M-8).
     code_pending: crate::code::Pending,
+    /// The images of the document (M-5).
+    images: Rc<RefCell<ViewImages>>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -102,6 +124,7 @@ impl PreviewView {
             front_matter_open: true,
             zoom: Zoom::default(),
             code_pending: crate::code::Pending::default(),
+            images: Rc::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -129,6 +152,10 @@ impl PreviewView {
             .filter(|_| same_file)
             .map(|item| doc.find_item(item));
         self.reset_list(&doc, cx);
+        // The document comes from disk again: images load again if they
+        // failed, and local ones in case they changed (#59).
+        let old_images = std::mem::take(&mut *self.images.borrow_mut());
+        images::forget(&old_images.asked, cx);
         if let Some((item_ix, same_block)) = anchor {
             // Keep the offset only inside the same block.
             self.list.scroll_to(ListOffset {
@@ -144,6 +171,16 @@ impl PreviewView {
         self.doc = doc;
         self.notice = notice;
         self.last_scroll_top = self.list.logical_scroll_top();
+        cx.notify();
+    }
+
+    /// The image of the item at `ix` is ready (M-5): measure the item
+    /// again, so the list knows its new height also when it is not
+    /// visible.
+    pub(crate) fn image_ready(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix < self.doc.items.len() {
+            self.list.remeasure_items(ix..ix + 1);
+        }
         cx.notify();
     }
 
@@ -477,6 +514,7 @@ impl Render for PreviewView {
                     front_matter_open,
                     zoom,
                     this.code_pending.clone(),
+                    this.images.clone(),
                     cx,
                 );
                 match this.doc.items.get(ix) {

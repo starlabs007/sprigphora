@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.36 (settings in a tab §12.2, #58) |
+| Status | Draft v0.37 (remote images §9.1, `sprig-images`, #59) |
 | Date | 2026-12-07 |
-| Based on | `docs/PRD.md` v0.17 |
+| Based on | `docs/PRD.md` v0.18 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -65,6 +65,7 @@ sprigphora/
 │   ├── sprig-document/        text buffer snapshot, file I/O, encoding, line endings, save
 │   ├── sprig-markdown/        pulldown-cmark → block model with source ranges
 │   ├── sprig-highlight/       Markdown token pass, code fence highlight → token ranges
+│   ├── sprig-images/          image fetch (HTTP) and decode, with limits (#59)
 │   ├── sprig-workspace/       workspace model, file tree model, file index, watcher
 │   ├── sprig-search/          workspace search, Quick Open matcher
 │   ├── sprig-git/             GitBackend trait, git CLI backend, output parsers
@@ -84,8 +85,8 @@ Dependency direction (an arrow means "uses"):
 
 ```
 sprigphora → sprig-ui → { document, markdown, highlight, workspace,
-                          search, git, diff, theme, settings }
-markdown, highlight, diff, search, git, theme, settings, document: no gpui
+                          search, git, diff, theme, settings, images }
+markdown, highlight, diff, search, git, theme, settings, document, images: no gpui
 workspace: no gpui (uses notify behind a Watcher trait)
 ```
 
@@ -113,6 +114,7 @@ its action exists.
 | Search | `ignore`, `grep-searcher`, `grep-regex`, `grep-matcher` | §10. |
 | Quick Open match | Own substring matcher (`sprig-search`) | T-6, #55: no fuzzy match, so no `nucleo-matcher` (MPL-2.0). |
 | Encoding | `encoding_rs`, `chardetng` | Detect non-UTF-8 files for read-only view (F-10). |
+| Images | `image` (PNG, JPEG, GIF, WebP decoders, pure Rust), `ureq` =3.6.0 with `native-tls-no-default` | Remote images (M-5), §9.1, #59. `ureq`: small, no async runtime. TLS from macOS (Security framework) with the system trust store; no root certificates of its own (the `webpki-roots` data is CDLA-Permissive-2.0, not on the list). Exact pin: the link-local check uses its `unversioned` resolver API. |
 | Settings | `serde`, `serde_json`, `serde_ignored` | JSON with comments and trailing commas: an own pass turns them into spaces, so `serde_json` errors keep the line and column. `serde_ignored` lists unknown keys. §12.2. |
 | Errors | `thiserror` in libraries, `anyhow` in the app | |
 | Logs | `tracing`, `tracing-subscriber` | Log file in `~/Library/Logs/Sprigphora/`. No telemetry. |
@@ -957,10 +959,9 @@ Structure:
 - Code fences: the gpui-component highlighter on the background executor;
   cache by `(lang, code hash, theme id)`.
 - Images (M-5): resolve relative paths from the document folder. Load and
-  decode on the background executor. Remote images use an HTTP client on
-  the background executor, with a size limit and a cache. The setting
+  decode on the background executor, with the limits below. The setting
   `preview.block_remote_images` stops all remote loads. Use gpui `img()`
-  with the decoded image.
+  with the decoded image. Details: "Images" below (#59).
 - Links (M-6): ⌘-click. Relative `.md` path → open in a tab. `#anchor` →
   scroll to the heading (GitHub slug rules). URL → `open` in the browser.
 - Raw HTML (v1.0): show it as dim source text. No HTML rendering, no
@@ -1006,12 +1007,56 @@ Implementation (M0, issue #26), in `sprig-ui/src/preview/`:
   A link or image path that starts with `/` is from the workspace folder;
   `.` and `..` are removed from the path text. A link with only a query is
   in the same document. An ordered task item shows its number and glyph.
-- Images: local paths (from the document folder, `%XX` decoded) load with
-  gpui `img()`, which reads and decodes on the background executor; a
-  failed load shows a placeholder with the alt text. Remote images show a
-  placeholder in M0 (loading and `preview.block_remote_images` come in M1).
-  An image in a paragraph is on its own line.
-- Code blocks are plain monospace text in M0 (colors in M1). Footnote
+- Images: local paths (from the document folder, `%XX` decoded) and remote
+  `http`/`https` URLs. An image in a paragraph is on its own line. Loads
+  and limits: "Images" below (M1, #59).
+- Code blocks are plain monospace text in M0 (colors in M1).
+
+Images (M-5, M1 issue #59). All image bytes are untrusted: a document and
+an image server can come from anyone. The design follows the security
+review of #59:
+
+- `sprig-images` (no gpui, no `unsafe`) does the work. `Fetcher::fetch`:
+  GET only; `http` and `https` only; user name, password and fragment are
+  removed from the URL; at most 5 redirects, each one checked (no `https`
+  → `http`, no other scheme); 10 s for the whole request, redirects and
+  body included; at most 20 MB, counted while reading (also with no
+  `Content-Length`); no cookies, no `Referer`, no proxy from the
+  environment; `User-Agent` is `Sprigphora/<version>` only. A resolver
+  drops link-local addresses (`169.254.0.0/16`, `fe80::/10`, also IPv4
+  mapped) after DNS, for each connection, so a redirect or a DNS name
+  cannot reach the cloud metadata address. Loopback and private addresses
+  stay allowed (local docs servers). `read_local` has the same byte limit.
+- `decode`: PNG, JPEG, GIF and WebP only, found from the first bytes (not
+  from the extension or `Content-Type`). Pure Rust decoders only (the
+  `image` crate): no ImageIO, no C decoder reads document data. The size
+  in the header is checked before the pixels are decoded: at most
+  100 megapixels and 16,384 pixels on a side (Metal texture limit); the
+  decoder also gets an allocation limit. Animations: at most 300 frames
+  and 400 MB for all frames. A decoder panic is caught and is an error.
+  Extra bytes after an image are never used.
+- SVG: a local `.svg` file still goes to gpui `img(path)` (resvg), as in
+  M0. Remote SVG does not load (placeholder): an SVG file can need much
+  CPU and memory, and it can point to other files. `resvg` with limits
+  comes with Mermaid (v1.1).
+- `sprig-ui/src/images.rs`: `ImageStore` (gpui global) runs the loads on
+  the background executor, at most 4 at a time (a queue for the others),
+  so network waits do not hold many background threads. One load per
+  image (keyed by path or URL); views that ask while it loads wait for it.
+  Memory cache of decoded images: 100 MB, least recently used goes first;
+  a preview keeps the images that it shows, so a shown image never loads
+  again; an evicted image that no view holds frees its GPU texture
+  (`App::drop_image`). No disk cache (#59 Q3). A failed load is not tried
+  again until the document comes from disk again (open, reload): then the
+  preview forgets its failed images and its local images.
+- When an image is ready, the store tells the preview, which remeasures
+  that list item, so the scroll anchor and the scrollbar stay right.
+- At most 200 different remote URLs per document
+  (`MAX_REMOTE_IMAGES`); more show a placeholder.
+- Placeholders (alt text and an icon): while it loads; "remote image not
+  loaded" after a failure; "remote image blocked" with
+  `preview.block_remote_images`; "too many remote images in this
+  document" over the limit. Footnote
   definitions stay where they are in the source (the list is in source
   order, which scroll sync needs). The front matter box starts open.
 - Extra Lucide icons (alerts, done task, image placeholder) are embedded by
@@ -1471,6 +1516,7 @@ pub struct TokenStyle {
   | `editor.markdown_highlighting` | `true` (M-7). `false`: plain text in one color, in all modes. |
   | `preview.font_family`, `preview.font_size` | `"system"`, 16 |
   | `preview.content_width` | 10000, the largest value (points): the content fills the pane. A smaller value makes a centered column. |
+  | `preview.block_remote_images` | `false` (M-5). `true`: no request to any image server; a placeholder shows. §9.1. |
   | `large_files.preview_on_save_mb`, `large_files.plain_source_mb` | 5, 10 (MB, range 1–100). §11.4. |
 
 - Apply: `SettingsStore` (a gpui global in `sprig-ui`) holds the last good
@@ -1849,7 +1895,7 @@ These choices were accepted on 2026-12-03.
 | Milestone | Technical work |
 | --- | --- |
 | M0 | Workspace setup, CI, `cargo-deny`. App shell, tree, Read and Split modes, settings, two themes. **Spikes:** C-2 highlight path (done, S-01), `Input` line-ending behavior (done, S-02, C-7), gutter hook (done, S-03, C-8), find/replace options (done, S-04, C-9), language count (done, S-05, C-4), autolinks (done, S-06, C-10), screenshot capture (done, S-07, C-11), idle CPU (done, S-08, C-12). |
-| M1 | Document load/save with F-11 tests, tabs, Quick Open, M-7 highlighting, code fences, find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), watcher and reload, session restore and recent items (F-7), open files (F-1) and the `.app` bundle (F-2). |
+| M1 | Document load/save with F-11 tests, tabs, Quick Open, M-7 highlighting, code fences, find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), watcher and reload, session restore and recent items (F-7), open files (F-1) and the `.app` bundle (F-2), remote images in the preview (M-5, `sprig-images`). |
 | M2 | Workspace search. |
 | M3 | `CliGitBackend` reads, status, badges, gutter, source diff views. |
 | M4 | Git writes, progress, errors. |

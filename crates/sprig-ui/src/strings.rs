@@ -192,9 +192,19 @@ pub const IMAGE_NO_ALT: &str = "Image";
 
 /// Tooltip of the copy button of a preview code block (M-8).
 pub const COPY_CODE: &str = "Copy code";
-/// Preview: placeholder of a remote image (M0 does not load them, M1 does).
+/// Preview: placeholder of a remote image that did not load (M-5).
 pub fn image_remote(alt: &str) -> String {
     format!("{alt} (remote image not loaded)")
+}
+/// Preview: placeholder of a remote image while
+/// `preview.block_remote_images` is on (M-5).
+pub fn image_remote_blocked(alt: &str) -> String {
+    format!("{alt} (remote image blocked)")
+}
+/// Preview: placeholder of a remote image after the most that one
+/// document loads (#59).
+pub fn image_remote_over_limit(alt: &str) -> String {
+    format!("{alt} (too many remote images in this document)")
 }
 
 /// Content area: the file has mixed or old Mac line endings (C-5).

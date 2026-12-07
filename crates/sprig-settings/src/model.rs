@@ -51,6 +51,10 @@ pub const DEFAULT_PREVIEW_FONT_SIZE: f32 = 16.;
 /// A smaller value makes a centered column of text.
 pub const DEFAULT_PREVIEW_CONTENT_WIDTH: f32 = MAX_CONTENT_WIDTH;
 
+/// Default: the preview loads remote images (PRD M-5). On: no request to
+/// any image server.
+pub const DEFAULT_BLOCK_REMOTE_IMAGES: bool = false;
+
 /// Smallest preview content width in points: near the smallest pane width.
 pub const MIN_CONTENT_WIDTH: f32 = 200.;
 /// Largest preview content width in points: wider than any screen.
@@ -235,6 +239,9 @@ pub struct PreviewSettings {
     /// Largest width of the content in points; the content is centered.
     #[serde(deserialize_with = "content_width")]
     pub content_width: f32,
+    /// Do not load remote images (M-5): no network request at all; the
+    /// preview shows a placeholder.
+    pub block_remote_images: bool,
 }
 
 impl Default for PreviewSettings {
@@ -243,6 +250,7 @@ impl Default for PreviewSettings {
             font_family: DEFAULT_PREVIEW_FONT_FAMILY.into(),
             font_size: DEFAULT_PREVIEW_FONT_SIZE,
             content_width: DEFAULT_PREVIEW_CONTENT_WIDTH,
+            block_remote_images: DEFAULT_BLOCK_REMOTE_IMAGES,
         }
     }
 }
