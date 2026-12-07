@@ -40,5 +40,7 @@ pub use sprig_markdown::commands::MAX_HEADING_LEVEL;
 pub use sprig_workspace::{MAX_CLOSED_TABS, MAX_TAB_NUMBER, TabId};
 pub use theme::ThemeStore;
 pub use watch::FileWatcher;
-pub use workspace_view::{GuardResult, MenuChecks, SidebarPanel, WorkspaceView, workspace_name};
+pub use workspace_view::{
+    GuardResult, LastActiveWorkspace, MenuChecks, SidebarPanel, WorkspaceView, workspace_name,
+};
 pub use zoom::Zoom;

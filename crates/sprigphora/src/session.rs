@@ -14,13 +14,20 @@
 //! (per folder, [`ClosedWorkspaces`]). When that folder opens again, its
 //! window comes back with the same frame, tabs and view settings.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, Task, WindowBounds, point, px,
     size,
 };
-use sprig_ui::{RecentItems, WorkspaceView};
+use sprig_ui::{LastActiveWorkspace, RecentItems, WorkspaceView};
 use sprig_workspace::{
     ClosedWorkspaces, FrameState, Session, WindowFrame, WindowSession, load_session, session_text,
     write_session_text,
@@ -46,6 +53,8 @@ struct SessionStore {
     save_task: Option<Task<()>>,
     /// The last write. The next write waits for it.
     write_task: Option<Task<()>>,
+    /// A write failed: the next save writes also if the text is the same.
+    write_failed: Arc<AtomicBool>,
     /// The app quits: the session is saved, and the windows that close now
     /// do not change it.
     quitting: bool,
@@ -150,7 +159,15 @@ pub fn take_closed(root: &std::path::Path, cx: &mut App) -> Option<WindowSession
 /// The session as it is now: the workspace windows in the order they
 /// opened, and the recent items.
 pub fn capture(cx: &mut App) -> Session {
-    let active = cx.active_window();
+    // The active window, or the one active last if the app is not in
+    // front (a quit from the Dock).
+    let workspaces = app::live_workspaces(cx);
+    let is_workspace = |handle: &AnyWindowHandle| workspaces.iter().any(|(h, _)| h == handle);
+    let active = cx.active_window().filter(is_workspace).or_else(|| {
+        cx.try_global::<LastActiveWorkspace>()
+            .and_then(|last| last.0)
+            .filter(is_workspace)
+    });
     let mut session = Session {
         recent: RecentItems::lists(cx).clone(),
         closed_workspaces: cx
@@ -159,7 +176,7 @@ pub fn capture(cx: &mut App) -> Session {
             .unwrap_or_default(),
         ..Session::default()
     };
-    for (handle, view) in app::live_workspaces(cx) {
+    for (handle, view) in workspaces {
         let mut window = view.read(cx).session(cx);
         // The frame now; the view's own copy if the window is busy.
         window.frame = frame_of(handle, cx).or(window.frame);
@@ -195,11 +212,14 @@ fn save(cx: &mut App) {
     let store = cx.global_mut::<SessionStore>();
     store.save_task = None;
     let before = store.write_task.take();
+    let failed = store.write_failed.clone();
     let task = cx.background_spawn(async move {
         if let Some(before) = before {
             before.await;
         }
-        write(&path, &text);
+        if !write(&path, &text) {
+            failed.store(true, Ordering::Relaxed);
+        }
     });
     cx.global_mut::<SessionStore>().write_task = Some(task);
 }
@@ -227,16 +247,23 @@ fn changed_text(cx: &mut App) -> Option<(PathBuf, String)> {
     let path = cx.try_global::<SessionStore>()?.path.clone()?;
     let text = session_text(&capture(cx));
     let store = cx.global_mut::<SessionStore>();
-    if store.written.as_ref() == Some(&text) {
+    // After a failed write the file may be old: write the text again.
+    let failed = store.write_failed.swap(false, Ordering::Relaxed);
+    if !failed && store.written.as_ref() == Some(&text) {
         return None;
     }
     store.written = Some(text.clone());
     Some((path, text))
 }
 
-fn write(path: &std::path::Path, text: &str) {
-    if let Err(err) = write_session_text(path, text) {
-        tracing::error!(path = %path.display(), "cannot write the session file: {err}");
+/// Write the session file. `false` if the write failed (logged).
+fn write(path: &std::path::Path, text: &str) -> bool {
+    match write_session_text(path, text) {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::error!(path = %path.display(), "cannot write the session file: {err}");
+            false
+        }
     }
 }
 

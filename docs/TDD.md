@@ -1480,15 +1480,18 @@ pub struct TokenStyle {
 - Write: 1 s after the last change of a window, a tab or the recent
   items (each change starts the time again), and on quit (`on_app_quit`,
   after the F-6 guard, while the windows still exist). Only a text that
-  is not the same as the last one is written. Writes run in order on the
-  background executor: a temporary file in the same folder, then a
-  rename. The session holds only saved state; unsaved buffers are lost
+  is not the same as the last one is written; after a failed write the
+  next save writes again. Writes run in order on the background
+  executor: a temporary file in the same folder, then a rename. The
+  active window is the workspace window that was active last, also when
+  the app is not in front. The session holds only saved state; unsaved buffers are lost
   after the guard (#56 Q4; recovery is v1.1, PRD §8.2).
 - Restore (§11.2): each window opens with its frame (the default frame
   if the saved one is on no display now), then checks on the background
   executor which tab files exist, then loads them in parallel. A window
   whose workspace folder is gone does not open (log line). Missing files
-  are skipped; the status bar says how many (tooltip: the paths) until a
+  are skipped; a tab that the user opens during the check stays active;
+  the status bar says how many (tooltip: the paths) until a
   click hides it. Restore never writes a document file (F-11). A start
   with a path (command line, M1-12) restores the session first, then
   opens the path (#56 Q3).

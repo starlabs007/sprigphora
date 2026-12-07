@@ -513,3 +513,93 @@ fn a_closed_workspace_in_an_empty_window_keeps_that_frame(cx: &mut TestAppContex
     assert_eq!(names(&view, cx), tabs);
     assert_eq!(bounds(handle, cx), empty_frame);
 }
+
+#[gpui::test]
+fn a_tab_opened_during_the_restore_check_stays_active(cx: &mut TestAppContext) {
+    let setup = setup(&[("a.md", "# A\n"), ("b.md", "# B\n"), ("c.md", "# C\n")]);
+    start(&setup, cx);
+    let (_, view) = only_window(cx);
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    draw_all(cx);
+    open_file(&view, setup.root.join("a.md"), cx);
+    open_file(&view, setup.root.join("b.md"), cx);
+    drop(view);
+    cx.quit();
+
+    let mut cx = cx.new_app();
+    let paths = AppPaths {
+        settings: None,
+        default_settings: None,
+        session: Some(setup.session.clone()),
+    };
+    cx.update(|cx| init_with(paths, cx));
+    cx.update(session::restore);
+    // The user opens a file before the restore has checked its files (no
+    // background task ran yet).
+    let (_, view) = only_window(&cx);
+    let c = setup.root.join("c.md");
+    view.update(&mut cx, |view, cx| view.open_file(c.clone(), None, cx));
+    assert!(cx.read(|cx| view.read(cx).is_restoring()));
+    // A save now keeps the tabs of the session and the new tab.
+    let saved = cx.update(session::capture);
+    let saved_tabs: Vec<PathBuf> = saved.windows[0]
+        .tabs
+        .iter()
+        .map(|tab| tab.path.clone())
+        .collect();
+    assert_eq!(
+        saved_tabs,
+        [setup.root.join("a.md"), setup.root.join("b.md"), c.clone()]
+    );
+    assert_eq!(saved.windows[0].active_tab, Some(2));
+
+    draw_all(&mut cx);
+    assert!(!cx.read(|cx| view.read(cx).is_restoring()));
+    let mut tabs = names(&view, &cx);
+    tabs.sort();
+    assert_eq!(tabs, ["a.md", "b.md", "c.md"]);
+    let active = cx.read(|cx| view.read(cx).document().unwrap().read(cx).name());
+    assert_eq!(active, "c.md", "the user's tab stays active");
+}
+
+#[gpui::test]
+fn a_failed_session_write_is_tried_again(cx: &mut TestAppContext) {
+    let mut setup = setup(&[("a.md", "# A\n")]);
+    // The folder of the session file is a file: the write fails.
+    let blocker = setup.session.parent().unwrap().to_path_buf();
+    fs::write(&blocker, "").unwrap();
+    setup.session = blocker.join("session.json");
+    start(&setup, cx);
+    let (_, view) = only_window(cx);
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    draw_all(cx);
+    cx.executor().advance_clock(SESSION_SAVE_DELAY);
+    cx.run_until_parked();
+    assert!(!setup.session.exists());
+
+    // The folder is fixed. A change that does not change the session text
+    // still writes it now.
+    fs::remove_file(&blocker).unwrap();
+    view.update(cx, |_, cx| cx.notify());
+    cx.executor().advance_clock(SESSION_SAVE_DELAY);
+    cx.run_until_parked();
+    let saved = read_session(&setup.session).unwrap().expect("written");
+    assert_eq!(saved.windows[0].root, Some(setup.root.clone()));
+}
+
+#[gpui::test]
+fn the_last_active_window_is_saved_when_the_app_is_not_in_front(cx: &mut TestAppContext) {
+    let setup = setup(&[("a.md", "# A\n")]);
+    start(&setup, cx);
+    cx.update(|cx| open_folders(vec![setup.root.clone(), setup.other.clone()], cx));
+    draw_all(cx);
+    let (second, _) = windows(cx)[1].clone();
+    cx.update(|cx| second.update(cx, |_, window, _| window.activate_window()))
+        .unwrap();
+    draw_all(cx);
+    VisualTestContext::from_window(second, cx).deactivate_window();
+    draw_all(cx);
+    assert_eq!(cx.update(|cx| cx.active_window()), None);
+    let saved = cx.update(session::capture);
+    assert_eq!(saved.active_window, Some(1));
+}

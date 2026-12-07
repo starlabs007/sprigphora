@@ -63,6 +63,13 @@ pub struct MenuChecks {
 
 impl gpui::Global for MenuChecks {}
 
+/// The workspace window that was active last. The session saves it as the
+/// active window (F-9) also when the app is not in front.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct LastActiveWorkspace(pub Option<gpui::AnyWindowHandle>);
+
+impl gpui::Global for LastActiveWorkspace {}
+
 /// The panels of the left sidebar. Git (M3) and Search (M2) come later;
 /// until then the switch shows only Files.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -87,6 +94,17 @@ impl SidebarPanel {
 struct ClosedTab {
     path: PathBuf,
     view: ViewState,
+}
+
+/// The tabs of a session restore while it checks which files exist.
+struct RestoringTabs {
+    /// The tabs of the session.
+    tabs: Vec<TabSession>,
+    /// The index in `tabs` of the active tab of the session.
+    active_tab: Option<usize>,
+    /// The active tab when the restore started. If the user made another
+    /// tab active meanwhile, that tab stays active.
+    active_before: Option<TabId>,
 }
 
 /// An answer to the unsaved-changes dialog (F-6). The order of the
@@ -184,9 +202,9 @@ pub struct WorkspaceView {
     missing_session_files: Vec<PathBuf>,
     /// The session restore checks which files exist.
     restore_task: Option<Task<()>>,
-    /// The tabs and active tab of the session while the restore checks
-    /// them: a session save meanwhile keeps them.
-    restoring_tabs: Option<(Vec<TabSession>, Option<usize>)>,
+    /// The tabs of the session while the restore checks them: a session
+    /// save meanwhile keeps them.
+    restoring_tabs: Option<RestoringTabs>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -201,6 +219,7 @@ impl WorkspaceView {
         // again when the user comes back to a Sprigphora window.
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                cx.set_global(LastActiveWorkspace(Some(window.window_handle())));
                 SettingsStore::reload(cx).detach();
                 this.publish_menu_checks(cx);
             }
@@ -957,20 +976,34 @@ impl WorkspaceView {
     pub fn session(&self, cx: &App) -> WindowSession {
         let mut tabs = Vec::new();
         let mut active_tab = None;
-        if let Some((restoring, active)) = &self.restoring_tabs {
-            tabs.clone_from(restoring);
-            active_tab = *active;
-        } else if let Some(state) = self.state(cx) {
+        // While a restore checks its files: the tabs of the session first,
+        // then the tabs that the user opened meanwhile.
+        if let Some(restoring) = &self.restoring_tabs {
+            tabs.clone_from(&restoring.tabs);
+            active_tab = restoring.active_tab;
+        }
+        if let Some(state) = self.state(cx) {
+            let active_id = state.active_tab().map(|tab| tab.id);
+            let user_activated = self
+                .restoring_tabs
+                .as_ref()
+                .is_none_or(|restoring| restoring.active_before != active_id);
             for tab in state.tabs() {
                 let (Some(path), Some(document)) = (&tab.path, self.documents.get(&tab.id)) else {
                     // Untitled tabs have no file to open again.
                     continue;
                 };
-                if state.active_tab().is_some_and(|active| active.id == tab.id) {
-                    active_tab = Some(tabs.len());
+                let ix = match tabs.iter().position(|t| t.path == *path) {
+                    Some(ix) => ix,
+                    None => {
+                        let view = document.read(cx).view_state(cx);
+                        tabs.push(session::tab_session(path.clone(), &view));
+                        tabs.len() - 1
+                    }
+                };
+                if user_activated && active_id == Some(tab.id) {
+                    active_tab = Some(ix);
                 }
-                let view = document.read(cx).view_state(cx);
-                tabs.push(session::tab_session(path.clone(), &view));
             }
         }
         WindowSession {
@@ -1010,7 +1043,14 @@ impl WorkspaceView {
             return;
         }
         let paths: Vec<PathBuf> = tabs.iter().map(|tab| tab.path.clone()).collect();
-        self.restoring_tabs = Some((tabs.clone(), active_tab));
+        self.restoring_tabs = Some(RestoringTabs {
+            tabs: tabs.clone(),
+            active_tab,
+            active_before: self
+                .state(cx)
+                .and_then(WorkspaceState::active_tab)
+                .map(|tab| tab.id),
+        });
         let check = cx.background_spawn(async move {
             paths.iter().map(|path| path.is_file()).collect::<Vec<_>>()
         });
@@ -1018,20 +1058,31 @@ impl WorkspaceView {
             let found = check.await;
             let _ = this.update(cx, |this, cx| {
                 this.restore_task = None;
-                this.restoring_tabs = None;
-                this.restore_tabs(tabs, active_tab, found, cx);
+                let active_before = this
+                    .restoring_tabs
+                    .take()
+                    .and_then(|restoring| restoring.active_before);
+                this.restore_tabs(tabs, active_tab, active_before, found, cx);
             });
         }));
     }
 
-    /// Open the tabs of the session whose file is `found`.
+    /// Open the tabs of the session whose file is `found`. The active tab
+    /// of the session becomes active, unless the user made another tab
+    /// active since the restore started (`active_before`).
     fn restore_tabs(
         &mut self,
         tabs: Vec<TabSession>,
         active_tab: Option<usize>,
+        active_before: Option<TabId>,
         found: Vec<bool>,
         cx: &mut Context<Self>,
     ) {
+        let user_active = self
+            .state(cx)
+            .and_then(WorkspaceState::active_tab)
+            .map(|tab| tab.id)
+            .filter(|id| Some(*id) != active_before);
         let mut active = None;
         let mut missing = Vec::new();
         for (ix, (tab, found)) in tabs.into_iter().zip(found).enumerate() {
@@ -1055,7 +1106,7 @@ impl WorkspaceView {
                 active = Some(id);
             }
         }
-        if let Some(id) = active {
+        if let Some(id) = user_active.or(active) {
             self.update_state(cx, |state| state.activate(id));
         }
         if !missing.is_empty() {
