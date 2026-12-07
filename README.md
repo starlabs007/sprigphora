@@ -19,7 +19,7 @@ tab. `scripts/check.sh` runs the same checks as CI.
 ### The app (`Sprigphora.app`)
 
 v1.0 is a source release (no signed download yet). To make the universal
-app (Apple silicon and Intel), on macOS 13 or later with the Xcode
+app (Apple silicon and Intel), on macOS 14 or later with the Xcode
 Command Line Tools:
 
 ```sh

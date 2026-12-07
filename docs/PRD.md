@@ -2,10 +2,10 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.18 (M-5 remote images in M1, #59) |
+| Status | Draft v0.19 (minimum macOS 14, #60) |
 | Date | 2026-12-07 |
 | License | MIT (public, free, open source) |
-| Platform | macOS 13 Ventura or later (Apple silicon and Intel) |
+| Platform | macOS 14 Sonoma or later (Apple silicon and Intel) |
 | Stack | Rust, gpui, gpui-component |
 | Technical design | [TDD.md](TDD.md) |
 | Bundle ID | `io.github.starlabs007.sprigphora` |
@@ -139,7 +139,7 @@ rendering, performance, tests) is in [TDD.md](TDD.md).
 
 | Item | Decision |
 | --- | --- |
-| OS | macOS 13 Ventura or later. Universal binary (arm64 + x86_64). |
+| OS | macOS 14 Sonoma or later. Universal binary (arm64 + x86_64). |
 | Language | Rust, stable toolchain, edition 2024. |
 | UI | `gpui` (from Zed) and `gpui-component` (Longbridge). No web view for the main UI. |
 | Markdown | CommonMark + GFM (see §7.5). |
