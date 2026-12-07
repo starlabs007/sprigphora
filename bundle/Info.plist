@@ -73,6 +73,20 @@
 				<string>txt</string>
 			</array>
 		</dict>
+		<dict>
+			<!-- A folder from the Dock or Finder opens as a workspace (W-1).
+			     Rank Alternate: Finder stays the default app for folders. -->
+			<key>CFBundleTypeName</key>
+			<string>Folder</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.folder</string>
+			</array>
+		</dict>
 	</array>
 	<key>UTImportedTypeDeclarations</key>
 	<array>

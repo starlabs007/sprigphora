@@ -1552,7 +1552,10 @@ translation is easy later (PRD §2.2).
   with role Editor: Markdown (`net.daringfireball.markdown`, imported
   type for `.md`, `.markdown`, `.mdown`, `.mkd`; rank Default) and plain
   text (`public.plain-text`, `.txt`; rank Alternate, so the app does not
-  ask to be the default text editor).
+  ask to be the default text editor). A third type, folders
+  (`public.folder`, role Viewer, rank Alternate), lets the Dock icon take
+  a dropped folder and puts the app in Finder's "Open With" for folders;
+  Finder stays the default app for folders.
 - `scripts/build-app.sh`: release build for `aarch64` and `x86_64` with
   `MACOSX_DEPLOYMENT_TARGET` from the Info.plist, `lipo`, the bundle, the
   version from `Cargo.toml`, an ad-hoc signature (no Developer ID in
