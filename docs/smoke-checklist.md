@@ -101,4 +101,4 @@ release" part before each release.
 
 | Date | Version | macOS | Mac | Checks | Fails (issue) |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-07 | 0.1.0 (`dev` + this checklist) | 26 | Apple silicon | 1.1–1.9, 2.1, 2.3, 2.4, 2.6, 2.7, 3.1–3.3 pass; 2.2 step corrected (no Open With for folders) | 2.5: no drop feedback over panes, and a stale highlight between two windows; fixed in PR #101 (checked by hand) |
+| 2026-12-07 | 0.1.0 (`dev` + this checklist) | 26 | Apple silicon | 1.1–1.9, 2.1, 2.3, 2.4, 2.6, 2.7, 3.1–3.3, 4.1, 4.2 pass; 2.2 step corrected (no Open With for folders) | 2.5: no drop feedback over panes, and a stale highlight between two windows; fixed in PR #101 (checked by hand) |
