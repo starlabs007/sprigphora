@@ -49,7 +49,7 @@ pub(crate) const FILES: [(&str, &str); 7] = [
 ];
 
 pub(crate) struct Flow {
-    _dir: TempDir,
+    pub(crate) _dir: TempDir,
     pub(crate) handle: AnyWindowHandle,
     pub(crate) view: Entity<WorkspaceView>,
     pub(crate) root: PathBuf,

@@ -1809,12 +1809,17 @@ How it works (M1-04):
 - A file that opens in Source mode and is over `preview_on_save_mb` is
   not parsed in the load (#74): it shows first, then the parse runs on the
   background executor. Its result goes to the word count, and to the
-  preview when the preview shows. A load that opens in Read or Split mode
-  (a reopened tab, a reload) still parses.
+  preview when the preview shows. Until that parse ends, the status bar
+  shows no word count (not "0 words", #133). A load that opens in Read or
+  Split mode (a reopened tab, a reload) still parses.
 - A load that runs for longer than `LOADING_INDICATOR_DELAY` (150 ms)
   shows a spinner and "Loading…" over the document pane, a spinner in its
   tab, and "Loading…" in the status bar (#74). A shorter load shows
-  nothing, so small files do not flash. The spinner icon is
+  nothing, so small files do not flash. While a shorter load runs, the
+  status bar keeps the values of the tab that it showed before (word
+  count, line ending, encoding, cursor and the others), so it changes
+  once, when the file shows (#133). A first tab, with no values before,
+  shows its values when they are there. The spinner icon is
   `LoaderCircle` (`LOADING_ICON`): the default icon has 8 equal rays, so
   its turn is hard to see. The tab shows the name of the file that loads
   from the start of the load. When the load ends, one frame shows the

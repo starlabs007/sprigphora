@@ -47,6 +47,8 @@ mod sidebar_focus_tests;
 #[cfg(test)]
 mod split_flow_tests;
 #[cfg(test)]
+mod status_bar_flow_tests;
+#[cfg(test)]
 mod tab_flow_tests;
 #[cfg(target_os = "macos")]
 mod terminate;

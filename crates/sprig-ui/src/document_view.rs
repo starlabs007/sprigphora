@@ -407,6 +407,9 @@ pub struct DocumentView {
     /// the preview is not updated (E-1a). It goes to the preview when the
     /// preview shows again.
     pending_doc: Option<PreviewDoc>,
+    /// The load skipped the preview parse (#74), and the first parse has
+    /// not ended: the word count is not known yet (#133).
+    first_parse_pending: bool,
     load_task: Option<Task<()>>,
     /// When the running load started (executor clock). After
     /// [`LOADING_INDICATOR_DELAY`], the pane, the tab and the status bar
@@ -540,6 +543,7 @@ impl DocumentView {
             vertical: SplitLayout::VERTICAL,
             horizontal: SplitLayout::HORIZONTAL,
             pending_doc: None,
+            first_parse_pending: false,
             load_task: None,
             loading_since: None,
             loading_path: None,
@@ -674,8 +678,9 @@ impl DocumentView {
     /// The number of words in the rendered text, from the last parse.
     pub fn word_count(&self, cx: &App) -> Option<usize> {
         self.document.as_ref()?;
-        // Only Markdown is parsed (F-3).
-        if self.kind.source_only() {
+        // Only Markdown is parsed (F-3). Before the first parse the count
+        // would be 0 (#133).
+        if self.kind.source_only() || self.first_parse_pending {
             return None;
         }
         Some(match &self.pending_doc {
@@ -1305,6 +1310,13 @@ impl DocumentView {
         })
     }
 
+    /// Whether the status bar values of this tab are not there yet: its
+    /// file loads and the loading indicator does not show yet. The status
+    /// bar keeps the values that it showed last (#133).
+    pub fn status_pending(&self, cx: &App) -> bool {
+        self.loading_since.is_some() && !self.is_loading(cx)
+    }
+
     /// Whether the editor shows line numbers (`editor.line_numbers`).
     pub fn shows_line_numbers(&self) -> bool {
         self.editor_options
@@ -1416,7 +1428,8 @@ impl DocumentView {
         if let Some(target) = self.pending_match.take() {
             self.place_at_match(target, cx);
         }
-        if !parsed && !self.kind.source_only() {
+        self.first_parse_pending = !parsed && !self.kind.source_only();
+        if self.first_parse_pending {
             // The load skipped the preview parse (#74): the word count and
             // the preview get it now, on the background executor.
             self.parse_now(cx);
@@ -1438,6 +1451,7 @@ impl DocumentView {
         self.end_loading();
         self.parse_task = None;
         self.pending_doc = None;
+        self.first_parse_pending = false;
         self.leave_save();
         self.preview_stale = false;
         self.document = Some(Document::untitled());
@@ -2082,6 +2096,7 @@ impl DocumentView {
                     return;
                 }
                 this.parse_task = None;
+                this.first_parse_pending = false;
                 if this.mode.shows_preview() {
                     this.preview
                         .update(cx, |preview, cx| preview.update_document(doc, cx));
