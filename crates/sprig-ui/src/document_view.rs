@@ -47,6 +47,8 @@ use crate::{
     code_highlighter,
     file_kind::FileKind,
     find_bar::{FindBar, FindBarEvent, FindMemory},
+    git_gutter::GitGutter,
+    git_store::GitStore,
     highlighter, layout,
     preview::{Item, LoadedFile, PreviewDoc, PreviewEvent, PreviewView, load_file, parse_preview},
     settings::SettingsStore,
@@ -491,6 +493,9 @@ pub struct DocumentView {
     /// The last query and options of the window's find bars (#51 Q3).
     find_memory: FindMemory,
     find_bar_subscription: Option<Subscription>,
+    /// The git marks of the editor (G-4). Set when the window gives the
+    /// view its git store.
+    git_gutter: Option<Entity<GitGutter>>,
     focus_handle: FocusHandle,
     editor_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -578,6 +583,7 @@ impl DocumentView {
             find_bar: None,
             find_memory: FindMemory::default(),
             find_bar_subscription: None,
+            git_gutter: None,
             focus_handle: cx.focus_handle(),
             editor_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
@@ -769,6 +775,42 @@ impl DocumentView {
     /// Let the document ask the window about other tabs (Save As).
     pub fn set_other_tab_check(&mut self, check: OtherTabCheck) {
         self.other_tab = Some(check);
+    }
+
+    /// The git store of the window: the editor shows the git marks of a
+    /// tracked file (G-4).
+    pub fn set_git_store(&mut self, store: Entity<GitStore>, cx: &mut Context<Self>) {
+        let gutter = cx.new(|cx| GitGutter::new(store, cx));
+        if let Some(editor) = &self.editor {
+            let (path, text) = self.gutter_file(cx);
+            gutter.update(cx, |gutter, cx| gutter.set_editor(editor, path, text, cx));
+        }
+        self.git_gutter = Some(gutter);
+    }
+
+    /// The git marks of the editor, if the window has a git store.
+    pub fn git_gutter(&self) -> Option<&Entity<GitGutter>> {
+        self.git_gutter.as_ref()
+    }
+
+    /// The file and the text of the editor, for the git marks.
+    fn gutter_file(&self, cx: &App) -> (Option<PathBuf>, Rope) {
+        let text = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.read(cx).text().clone())
+            .unwrap_or_default();
+        (self.path().map(Path::to_path_buf), text)
+    }
+
+    /// The editor has a new text, or the file a new path: the git marks
+    /// start again.
+    fn gutter_file_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(gutter) = self.git_gutter.clone() else {
+            return;
+        };
+        let (path, text) = self.gutter_file(cx);
+        gutter.update(cx, |gutter, cx| gutter.set_file(path, text, cx));
     }
 
     /// Share the last find query and options with the other tabs of the
@@ -1712,6 +1754,8 @@ impl DocumentView {
             if self.kind.source_only() {
                 self.mode = ViewMode::Source;
             }
+            // Another file: another base, or none.
+            self.gutter_file_changed(cx);
         }
         // Save As changed the folder of relative links. A large file gets
         // its preview on save (TDD §11.4).
@@ -1973,6 +2017,7 @@ impl DocumentView {
         self.editor_scroll_y = 0.;
         if text_set {
             self.apply_editor_view(cx);
+            self.gutter_file_changed(cx);
             // A new text comes with no `Change` event: find in it again.
             if let Some(bar) = &self.find_bar {
                 bar.update(cx, |bar, cx| {
@@ -2026,11 +2071,15 @@ impl DocumentView {
                 cx.notify();
             }),
         ];
-        self.editor = Some(editor);
+        self.editor = Some(editor.clone());
         self.editor_options = Some(options);
         self.editor_scroll_y = 0.;
         if self.document.is_some() {
             self.apply_editor_view(cx);
+        }
+        if let Some(gutter) = self.git_gutter.clone() {
+            let (path, text) = self.gutter_file(cx);
+            gutter.update(cx, |gutter, cx| gutter.set_editor(&editor, path, text, cx));
         }
     }
 
@@ -2042,7 +2091,11 @@ impl DocumentView {
             return;
         };
         // A rope clone is cheap (C-1).
-        document.set_text(editor.read(cx).text().clone());
+        let text = editor.read(cx).text().clone();
+        document.set_text(text.clone());
+        if let Some(gutter) = &self.git_gutter {
+            gutter.update(cx, |gutter, cx| gutter.text_changed(text, cx));
+        }
         cx.emit(DocumentEvent::TextChanged);
         if self.kind.source_only() {
             // No preview to parse for (F-3).

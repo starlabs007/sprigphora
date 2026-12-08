@@ -627,6 +627,15 @@ impl GitStore {
         repo.status.as_ref().map(|status| &status.branch)
     }
 
+    /// The repository of the file at `path` and its last status, for the
+    /// gutter marks (G-4). `None` when no repository holds the file, or
+    /// when its status is not known yet (or failed). A new status of the
+    /// repository is a new `Arc`; an equal status keeps the old one (P-8).
+    pub fn file_status(&self, path: &Path) -> Option<(RepoId, Arc<RepoStatus>)> {
+        let repo = self.repo_of(path)?;
+        Some((repo.info.id.clone(), repo.status.clone()?))
+    }
+
     /// The repository that holds the workspace folder.
     fn workspace_repo(&self) -> Option<&Repo> {
         self.repo_of(self.workspace_root.as_deref()?)

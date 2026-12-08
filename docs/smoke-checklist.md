@@ -147,6 +147,16 @@ release. Do the "Before release" part before each release.
 | 9.16 | Scroll the Git panel of a repo with many changes, quit, start again. | The Git panel shows, at the same scroll place. |
 | 9.17 | With VoiceOver on, move to the Git panel list. | VoiceOver reads "Changed files". |
 
+### Gutter marks (G-4, #125)
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 9.18 | Open a tracked file with changes in a split mode. | Added lines have a green bar, changed lines a blue bar, and removed lines a red mark between two lines, before the line numbers. The scrollbar has marks at the same places. |
+| 9.19 | Type a new line, wait. | The marks move with the text at once; within a moment the new line gets its mark. |
+| 9.20 | Save, then run `git add` on the file in Terminal. | The marks go; the text does not move left. |
+| 9.21 | Open an untracked file, and a file of a folder that is not a repo, in a split mode. | No strip and no marks. |
+| 9.22 | Open a tracked 5 MB file with many changes; type at the top. | Typing is as smooth as with no changes. |
+
 ## Before release
 
 | # | Check |

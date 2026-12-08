@@ -82,6 +82,8 @@ sprig-images.workspace = true
 sprig-document.workspace = true
 # Git status in the window (M3, TDD §9.4).
 sprig-git.workspace = true
+# Gutter marks (G-4, TDD §9.6).
+sprig-diff.workspace = true
 futures-channel.workspace = true
 ropey.workspace = true
 serde_json.workspace = true

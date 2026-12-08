@@ -811,12 +811,14 @@ impl WorkspaceView {
         let check = self.other_tab_check(cx);
         let find_memory = self.find_memory.clone();
         let (scroll_sync, zoom) = (self.scroll_sync, self.zoom);
+        let git = self.git.clone();
         let document = cx.new(|cx| {
             let mut document = DocumentView::new(root, cx);
             document.set_other_tab_check(check);
             document.set_find_memory(find_memory);
             document.set_scroll_sync(scroll_sync, cx);
             document.set_zoom(zoom, cx);
+            document.set_git_store(git, cx);
             document
         });
         cx.subscribe(&document, Self::on_document_event).detach();

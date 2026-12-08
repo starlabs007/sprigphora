@@ -30,6 +30,7 @@ sprig-document.workspace = true
 sprig-search.workspace = true
 # Git status tests (issue #123): status values for the fake backend.
 sprig-git.workspace = true
+sprig-diff.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 # For `#[gpui::test]` (same crate as gpui-kit uses).
 gpui = { workspace = true, features = ["test-support"] }

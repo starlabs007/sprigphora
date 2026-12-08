@@ -26,6 +26,7 @@ sprig-markdown = { path = "crates/sprig-markdown" }
 sprig-highlight = { path = "crates/sprig-highlight" }
 sprig-images = { path = "crates/sprig-images" }
 sprig-git = { path = "crates/sprig-git" }
+sprig-diff = { path = "crates/sprig-diff" }
 sprig-test-support = { path = "crates/sprig-test-support" }
 
 # UI. Pin exact versions and update them together (TDD §4, R-2).

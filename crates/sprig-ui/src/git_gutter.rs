@@ -1,0 +1,566 @@
+//! Git gutter marks of the editor (G-4, TDD §9.6).
+//!
+//! [`GitGutter`] (one per document view, made when the window gives the
+//! view its [`GitStore`]) shows the added, modified and deleted lines of a
+//! tracked file in the gutter strip and on the scrollbar. Only a view with
+//! an editor has marks: Read mode makes no editor.
+//!
+//! The base is the file in the index, or in `HEAD` if the index does not
+//! have it (#125 Q1). It is read again when the status of the repository
+//! changes (a stage, a commit, a checkout): the store makes a new status
+//! `Arc` only for a status that is not equal to the last one (P-8).
+//!
+//! Each diff runs on the background executor, 300 ms after the last edit.
+//! A result for an older text is dropped. The editor moves the marks with
+//! each edit until the next diff.
+//!
+//! The gutter only reads: the blobs come from `git cat-file` (F-11).
+
+use std::{
+    fs,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use gpui::{App, AppContext as _, Context, Entity, Hsla, Subscription, Task, WeakEntity};
+use gpui_base::input::{
+    GutterDecoration, GutterDecorationCollection, OverviewRulerDecoration,
+    OverviewRulerDecorationCollection, OverviewRulerLane,
+};
+use gpui_component::input::EditorState;
+use ropey::Rope;
+use sprig_diff::{GutterMark, LineDiff, Lines, MarkKind};
+use sprig_git::{BlobRev, EntryKind, GitError, RepoId, RepoStatus};
+use sprig_settings::{BYTES_PER_MB, LargeFileSettings};
+use sprig_theme::GitColor;
+
+use crate::{
+    git_store::{Git, GitStore},
+    settings::SettingsStore,
+    theme::{ThemeStore, hsla},
+};
+
+/// Time from the last edit to the diff (TDD §9.6).
+pub const GUTTER_DIFF_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// About how many scrollbar marks the gutter sets at most. The editor
+/// draws one quad per scrollbar mark in each frame, and merges only
+/// touching marks of one color: 5,000 mixed marks cost 32 ms per frame,
+/// 400 cost 0.45 ms (spike S-03, TDD §9.6).
+pub const GUTTER_RULER_BUCKETS: usize = 400;
+
+/// The colors of the three mark kinds, from the theme.
+#[derive(Clone, Copy, Debug)]
+struct MarkColors {
+    added: Hsla,
+    modified: Hsla,
+    deleted: Hsla,
+}
+
+impl MarkColors {
+    fn of_theme(cx: &App) -> Self {
+        let theme = ThemeStore::global(cx).theme();
+        Self {
+            added: hsla(theme.git(GitColor::GutterAdded)),
+            modified: hsla(theme.git(GitColor::GutterModified)),
+            deleted: hsla(theme.git(GitColor::GutterDeleted)),
+        }
+    }
+
+    fn of(&self, kind: MarkKind) -> Hsla {
+        match kind {
+            MarkKind::Added => self.added,
+            MarkKind::Modified => self.modified,
+            MarkKind::Deleted => self.deleted,
+        }
+    }
+}
+
+/// The two collections of the editor: they exist while the file has a
+/// base, so the gutter strip is kept and text does not move when marks
+/// come.
+struct Collections {
+    gutter: GutterDecorationCollection,
+    ruler: OverviewRulerDecorationCollection,
+}
+
+impl Collections {
+    fn dispose(&self, cx: &mut App) {
+        self.gutter.dispose(cx);
+        self.ruler.dispose(cx);
+    }
+
+    fn clear(&self, cx: &mut App) {
+        self.gutter.clear(cx);
+        self.ruler.clear(cx);
+    }
+}
+
+/// The marks of one diff, made on the background executor.
+struct DiffResult {
+    marks: Vec<(MarkKind, Range<usize>)>,
+    gutter: Vec<GutterDecoration>,
+    ruler: Vec<OverviewRulerDecoration>,
+}
+
+/// The git gutter marks of one document view (G-4).
+pub struct GitGutter {
+    store: Entity<GitStore>,
+    editor: Option<WeakEntity<EditorState>>,
+    /// The file of the editor text. `None`: untitled, no marks.
+    path: Option<PathBuf>,
+    /// The editor text at the last change.
+    text: Rope,
+    /// +1 for each new text: a diff of an older text is dropped.
+    version: u64,
+    /// The repository and status that the base was read for. A new status
+    /// `Arc` reads the base again.
+    read_for: Option<(RepoId, Arc<RepoStatus>)>,
+    /// The text that the marks compare against. `None`: no repository,
+    /// untracked or ignored file, or a file over the size limit.
+    base: Option<Arc<str>>,
+    collections: Option<Collections>,
+    /// The kind and byte range of each mark of the last diff (tests).
+    marks: Vec<(MarkKind, Range<usize>)>,
+    base_task: Option<Task<()>>,
+    diff_task: Option<Task<()>>,
+    /// Diffs that ended and were not dropped (tests).
+    diffs_applied: usize,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl GitGutter {
+    /// A gutter with no editor and no file yet.
+    pub fn new(store: Entity<GitStore>, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe(&store, |this, _, cx| this.store_changed(cx)),
+            // New colors: set the marks again.
+            cx.observe_global::<ThemeStore>(|this, cx| this.diff(Duration::ZERO, cx)),
+            // A new size limit can turn the marks on or off.
+            cx.observe_global::<SettingsStore>(|this, cx| {
+                this.read_for = None;
+                this.store_changed(cx);
+            }),
+        ];
+        Self {
+            store,
+            editor: None,
+            path: None,
+            text: Rope::new(),
+            version: 0,
+            read_for: None,
+            base: None,
+            collections: None,
+            marks: Vec::new(),
+            base_task: None,
+            diff_task: None,
+            diffs_applied: 0,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The editor of the view, with its text and the file of that text.
+    pub fn set_editor(
+        &mut self,
+        editor: &Entity<EditorState>,
+        path: Option<PathBuf>,
+        text: Rope,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(collections) = self.collections.take() {
+            collections.dispose(cx);
+        }
+        self.editor = Some(editor.downgrade());
+        self.set_file(path, text, cx);
+    }
+
+    /// The editor has a new text (a load, a reload, a new document) or the
+    /// file got a new path (Save As).
+    pub fn set_file(&mut self, path: Option<PathBuf>, text: Rope, cx: &mut Context<Self>) {
+        self.text = text;
+        self.version += 1;
+        self.diff_task = None;
+        if self.path != path {
+            self.path = path;
+            self.read_for = None;
+            self.base_task = None;
+            self.base = None;
+            self.marks.clear();
+            // Keep the strip until the new base is known: a file of the
+            // same repository keeps it.
+            if let Some(collections) = &self.collections {
+                collections.clear(cx);
+            }
+        }
+        if self.path.is_none() {
+            self.no_base(cx);
+            return;
+        }
+        self.store_changed(cx);
+        // The base did not change (a reload): diff the new text now.
+        self.diff(Duration::ZERO, cx);
+    }
+
+    /// The user changed the text: diff after the debounce.
+    pub fn text_changed(&mut self, text: Rope, cx: &mut Context<Self>) {
+        self.text = text;
+        self.version += 1;
+        self.diff(GUTTER_DIFF_DEBOUNCE, cx);
+    }
+
+    /// Whether the editor has the gutter collections (its strip shows).
+    pub fn has_collections(&self) -> bool {
+        self.collections.is_some()
+    }
+
+    /// The kind and byte range of each mark of the last diff, as set.
+    pub fn marks(&self) -> &[(MarkKind, Range<usize>)] {
+        &self.marks
+    }
+
+    /// The byte ranges of the gutter marks as the editor has them now: it
+    /// moves them with each edit.
+    pub fn editor_ranges(&self, cx: &App) -> Vec<Range<usize>> {
+        self.collections
+            .as_ref()
+            .map(|collections| collections.gutter.get_ranges(cx))
+            .unwrap_or_default()
+    }
+
+    /// The number of scrollbar marks as the editor has them now.
+    pub fn ruler_len(&self, cx: &App) -> usize {
+        self.collections
+            .as_ref()
+            .map_or(0, |collections| collections.ruler.get_ranges(cx).len())
+    }
+
+    /// Diffs that ended and set marks (tests).
+    pub fn diffs_applied(&self) -> usize {
+        self.diffs_applied
+    }
+
+    /// The store changed: read the base again if the repository of the
+    /// file has a new status.
+    fn store_changed(&mut self, cx: &mut Context<Self>) {
+        let (Some(path), Some(_)) = (self.path.clone(), &self.editor) else {
+            return;
+        };
+        let Some((repo, status)) = self.store.read(cx).file_status(&path) else {
+            // No repository holds the file, or its status is not known
+            // yet (a new status notifies again).
+            self.read_for = None;
+            self.base_task = None;
+            self.no_base(cx);
+            return;
+        };
+        if self
+            .read_for
+            .as_ref()
+            .is_some_and(|(id, old)| *id == repo && Arc::ptr_eq(old, &status))
+        {
+            return;
+        }
+        let Some(backend) = Git::get(cx) else {
+            self.no_base(cx);
+            return;
+        };
+        self.read_for = Some((repo.clone(), status.clone()));
+        let limits = SettingsStore::global(cx).settings().large_files;
+        let read =
+            cx.background_spawn(async move { read_base(&*backend, &repo, &status, &path, limits) });
+        self.base_task = Some(cx.spawn(async move |this, cx| {
+            let base = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.base_task = None;
+                this.base_read(base, cx);
+            });
+        }));
+    }
+
+    fn base_read(&mut self, base: Option<Arc<str>>, cx: &mut Context<Self>) {
+        let Some(base) = base else {
+            self.no_base(cx);
+            return;
+        };
+        if self.base.as_ref() == Some(&base) && self.collections.is_some() {
+            return;
+        }
+        self.base = Some(base);
+        if self.collections.is_none() {
+            let Some(editor) = self.editor.as_ref().and_then(WeakEntity::upgrade) else {
+                return;
+            };
+            self.collections = Some(editor.update(cx, |editor, cx| Collections {
+                gutter: editor.create_gutter_decorations_collection(Vec::new(), cx),
+                ruler: editor.create_overview_ruler_decorations_collection(Vec::new(), cx),
+            }));
+        }
+        self.diff(Duration::ZERO, cx);
+    }
+
+    /// The file has no base: no marks and no strip.
+    fn no_base(&mut self, cx: &mut Context<Self>) {
+        self.base = None;
+        self.diff_task = None;
+        self.marks.clear();
+        if let Some(collections) = self.collections.take() {
+            collections.dispose(cx);
+        }
+    }
+
+    /// Diff the text against the base after `debounce`, on the background
+    /// executor. A new call drops the waiting or running one.
+    fn diff(&mut self, debounce: Duration, cx: &mut Context<Self>) {
+        let (Some(base), Some(_)) = (self.base.clone(), &self.collections) else {
+            return;
+        };
+        let version = self.version;
+        let text = self.text.clone();
+        let colors = MarkColors::of_theme(cx);
+        let limits = SettingsStore::global(cx).settings().large_files;
+        self.diff_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(debounce).await;
+            let result = cx
+                .background_spawn(async move { diff(&base, &text, colors, limits) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // A result for an older text is dropped: its byte ranges
+                // are not the ranges of the editor text.
+                if this.version != version {
+                    return;
+                }
+                this.diff_task = None;
+                let Some(collections) = &this.collections else {
+                    return;
+                };
+                collections.gutter.set(result.gutter, cx);
+                collections.ruler.set(result.ruler, cx);
+                this.marks = result.marks;
+                this.diffs_applied += 1;
+            });
+        }));
+    }
+}
+
+/// The base of the file at `path`: the index version, else the `HEAD`
+/// version (#125 Q1), decoded as the editor text is. `None` for an
+/// untracked or ignored file, a file over `large_files.plain_source_mb`
+/// (#125 Q2), or an error (logged).
+fn read_base(
+    backend: &dyn sprig_git::GitBackend,
+    repo: &RepoId,
+    status: &RepoStatus,
+    path: &Path,
+    limits: LargeFileSettings,
+) -> Option<Arc<str>> {
+    let relative = relative_path(repo.root(), path)?;
+    let untracked = status
+        .entries
+        .iter()
+        .any(|entry| entry.path == relative && entry.kind == EntryKind::Untracked);
+    if untracked {
+        return None;
+    }
+    let max_bytes = u64::from(limits.plain_source_mb) * BYTES_PER_MB;
+    let read = |rev| match backend.blob(repo, rev, &relative, max_bytes) {
+        Ok(bytes) => bytes,
+        Err(GitError::TooLarge { .. }) => None,
+        Err(err) => {
+            tracing::warn!(path = %path.display(), "git gutter: {err}");
+            None
+        }
+    };
+    let bytes = read(BlobRev::Index).or_else(|| read(BlobRev::Head))?;
+    Some(sprig_document::decode(&bytes).text.into())
+}
+
+/// `path` relative to the repository `root`. git gives the real path of
+/// the root, and the path of a tab can go through a symbolic link (#135):
+/// then the real path of the file is used.
+fn relative_path(root: &Path, path: &Path) -> Option<PathBuf> {
+    if let Ok(relative) = path.strip_prefix(root) {
+        return Some(relative.to_path_buf());
+    }
+    let real = fs::canonicalize(path).ok()?;
+    real.strip_prefix(root).ok().map(Path::to_path_buf)
+}
+
+/// The marks of `text` against `base`, as gutter and scrollbar marks of
+/// the editor. A text over the size limit has no marks.
+fn diff(base: &str, text: &Rope, colors: MarkColors, limits: LargeFileSettings) -> DiffResult {
+    if limits.plain_source(text.len() as u64) {
+        return DiffResult {
+            marks: Vec::new(),
+            gutter: Vec::new(),
+            ruler: Vec::new(),
+        };
+    }
+    let text = text.to_string();
+    let marks = LineDiff::new(base, &text).gutter_marks();
+    let lines = Lines::new(&text);
+    let ruler = ruler_marks(&marks, lines.len())
+        .into_iter()
+        .map(|(kind, range)| {
+            OverviewRulerDecoration::new(lines.byte_range(range))
+                .with_color(colors.of(kind))
+                .with_lane(OverviewRulerLane::Left)
+        })
+        .collect();
+    let marks: Vec<(MarkKind, Range<usize>)> = marks
+        .into_iter()
+        .map(|mark| (mark.kind, lines.byte_range(mark.lines)))
+        .collect();
+    let gutter = marks
+        .iter()
+        .map(|(kind, range)| GutterDecoration::new(range.clone()).with_color(colors.of(*kind)))
+        .collect();
+    DiffResult {
+        marks,
+        gutter,
+        ruler,
+    }
+}
+
+/// The scrollbar marks: the marks in one bucket of `line_count /
+/// GUTTER_RULER_BUCKETS` lines become one mark over their lines, with the
+/// strongest kind (deleted, then modified, then added). So there are at
+/// most about [`GUTTER_RULER_BUCKETS`] marks (TDD §9.6).
+fn ruler_marks(marks: &[GutterMark], line_count: usize) -> Vec<(MarkKind, Range<usize>)> {
+    let size = line_count.max(1).div_ceil(GUTTER_RULER_BUCKETS).max(1);
+    let rank = |kind: MarkKind| match kind {
+        MarkKind::Added => 0,
+        MarkKind::Modified => 1,
+        MarkKind::Deleted => 2,
+    };
+    let mut out: Vec<(usize, MarkKind, Range<usize>)> = Vec::new();
+    for mark in marks {
+        let bucket = mark.lines.start / size;
+        match out.last_mut() {
+            Some((last, kind, lines)) if *last == bucket => {
+                lines.end = lines.end.max(mark.lines.end);
+                if rank(mark.kind) > rank(*kind) {
+                    *kind = mark.kind;
+                }
+            }
+            _ => out.push((bucket, mark.kind, mark.lines.clone())),
+        }
+    }
+    out.into_iter()
+        .map(|(_, kind, lines)| (kind, lines))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mark(kind: MarkKind, lines: Range<usize>) -> GutterMark {
+        GutterMark { kind, lines }
+    }
+
+    #[test]
+    fn few_marks_keep_one_ruler_mark_each() {
+        let marks = [
+            mark(MarkKind::Added, 0..1),
+            mark(MarkKind::Modified, 3..4),
+            mark(MarkKind::Deleted, 7..7),
+        ];
+        assert_eq!(
+            ruler_marks(&marks, 10),
+            vec![
+                (MarkKind::Added, 0..1),
+                (MarkKind::Modified, 3..4),
+                (MarkKind::Deleted, 7..7),
+            ]
+        );
+    }
+
+    #[test]
+    fn many_marks_are_bucketed_and_the_strongest_kind_wins() {
+        let line_count = 100_000;
+        let marks: Vec<GutterMark> = (0..5_000)
+            .map(|ix| {
+                let kind = match ix % 3 {
+                    0 => MarkKind::Added,
+                    1 => MarkKind::Modified,
+                    _ => MarkKind::Deleted,
+                };
+                let start = ix * 20;
+                let end = if kind == MarkKind::Deleted {
+                    start
+                } else {
+                    start + 1
+                };
+                mark(kind, start..end)
+            })
+            .collect();
+        let ruler = ruler_marks(&marks, line_count);
+        assert!(ruler.len() <= GUTTER_RULER_BUCKETS, "{}", ruler.len());
+        // Each bucket of 250 lines has 13 marks of all kinds.
+        assert!(ruler.iter().all(|(kind, _)| *kind == MarkKind::Deleted));
+        assert_eq!(ruler[0].1, 0..241);
+    }
+
+    #[test]
+    fn a_relative_path_goes_through_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join("a.md"), "a\n").unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&repo, &link).unwrap();
+        assert_eq!(
+            relative_path(&repo, &repo.join("a.md")),
+            Some(PathBuf::from("a.md"))
+        );
+        assert_eq!(
+            relative_path(&repo, &link.join("a.md")),
+            Some(PathBuf::from("a.md"))
+        );
+        assert_eq!(relative_path(&repo, &root.join("b.md")), None);
+    }
+
+    #[test]
+    fn the_diff_gives_byte_ranges_of_the_text() {
+        let colors = MarkColors {
+            added: Hsla::default(),
+            modified: Hsla::default(),
+            deleted: Hsla::default(),
+        };
+        let text = Rope::from("a\nX\nc\nnew\nd\n");
+        let result = diff(
+            "a\nb\nc\nd\ne\n",
+            &text,
+            colors,
+            LargeFileSettings::default(),
+        );
+        assert_eq!(
+            result.marks,
+            vec![
+                (MarkKind::Modified, 2..4),
+                (MarkKind::Added, 6..10),
+                (MarkKind::Deleted, 12..12),
+            ]
+        );
+        assert_eq!(result.gutter.len(), 3);
+        assert_eq!(result.ruler.len(), 3);
+    }
+
+    #[test]
+    fn a_text_over_the_limit_has_no_marks() {
+        let colors = MarkColors {
+            added: Hsla::default(),
+            modified: Hsla::default(),
+            deleted: Hsla::default(),
+        };
+        let limits = LargeFileSettings {
+            plain_source_mb: 1,
+            ..LargeFileSettings::default()
+        };
+        let text = Rope::from("x\n".repeat(BYTES_PER_MB as usize));
+        assert!(diff("", &text, colors, limits).marks.is_empty());
+    }
+}

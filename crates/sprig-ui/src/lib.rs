@@ -15,6 +15,7 @@ pub mod editor_commands;
 pub mod file_kind;
 pub mod file_tree;
 pub mod find_bar;
+pub mod git_gutter;
 pub mod git_panel;
 pub mod git_store;
 pub mod highlighter;
