@@ -2,8 +2,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.20 (final M1 scope, #60) |
-| Date | 2026-12-07 |
+| Status | Draft v0.21 (M2 search scope, #109) |
+| Date | 2026-12-08 |
 | License | MIT (public, free, open source) |
 | Platform | macOS 14 Sonoma or later (Apple silicon and Intel) |
 | Stack | Rust, gpui, gpui-component |
@@ -326,12 +326,12 @@ This whole section moves to v1.1. The MVP does not include it.
 
 | ID | Requirement | P |
 | --- | --- | --- |
-| S-1 | Search text in all open workspaces (⌘⇧F). Options: case, whole word, regex. | P0 |
+| S-1 | Search text in the workspace of the window (⌘⇧F). Options: case, whole word, regex. | P0 |
 | S-2 | Respect `.gitignore`. Include/exclude glob filters. | P0 |
 | S-3 | Stream results as they come, grouped by file, with line preview and match highlight. | P0 |
 | S-4 | Click a result to open the file at the match. An open tab keeps its mode: each pane that shows (editor, preview) scrolls to the match (§7.4). | P0 |
 | S-5 | Search and replace across files, with preview and confirm. | v1.1 |
-| S-6 | Search only in the current workspace (toggle). | P0 |
+| S-6 | Search across workspaces: all workspaces of the window (with W-2), with a toggle for the current workspace only. | v1.1 |
 
 ### 7.10 Git
 
@@ -478,7 +478,7 @@ The architecture, the crate layout and the design rules are in
 | --- | --- |
 | M0 Foundation | Repo setup, CI, app shell in the Markforge style: window, title bar, one workspace, file tree, Read and Split modes, settings, built-in light/dark. Spikes: inline Markdown styles (M-7) in gpui-component `Input`, and the other spikes in TDD §16. |
 | M1 Editor core | Tabs, Quick Open, Source mode (E-1a), Markdown source highlighting (M-7), code fence highlighting, syntax highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), live reload, the unsaved-changes guard (F-6), settings in a tab and the default view mode (K-1, K-2), large files (§8.1 P-3: Source mode and a notice), session restore, recent items (F-7), open files from ⌘O, drops, Finder, the Dock and the command line (F-1), the `.app` bundle with document types (F-2), remote images in the preview (M-5), no-passive-edit tests (F-11) with an end-to-end test of the M1 flows, the manual smoke checklist. Minimum macOS 14. |
-| M2 Search | Workspace search. |
+| M2 Search | Workspace search in the workspace of the window (S-1 to S-4): results that stream in and stay current, open at a match, and the end-to-end test of the search flow (F-11). Search across workspaces (S-6) is v1.1. |
 | M3 Git read | Status, badges, gutter marks, side-by-side and inline source diff. |
 | M4 Git write | Stage/unstage, discard, commit, branches, fetch/pull/push. |
 | v1.0 | Performance pass against §8.1 (first: start-up P-1 and a large file opened at start-up P-3, #100), accessibility pass, tagged source release with build steps. (Signed `.dmg` and Homebrew cask when a Developer ID is active.) |
