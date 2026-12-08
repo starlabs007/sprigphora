@@ -26,6 +26,8 @@ const FATAL_EXIT_STATUS: &str = "exit status: 128";
 #[derive(Default)]
 struct FakeRepo {
     status: RepoStatus,
+    /// The git folder, if it is not `<root>/.git` (a submodule).
+    git_dir: Option<PathBuf>,
     blobs: HashMap<(BlobRev, PathBuf), Vec<u8>>,
 }
 
@@ -39,7 +41,8 @@ struct State {
 }
 
 /// A backend with repositories that tests add by hand. No process runs and
-/// no file is read.
+/// no file is read: [`discover`](GitBackend::discover) only resolves the
+/// symlinks of its path, as git does.
 #[derive(Default)]
 pub struct FakeGitBackend {
     state: Mutex<State>,
@@ -67,8 +70,16 @@ impl FakeGitBackend {
                     entries: Vec::new(),
                 },
                 blobs: HashMap::new(),
+                git_dir: None,
             });
         id
+    }
+
+    /// Set the git folder of the repository `id`, for example
+    /// `<parent>/.git/modules/<name>` for a submodule.
+    pub fn set_git_dir(&self, id: &RepoId, git_dir: impl Into<PathBuf>) {
+        let git_dir = git_dir.into();
+        self.repo(id, |fake| fake.git_dir = Some(git_dir));
     }
 
     /// Remove a repository (for example after its `.git` was deleted).
@@ -141,15 +152,20 @@ impl GitBackend for FakeGitBackend {
                 reason: sprig_git::NOT_ABSOLUTE,
             });
         }
+        // git gives the real path of a folder that is reached by a symlink.
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let state = self.lock();
         let found = state
             .repos
-            .keys()
-            .filter(|id| path.starts_with(id.root()))
-            .max_by_key(|id| id.root().components().count());
-        Ok(found.map(|id| RepoInfo {
+            .iter()
+            .filter(|(id, _)| path.starts_with(id.root()))
+            .max_by_key(|(id, _)| id.root().components().count());
+        Ok(found.map(|(id, fake)| RepoInfo {
             id: id.clone(),
-            git_dir: id.root().join(GIT_DIR),
+            git_dir: fake
+                .git_dir
+                .clone()
+                .unwrap_or_else(|| id.root().join(GIT_DIR)),
         }))
     }
 
