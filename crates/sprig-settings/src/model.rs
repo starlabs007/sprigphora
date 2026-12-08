@@ -22,6 +22,10 @@ pub const DEFAULT_MODE_SWITCH: ModeSwitch = ModeSwitch::Icons;
 /// in M0.
 pub const DEFAULT_VIEW_MODE: DefaultMode = DefaultMode::Read;
 
+/// Default for a file outside all open workspaces (F-1): it opens as a tab,
+/// and no folder opens for it (#57 Q1).
+pub const DEFAULT_OPEN_OUTSIDE_WORKSPACE: OpenOutsideWorkspace = OpenOutsideWorkspace::Tab;
+
 /// Default UI font: the system font.
 pub const DEFAULT_UI_FONT_FAMILY: &str = SYSTEM_FONT;
 /// Default UI font size in points: the macOS default for app text.
@@ -99,6 +103,8 @@ pub struct Settings {
     pub preview: PreviewSettings,
     /// Features that turn off for large files (TDD §11.4, P-3).
     pub large_files: LargeFileSettings,
+    /// How files open (F-1).
+    pub files: FileSettings,
 }
 
 /// Appearance of the app (A-2).
@@ -155,6 +161,32 @@ impl Default for DefaultMode {
     fn default() -> Self {
         DEFAULT_VIEW_MODE
     }
+}
+
+/// What happens when the user opens a file that no open workspace holds
+/// (F-1, #89). It applies to all ways to open a file, also Open Recent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenOutsideWorkspace {
+    /// Open only the file, as a tab of the front window (#57 Q1).
+    Tab,
+    /// Open the parent folder of the file as a workspace (W-1), then the
+    /// file in a tab of that window.
+    ParentFolder,
+}
+
+impl Default for OpenOutsideWorkspace {
+    fn default() -> Self {
+        DEFAULT_OPEN_OUTSIDE_WORKSPACE
+    }
+}
+
+/// Settings of how files open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileSettings {
+    /// A file that no open workspace holds.
+    pub open_outside_workspace: OpenOutsideWorkspace,
 }
 
 /// Settings of the view of a tab.

@@ -156,7 +156,10 @@ fn char_column(text: &str, line: usize, byte_column: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Appearance, BYTES_PER_MB, DEFAULT_EDITOR_FONT_SIZE, DefaultMode, ModeSwitch};
+    use crate::{
+        Appearance, BYTES_PER_MB, DEFAULT_EDITOR_FONT_SIZE, DefaultMode, ModeSwitch,
+        OpenOutsideWorkspace,
+    };
 
     fn invalid_at(text: &str) -> (usize, usize, String) {
         match parse(text) {
@@ -219,6 +222,30 @@ mod tests {
         );
         assert_eq!(parse_switch(r#""icons""#).unwrap(), ModeSwitch::Icons);
         let err = parse_switch(r#""labels""#).unwrap_err();
+        assert!(
+            matches!(err, SettingsError::Invalid { line: 1, .. }),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn open_outside_workspace_values() {
+        let parse_value = |value: &str| {
+            parse(&format!(
+                r#"{{ "files": {{ "open_outside_workspace": {value} }} }}"#
+            ))
+            .map(|loaded| loaded.settings.files.open_outside_workspace)
+        };
+        assert_eq!(
+            Settings::default().files.open_outside_workspace,
+            OpenOutsideWorkspace::Tab
+        );
+        assert_eq!(parse_value(r#""tab""#).unwrap(), OpenOutsideWorkspace::Tab);
+        assert_eq!(
+            parse_value(r#""parent_folder""#).unwrap(),
+            OpenOutsideWorkspace::ParentFolder
+        );
+        let err = parse_value(r#""folder""#).unwrap_err();
         assert!(
             matches!(err, SettingsError::Invalid { line: 1, .. }),
             "{err:?}"

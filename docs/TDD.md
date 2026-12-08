@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.41 (file tree state in the session §8.1, §12.3, #88) |
+| Status | Draft v0.42 (setting `files.open_outside_workspace` §12.2, §12.5, #89) |
 | Date | 2026-12-07 |
 | Based on | `docs/PRD.md` v0.20 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1568,6 +1568,7 @@ pub struct TokenStyle {
   | `preview.content_width` | 10000, the largest value (points): the content fills the pane. A smaller value makes a centered column. |
   | `preview.block_remote_images` | `false` (M-5). `true`: no request to any image server; a placeholder shows. §9.1. |
   | `large_files.preview_on_save_mb`, `large_files.plain_source_mb` | 5, 10 (MB, range 1–100). §11.4. |
+  | `files.open_outside_workspace` | `"tab"` (`"parent_folder"`). A file that no open workspace holds: a tab only, or its parent folder as a workspace first. §12.5, #89. |
 
 - Apply: `SettingsStore` (a gpui global in `sprig-ui`) holds the last good
   settings and the current problem. It puts the UI font into the
@@ -1695,7 +1696,14 @@ translation is easy later (PRD §2.2).
   (active window, else the top of the window stack), and the file tree
   does not change (#57 Q1). With no window, a new window with no folder
   opens, with the sidebar hidden. The files of one open go to one window.
-  A setting to open the parent folder as a workspace instead is #89.
+- `files.open_outside_workspace` = `"parent_folder"` (#89): for a file that
+  no open workspace holds, its parent folder first opens by the Open Folder
+  rule (the window that has it, else a window with no folder and no tabs,
+  else a new window; W-1), then the file opens there by the rule above. A
+  file in a subfolder of an open workspace stays in that workspace (#89
+  Q2). The setting is read at each open (also Open Recent), so a change
+  applies with no restart. `settings.json` and Default Settings always
+  open as tabs: their folder is the app's own, not a work folder.
 - A window with no folder holds its tabs in the view (`loose_tabs`).
   A folder opens only in a window with no folder and no tabs; else it
   opens in a new window. So a file that opened alone (for example

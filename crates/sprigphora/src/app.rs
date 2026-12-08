@@ -22,6 +22,8 @@ use sprig_ui::{
     layout, strings,
 };
 
+use sprig_settings::OpenOutsideWorkspace;
+
 use crate::{keymap, session};
 
 /// Default window size (width, height) in points. Used only when there is
@@ -234,7 +236,14 @@ fn open_when_ready(task: Task<io::Result<()>>, path: PathBuf, cx: &mut App) {
                 if !SettingsStore::global(cx).is_watching() {
                     SettingsStore::watch(cx);
                 }
-                open_paths_for(vec![path], cx.active_window(), cx);
+                // Always a tab: the folder of the app's own settings is not
+                // a folder that the user works in (#89).
+                open_paths_with(
+                    vec![path],
+                    cx.active_window(),
+                    OpenOutsideWorkspace::Tab,
+                    cx,
+                );
             }
             Err(err) => {
                 tracing::error!(path = %path.display(), "cannot make the settings file: {err}");
@@ -370,8 +379,8 @@ fn prompt_for_files(cx: &mut App) {
 }
 
 /// Open each path (F-1, W-1): the folders as workspaces (see
-/// [`open_folders`]), then the files as tabs (see [`open_file`]). A path
-/// that does not exist is skipped (log only).
+/// [`open_folders`]), then the files as tabs (see [`open_file_by_setting`]).
+/// A path that does not exist is skipped (log only).
 pub fn open_paths(paths: Vec<PathBuf>, cx: &mut App) {
     open_paths_for(paths, None, cx);
 }
@@ -379,6 +388,26 @@ pub fn open_paths(paths: Vec<PathBuf>, cx: &mut App) {
 /// As [`open_paths`], with `target` as the window to use first (the window
 /// of a drop). The files that open in no workspace go to one window.
 fn open_paths_for(paths: Vec<PathBuf>, target: Option<AnyWindowHandle>, cx: &mut App) {
+    let outside = open_outside_workspace(cx);
+    open_paths_with(paths, target, outside, cx);
+}
+
+/// The `files.open_outside_workspace` setting. It is read at each open, so
+/// a change applies with no restart.
+fn open_outside_workspace(cx: &App) -> OpenOutsideWorkspace {
+    SettingsStore::global(cx)
+        .settings()
+        .files
+        .open_outside_workspace
+}
+
+/// As [`open_paths_for`], with `outside` in place of the setting.
+fn open_paths_with(
+    paths: Vec<PathBuf>,
+    target: Option<AnyWindowHandle>,
+    outside: OpenOutsideWorkspace,
+    cx: &mut App,
+) {
     let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) = paths
         .into_iter()
         .filter_map(|path| match fs::canonicalize(&path) {
@@ -393,7 +422,7 @@ fn open_paths_for(paths: Vec<PathBuf>, target: Option<AnyWindowHandle>, cx: &mut
     open_folders_for(folders, target, cx);
     let mut file_target = target;
     for file in files {
-        if let Some(handle) = open_file(file, file_target, cx) {
+        if let Some(handle) = open_file_by_setting(file, file_target, outside, cx) {
             file_target = Some(handle);
         }
     }
@@ -518,7 +547,8 @@ fn open_recent(path: PathBuf, folder: bool, cx: &mut App) {
         cx.update(|cx| match found {
             Some(found) if folder => open_folder(found, None, cx),
             Some(found) => {
-                open_file(found, None, cx);
+                let outside = open_outside_workspace(cx);
+                open_file_by_setting(found, None, outside, cx);
             }
             None => {
                 RecentItems::remove(&path, cx);
@@ -542,6 +572,44 @@ fn open_recent(path: PathBuf, folder: bool, cx: &mut App) {
     .detach();
 }
 
+/// Open the file at `path` (canonical) in a tab (F-1). If no open workspace
+/// holds it and `outside` is [`OpenOutsideWorkspace::ParentFolder`], its
+/// parent folder opens first as a workspace, by the rule of Open Folder
+/// (see [`open_folder`], W-1), so the file opens in that window (#89).
+/// Else see [`open_file`].
+fn open_file_by_setting(
+    path: PathBuf,
+    target: Option<AnyWindowHandle>,
+    outside: OpenOutsideWorkspace,
+    cx: &mut App,
+) -> Option<AnyWindowHandle> {
+    if outside == OpenOutsideWorkspace::ParentFolder
+        && workspace_holder(&path, &live_workspaces(cx), cx).is_none()
+        && let Some(parent) = path.parent()
+    {
+        open_folder(parent.to_path_buf(), target, cx);
+    }
+    open_file(path, target, cx)
+}
+
+/// The window whose workspace holds `path`: the deepest root, if more than
+/// one does.
+fn workspace_holder(
+    path: &Path,
+    windows: &[(AnyWindowHandle, Entity<WorkspaceView>)],
+    cx: &App,
+) -> Option<(AnyWindowHandle, Entity<WorkspaceView>)> {
+    windows
+        .iter()
+        .filter_map(|(handle, view)| {
+            let root = view.read(cx).root()?;
+            path.starts_with(root)
+                .then(|| (root.components().count(), *handle, view.clone()))
+        })
+        .max_by_key(|(depth, _, _)| *depth)
+        .map(|(_, handle, view)| (handle, view))
+}
+
 /// Open the file at `path` (canonical) in a tab (F-1, #57 Q1): in the
 /// window whose workspace holds it (the deepest one), else in `target`,
 /// else in the front window; the file tree does not change. With no window,
@@ -553,16 +621,7 @@ pub fn open_file(
     cx: &mut App,
 ) -> Option<AnyWindowHandle> {
     let windows = live_workspaces(cx);
-    let holder = windows
-        .iter()
-        .filter_map(|(handle, view)| {
-            let root = view.read(cx).root()?;
-            path.starts_with(root)
-                .then(|| (root.components().count(), *handle, view.clone()))
-        })
-        .max_by_key(|(depth, _, _)| *depth)
-        .map(|(_, handle, view)| (handle, view));
-    let chosen = holder
+    let chosen = workspace_holder(&path, &windows, cx)
         .or_else(|| {
             windows
                 .iter()

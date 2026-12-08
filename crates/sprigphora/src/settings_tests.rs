@@ -201,6 +201,21 @@ fn cmd_comma_creates_and_opens_settings_in_a_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn settings_open_as_tabs_with_parent_folder(cx: &mut TestAppContext) {
+    // The folder of the app's own files is not a workspace (#89).
+    let setup = start(
+        Some(r#"{ "files": { "open_outside_workspace": "parent_folder" } }"#),
+        cx,
+    );
+    setup.keys("cmd-,", cx);
+    cx.dispatch_action(setup.handle, ShowDefaultSettings);
+    setup.draw(cx);
+    assert_eq!(setup.tab_count(cx), 2);
+    assert!(cx.read(|cx| setup.view.read(cx).root().is_none()));
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+}
+
+#[gpui::test]
 fn a_save_in_the_tab_applies_the_settings(cx: &mut TestAppContext) {
     let setup = start(Some(r#"{ "ui": { "font_size": 15 } }"#), cx);
     setup.keys("cmd-,", cx);

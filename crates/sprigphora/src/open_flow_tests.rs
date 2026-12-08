@@ -3,7 +3,9 @@
 //! workspace opens in that window; a file outside all workspaces opens as a
 //! tab in the front window (#57 Q1); with no window, a new window with no
 //! folder opens, with the sidebar hidden. A folder does not take the tabs of
-//! such a window: it opens in a new window.
+//! such a window: it opens in a new window. With
+//! `files.open_outside_workspace` = `"parent_folder"` (#89), the parent
+//! folder of such a file opens first, by the rule of Open Folder.
 
 use std::{
     fs,
@@ -13,7 +15,10 @@ use std::{
 use gpui::{TestAppContext, VisualTestContext, point, px};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
-use sprig_ui::{WorkspaceView, actions::OpenFile};
+use sprig_ui::{
+    SettingsStore, WorkspaceView,
+    actions::{OpenFile, OpenRecentFile},
+};
 use tempfile::TempDir;
 
 use crate::app::{
@@ -53,6 +58,42 @@ fn setup() -> Setup {
 fn init(cx: &mut TestAppContext) {
     // No settings and no session: the tests do not read the user's files.
     cx.update(|cx| init_with(AppPaths::default(), cx));
+}
+
+/// The settings text of `files.open_outside_workspace` = `"parent_folder"`.
+const PARENT_FOLDER: &str = r#"{ "files": { "open_outside_workspace": "parent_folder" } }"#;
+
+/// As [`init`], with a settings file of `text` in a temporary folder. Keep
+/// the folder until the test ends.
+fn init_with_settings(text: &str, cx: &mut TestAppContext) -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, text).unwrap();
+    let paths = AppPaths {
+        settings: Some(path),
+        ..AppPaths::default()
+    };
+    cx.update(|cx| init_with(paths, cx));
+    dir
+}
+
+/// Write `text` to the settings file in `dir` and apply it, as a save of
+/// the settings tab does.
+fn change_settings(dir: &TempDir, text: &str, cx: &mut TestAppContext) {
+    fs::write(dir.path().join("settings.json"), text).unwrap();
+    cx.update(SettingsStore::reload).detach();
+    cx.run_until_parked();
+}
+
+/// The window whose view is not one of `known`.
+fn new_view(
+    known: &[&Entity<WorkspaceView>],
+    cx: &TestAppContext,
+) -> (AnyWindowHandle, Entity<WorkspaceView>) {
+    workspaces(cx)
+        .into_iter()
+        .find(|(_, view)| !known.contains(&view))
+        .expect("a new window opened")
 }
 
 fn new_window(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<WorkspaceView>) {
@@ -135,6 +176,137 @@ fn a_file_outside_the_workspaces_opens_in_the_front_window(cx: &mut TestAppConte
     assert_eq!(root(&view, cx), Some(setup.root.clone()));
     assert_eq!(root(&back, cx), None);
     assert_eq!(workspaces(cx).len(), 2);
+}
+
+#[gpui::test]
+fn parent_folder_opens_a_new_window_for_a_file_outside(cx: &mut TestAppContext) {
+    let setup = setup();
+    let _settings = init_with_settings(PARENT_FOLDER, cx);
+    let (front, view) = new_window(cx);
+    open(vec![setup.root.clone()], cx);
+    activate(front, cx);
+
+    open(vec![setup.outside.clone()], cx);
+    // The front window has a folder: its parent opens in a new window
+    // (W-1), and the file opens there.
+    assert_eq!(workspaces(cx).len(), 2);
+    assert!(tabs(&view, cx).is_empty());
+    assert_eq!(root(&view, cx), Some(setup.root.clone()));
+    let (handle, other) = new_view(&[&view], cx);
+    assert_eq!(root(&other, cx), Some(setup.other.clone()));
+    assert_eq!(tabs(&other, cx), std::slice::from_ref(&setup.outside));
+    assert!(cx.read(|cx| other.read(cx).sidebar_visible()));
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(handle));
+}
+
+#[gpui::test]
+fn parent_folder_uses_an_empty_window(cx: &mut TestAppContext) {
+    let setup = setup();
+    let _settings = init_with_settings(PARENT_FOLDER, cx);
+    let (_, view) = new_window(cx);
+
+    open(vec![setup.outside.clone()], cx);
+    assert_eq!(workspaces(cx).len(), 1);
+    assert_eq!(root(&view, cx), Some(setup.other.clone()));
+    assert_eq!(tabs(&view, cx), std::slice::from_ref(&setup.outside));
+}
+
+#[gpui::test]
+fn parent_folder_with_no_window_opens_the_folder(cx: &mut TestAppContext) {
+    let setup = setup();
+    let _settings = init_with_settings(PARENT_FOLDER, cx);
+    let second = setup.other.join("second.md");
+    fs::write(&second, "# Second\n").unwrap();
+
+    open(vec![setup.outside.clone(), second.clone()], cx);
+    let windows = workspaces(cx);
+    assert_eq!(windows.len(), 1);
+    let (_, view) = &windows[0];
+    assert_eq!(root(view, cx), Some(setup.other.clone()));
+    assert!(cx.read(|cx| view.read(cx).sidebar_visible()));
+    assert_eq!(tabs(view, cx), [setup.outside.clone(), second]);
+}
+
+#[gpui::test]
+fn parent_folder_uses_the_window_of_that_folder(cx: &mut TestAppContext) {
+    let setup = setup();
+    let _settings = init_with_settings(PARENT_FOLDER, cx);
+    let (_, view) = new_window(cx);
+    open(vec![setup.other.clone()], cx);
+    let (front, _) = new_window(cx);
+    activate(front, cx);
+
+    open(vec![setup.outside.clone()], cx);
+    assert_eq!(workspaces(cx).len(), 2);
+    assert_eq!(tabs(&view, cx), std::slice::from_ref(&setup.outside));
+}
+
+#[gpui::test]
+fn parent_folder_keeps_a_file_of_a_workspace_in_it(cx: &mut TestAppContext) {
+    // #89 Q2: the workspace that holds the file comes first, also for a
+    // file in a subfolder.
+    let setup = setup();
+    let _settings = init_with_settings(PARENT_FOLDER, cx);
+    let (_, view) = new_window(cx);
+    open(vec![setup.root.clone()], cx);
+
+    open(vec![setup.inside.clone()], cx);
+    assert_eq!(workspaces(cx).len(), 1);
+    assert_eq!(root(&view, cx), Some(setup.root.clone()));
+    assert_eq!(tabs(&view, cx), std::slice::from_ref(&setup.inside));
+}
+
+#[gpui::test]
+fn open_recent_follows_the_setting(cx: &mut TestAppContext) {
+    let setup = setup();
+    let settings = init_with_settings("{}", cx);
+    let (handle, view) = new_window(cx);
+    open(vec![setup.root.clone()], cx);
+    activate(handle, cx);
+    let recent = |path: &PathBuf, cx: &mut TestAppContext| {
+        cx.dispatch_action(handle, OpenRecentFile { path: path.clone() });
+        cx.run_until_parked();
+    };
+
+    // "tab" (the default): a tab of the front window, no folder opens.
+    recent(&setup.outside, cx);
+    assert_eq!(workspaces(cx).len(), 1);
+    assert_eq!(tabs(&view, cx), std::slice::from_ref(&setup.outside));
+    cx.dispatch_action(handle, sprig_ui::actions::CloseTab);
+    cx.run_until_parked();
+
+    // "parent_folder" applies with no restart.
+    change_settings(&settings, PARENT_FOLDER, cx);
+    recent(&setup.outside, cx);
+    assert!(tabs(&view, cx).is_empty());
+    let (_, other) = new_view(&[&view], cx);
+    assert_eq!(root(&other, cx), Some(setup.other.clone()));
+    assert_eq!(tabs(&other, cx), std::slice::from_ref(&setup.outside));
+}
+
+#[gpui::test]
+fn a_change_of_the_setting_applies_to_the_next_open(cx: &mut TestAppContext) {
+    let setup = setup();
+    let settings = init_with_settings(PARENT_FOLDER, cx);
+    let (_, view) = new_window(cx);
+    open(vec![setup.root.clone()], cx);
+    let third = setup.other.join("third.md");
+    fs::write(&third, "# Third\n").unwrap();
+
+    change_settings(
+        &settings,
+        r#"{ "files": { "open_outside_workspace": "tab" } }"#,
+        cx,
+    );
+    open(vec![setup.outside.clone()], cx);
+    assert_eq!(workspaces(cx).len(), 1);
+    assert_eq!(tabs(&view, cx), std::slice::from_ref(&setup.outside));
+
+    change_settings(&settings, PARENT_FOLDER, cx);
+    open(vec![third.clone()], cx);
+    let (_, other) = new_view(&[&view], cx);
+    assert_eq!(root(&other, cx), Some(setup.other.clone()));
+    assert_eq!(tabs(&other, cx), [third]);
 }
 
 #[gpui::test]
