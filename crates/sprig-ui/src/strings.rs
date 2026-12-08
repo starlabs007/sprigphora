@@ -672,7 +672,7 @@ pub fn git_behind(count: u32) -> String {
     format!("↓{count}")
 }
 
-/// Tooltip of the branch in the status bar and the title bar.
+/// Tooltip of the branch in the status bar.
 pub fn git_branch_tooltip(upstream: Option<&str>) -> String {
     match upstream {
         Some(upstream) => format!("Git branch (upstream {upstream})"),

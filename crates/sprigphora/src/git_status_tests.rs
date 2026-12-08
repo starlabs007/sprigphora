@@ -1,7 +1,7 @@
 //! Git status in the window (issue #123, G-1 to G-3, TDD §9.4): tree
 //! badges and folder dots, refresh on watch events, on window focus and on
-//! save, at most two status jobs for a burst, branch in the status bar and
-//! the title bar, nested repositories and files outside the workspace. The
+//! save, at most two status jobs for a burst, branch in the status bar,
+//! nested repositories and files outside the workspace. The
 //! fake git backend reads nothing and runs nothing; no test writes to the
 //! work tree (F-11).
 
@@ -186,10 +186,6 @@ impl Flow {
         cx.read(|cx| self.view.read(cx).status_branch(cx))
     }
 
-    fn title_branch(&self, cx: &TestAppContext) -> Option<String> {
-        cx.read(|cx| self.view.read(cx).title_branch(cx))
-    }
-
     fn shows(&self, selector: &'static str, cx: &TestAppContext) -> bool {
         VisualTestContext::from_window(self.handle, cx)
             .debug_bounds(selector)
@@ -352,15 +348,12 @@ fn an_equal_status_draws_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn status_bar_and_title_bar_show_the_branch(cx: &mut TestAppContext) {
+fn status_bar_shows_the_branch(cx: &mut TestAppContext) {
     let flow = open(cx);
     assert_eq!(flow.status_branch(cx).as_deref(), Some("main ↑1"));
-    assert_eq!(flow.title_branch(cx).as_deref(), Some("main"));
     assert!(flow.shows("git-branch", cx));
-    assert!(flow.shows("title-branch", cx));
 
-    // A file of the nested repository: the status bar shows its branch, the
-    // title bar keeps the workspace branch.
+    // A file of the nested repository: the status bar shows its branch.
     cx.update(|cx| {
         flow.view.update(cx, |view, cx| {
             view.open_file(flow.root.join("nested/notes.md"), None, cx)
@@ -368,15 +361,20 @@ fn status_bar_and_title_bar_show_the_branch(cx: &mut TestAppContext) {
     });
     flow.draw(cx);
     assert_eq!(flow.status_branch(cx).as_deref(), Some("topic"));
-    assert_eq!(flow.title_branch(cx).as_deref(), Some("main"));
 
-    // Detached HEAD: the short commit id.
+    // Detached HEAD: the short commit id. The active file is in the nested
+    // repository, so go back to a file of the workspace repository first.
+    cx.update(|cx| {
+        flow.view.update(cx, |view, cx| {
+            view.open_file(flow.root.join("README.md"), None, cx)
+        })
+    });
     let mut detached = root_status(0);
     detached.branch.head = Head::Detached;
     detached.branch.upstream = None;
     flow.git.set_status(&flow.repo, detached);
     flow.send(vec![FsEvent::Modified(flow.root.join(".git/HEAD"))], cx);
-    assert_eq!(flow.title_branch(cx).as_deref(), Some("0123456"));
+    assert_eq!(flow.status_branch(cx).as_deref(), Some("0123456"));
 }
 
 #[gpui::test]

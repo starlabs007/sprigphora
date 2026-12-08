@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.21 (M2 search scope, #109) |
+| Status | Draft v0.22 (branch in the status bar only, #123) |
 | Date | 2026-12-08 |
 | License | MIT (public, free, open source) |
 | Platform | macOS 14 Sonoma or later (Apple silicon and Intel) |
@@ -155,7 +155,7 @@ rendering, performance, tests) is in [TDD.md](TDD.md).
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│ ● ● ●  [≡]  repo › docs › guide.md     [Read|Split|Source|Live] [⎇ main] │  title bar
+│ ● ● ●  [≡]  repo › docs › guide.md              [Read|Split|Source|Live] │  title bar
 ├───────────────┬──────────────────────────────────────────────┬─────┬─────┤
 │ WORKSPACES    │ guide.md ●  │ README.md │ todo.md │          │     │     │  tabs
 │ ▸ notes       ├──────────────────────────────────────────────┤ mini│ out │
@@ -343,7 +343,7 @@ All git commands run in the background. The UI never waits for git.
 | --- | --- | --- |
 | G-1 | Find the repository for each workspace and file. Support many repos in one session. | P0 |
 | G-2 | Status: show staged, unstaged, untracked and conflicted files in a Git panel and as tree badges. Refresh on file events and on window focus. | P0 |
-| G-3 | Branch and sync state (ahead/behind) in the status bar and title bar. | P0 |
+| G-3 | Branch and sync state (ahead/behind) in the status bar. (Not also in the title bar: the same text twice, #123.) | P0 |
 | G-4 | Gutter marks in the editor for added, modified and deleted lines vs. HEAD (or index). In Read mode there is no editor, so there are no marks; the mode does not change (§7.4). | P0 |
 | G-5 | Blame: show author, date and message per line (toggle, as a gutter or on hover). | v1.1 |
 | G-6 | History: list commits for the file or the repository. Open a file at a revision read-only, in a new tab in the default mode (§7.4). | v1.1 |

@@ -259,7 +259,7 @@ fn git_status() -> RepoStatus {
 }
 
 /// The file tree with git badges and a folder dot, and the branch in the
-/// status bar and the title bar (#123), in the light theme. The fake git
+/// status bar (#123), in the light theme. The fake git
 /// backend gives [`git_status`]; the window keeps it after the capture.
 fn capture_git(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<image::RgbaImage> {
     let git = Arc::new(FakeGitBackend::new());

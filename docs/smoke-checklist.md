@@ -123,14 +123,15 @@ release. Do the "Before release" part before each release.
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 9.1 | Open a repo with a modified file, a staged new file and an untracked file in a subfolder. | Each file has its letter (`M`, `A`, `U`) at the right of its row and its name in the same color. The subfolder has a dot. The status bar shows the branch, the title bar shows the branch name after the path. |
+| 9.1 | Open a repo with a modified file, a staged new file and an untracked file in a subfolder. | Each file has its letter (`M`, `A`, `U`) at the right of its row and its name in the same color. The subfolder has a dot. The status bar shows the branch. |
 | 9.2 | In Terminal, run `git add` on the modified file, then `git commit`. | Within a moment the badge changes, then goes; the folder dot goes when no changed file is left below it. With an upstream, the status bar shows `↑1`. |
-| 9.3 | In Terminal, `git checkout` another branch, then `git checkout --detach`. | The status bar and the title bar show the new branch, then a short commit id. |
+| 9.3 | In Terminal, `git checkout` another branch, then `git checkout --detach`. | The status bar shows the new branch, then a short commit id. |
 | 9.4 | Edit a tracked file in Sprigphora and save it (⌘S). | The file gets `M`. |
 | 9.5 | Change a file in another app while Sprigphora is in the back, then click the Sprigphora window. | The badge shows. |
 | 9.6 | Open a file of another repo from Finder (outside the workspace). | The status bar shows that repo's branch while its tab is active. |
 | 9.7 | Open a folder that is not in a repo. | No badges, no branch. |
-| 9.8 | Open a large repo (for example this repo with `target/`), then run `cargo build` in Terminal. | Typing and scrolling stay smooth. |
+| 9.8 | Open a folder that is not a repo but has a repo in a subfolder (for example the folder above this repo). Open a file in the repo. | The files in the repo have badges and the subfolder of the repo has a dot. The status bar shows the branch of the repo. |
+| 9.9 | Open a large repo (for example this repo with `target/`), then run `cargo build` in Terminal. | Typing and scrolling stay smooth. |
 
 ## Before release
 

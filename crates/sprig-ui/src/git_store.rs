@@ -417,12 +417,6 @@ impl GitStore {
         repo.status.as_ref().map(|status| &status.branch)
     }
 
-    /// The branch of the repository of the workspace folder.
-    pub fn workspace_branch(&self) -> Option<&BranchStatus> {
-        let repo = self.workspace_repo()?;
-        repo.status.as_ref().map(|status| &status.branch)
-    }
-
     /// The repository that holds the workspace folder.
     fn workspace_repo(&self) -> Option<&Repo> {
         self.repo_of(self.workspace_root.as_deref()?)
@@ -748,8 +742,7 @@ pub fn branch_status_text(branch: &BranchStatus) -> String {
     text
 }
 
-/// The branch name, or the short commit id of a detached `HEAD`, as the
-/// title bar shows it.
+/// The branch name, or the short commit id of a detached `HEAD`.
 pub fn branch_name_text(branch: &BranchStatus) -> String {
     match &branch.head {
         Head::Branch(name) => name.clone(),

@@ -42,7 +42,7 @@ use crate::{
     },
     file_tree::{FileTreeEvent, FileTreeView},
     find_bar::FindMemory,
-    git_store::{GitStore, GitStoreEvent, branch_name_text, branch_status_text},
+    git_store::{GitStore, GitStoreEvent, branch_status_text},
     layout,
     preview::PreviewView,
     quick_open::{FileIndexModel, QuickOpenEvent, QuickOpenView},
@@ -253,7 +253,7 @@ impl WorkspaceView {
         });
         let git = cx.new(GitStore::new);
         let git_events = cx.subscribe(&git, Self::on_git_event);
-        // Branch and ahead/behind show in the status bar and title bar.
+        // Branch and ahead/behind show in the status bar.
         let git_changed = cx.observe(&git, |_, _, cx| cx.notify());
         // The focused element is gone (it does not draw any more, or it is
         // an element of another window): keys and menu checks would go to
@@ -1627,17 +1627,11 @@ impl WorkspaceView {
                 .justify_between()
                 .pr(px(layout::BAR_PADDING_X))
                 .child(
-                    h_flex()
+                    div()
+                        .id("breadcrumb")
                         .min_w_0()
-                        .gap(px(layout::BAR_GAP))
-                        .child(
-                            div()
-                                .id("breadcrumb")
-                                .min_w_0()
-                                .overflow_hidden()
-                                .children(self.breadcrumb(cx)),
-                        )
-                        .children(self.render_title_branch(cx)),
+                        .overflow_hidden()
+                        .children(self.breadcrumb(cx)),
                 )
                 .child(
                     h_flex()
@@ -1647,13 +1641,6 @@ impl WorkspaceView {
                         .children(self.render_mode_switch(cx)),
                 ),
         )
-    }
-
-    /// The branch of the workspace repository, as the title bar shows it:
-    /// the name only, small and dim (#123 Q3). `None` with no repository.
-    pub fn title_branch(&self, cx: &App) -> Option<String> {
-        self.root.as_ref()?;
-        self.git.read(cx).workspace_branch().map(branch_name_text)
     }
 
     /// The branch of the active file's repository (else of the workspace
@@ -1669,22 +1656,6 @@ impl WorkspaceView {
             .as_ref()
             .and_then(|document| document.read(cx).path().map(Path::to_path_buf));
         self.git.read(cx).branch(path.as_deref())
-    }
-
-    fn render_title_branch(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let name = self.title_branch(cx)?;
-        let muted = cx.theme().muted_foreground;
-        Some(
-            h_flex()
-                .id("title-branch")
-                .debug_selector(|| "title-branch".into())
-                .flex_none()
-                .gap(px(layout::ICON_TEXT_GAP))
-                .text_xs()
-                .text_color(muted)
-                .child(Icon::new(icons::GIT_BRANCH).xsmall())
-                .child(name),
-        )
     }
 
     fn render_status_branch(&self, cx: &Context<Self>) -> Option<impl IntoElement> {

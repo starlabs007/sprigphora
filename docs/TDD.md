@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Draft v0.53 (git status in the window §9.4, #123) |
 | Date | 2026-12-08 |
-| Based on | `docs/PRD.md` v0.21 |
+| Based on | `docs/PRD.md` v0.22 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -1533,13 +1533,13 @@ and the status bar read from it.
   status). Folders get a small dot (`git.modified` color) when a file
   below has changes. Filter results show badges too. No dimming of ignored
   files in v1.0 (#123 Q4: `--ignored` is slow on large repositories).
-- **Branch (G-3, #123 Q3):** the status bar shows the branch of the active
+- **Branch (G-3, #123):** the status bar shows the branch of the active
   file's repository (else of the workspace repository): the name, then
   `↑n` and `↓n` for the commits ahead and behind (only the ones that are
   not 0; no upstream: the name only; the tooltip names the upstream). A
   detached `HEAD` shows the short commit id (7 hex digits). The title bar
-  shows the branch name of the workspace repository after the breadcrumb,
-  small and dim.
+  has no branch (PRD G-3 changed in #123: the same text twice, and a
+  workspace folder that is not in a repository had none).
 - **F-11:** git runs with `GIT_OPTIONAL_LOCKS=0` (§10.3), so a status does
   not write the index, also when a file's time changed but its content did
   not (a plain `git status` writes the index then). Test:

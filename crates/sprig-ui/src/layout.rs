@@ -79,8 +79,7 @@ pub const FIND_STATUS_MIN_WIDTH: f32 = 72.;
 /// Space between the items of the status bar (view mode, cursor, edited).
 pub const STATUS_ITEM_GAP: f32 = 12.;
 
-/// Gap between a small icon and its text (the branch in the status bar
-/// and the title bar).
+/// Gap between a small icon and its text (the branch in the status bar).
 pub const ICON_TEXT_GAP: f32 = 4.;
 
 /// Height of one row of the file tree.
