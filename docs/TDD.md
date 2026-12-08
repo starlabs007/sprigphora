@@ -1556,7 +1556,10 @@ and the status bar read from it.
   list. One section per repository (folder name and branch name):
   workspace repositories first, then the ones of open files outside it,
   each part by root. With more than `GIT_PANEL_EXPANDED_REPOS` (5)
-  repositories the sections start collapsed (Q3). Groups Merge Conflicts,
+  repositories the sections collapse (Q3): a new section while there are
+  more, and all sections when the count goes above 5, but not a section
+  that the user collapsed or expanded. A section keeps its state when a
+  new git backend finds the repositories again (#137 review). Groups Merge Conflicts,
   Staged Changes, Changes, Untracked, with a count; empty groups are
   hidden, a repository with no changes shows "No changes". A file with
   changes in the index and in the work tree is in both groups, each with
@@ -1574,7 +1577,9 @@ and the status bar read from it.
   opens the file. A deleted file opens nothing until the diff view.
   Messages in place of the list: "Looking for git…" while the app looks
   for git, the `GitOff` reason with an Open Settings button, "No git
-  repository." The panel lives as long as the window. No stage, unstage
+  repository." (the store notifies when its search for repositories
+  ends, also with none found). A repository whose status failed shows
+  only its title. The panel lives as long as the window. No stage, unstage
   or commit (M4).
 - **F-11:** git runs with `GIT_OPTIONAL_LOCKS=0` (§10.3), so a status does
   not write the index, also when a file's time changed but its content did
@@ -2156,8 +2161,8 @@ pub struct TokenStyle {
   root; no group: the section title; no path: the group title). Not the
   rows: they come with the status. When the status of that repository
   arrives and the row is in the list, it scrolls to the top; when every
-  repository has its status and the row is gone, the list stays at the
-  top. A value of the wrong type is the top of the list. An older file
+  repository has its status (or its status failed) and the row is gone,
+  the list stays at the top. While git is off the place is kept. A value of the wrong type is the top of the list. An older file
   has no `git` (the top of the list).
 - Closed windows: when a workspace window closes (not on quit), its
   state (frame as last seen, sidebar, zoom, scroll sync, file tree, tabs) is kept

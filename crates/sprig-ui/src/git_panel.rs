@@ -113,8 +113,12 @@ pub struct GitPanel {
     /// The sections that are collapsed.
     collapsed: HashSet<RepoId>,
     /// The repositories that the panel has seen: a new one gets its
-    /// collapsed state once.
+    /// collapsed state once. Kept when a repository goes, so that it comes
+    /// back with its state (a new git backend finds all again).
     known: HashSet<RepoId>,
+    /// The sections that the user collapsed or expanded: the
+    /// [`GIT_PANEL_EXPANDED_REPOS`] rule leaves them as they are.
+    user_set: HashSet<RepoId>,
     /// The top row of a restored session, until its row is in the list.
     pending_top: Option<GitRowSession>,
     list_focus: FocusHandle,
@@ -146,6 +150,7 @@ impl GitPanel {
             selected: None,
             collapsed: HashSet::new(),
             known: HashSet::new(),
+            user_set: HashSet::new(),
             pending_top: None,
             list_focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -234,6 +239,7 @@ impl GitPanel {
         let Some(id) = self.repos.get(repo).map(|r| r.id.clone()) else {
             return;
         };
+        self.user_set.insert(id.clone());
         let changed = if collapsed {
             self.collapsed.insert(id)
         } else {
@@ -282,15 +288,17 @@ impl GitPanel {
     fn update_rows(&mut self, cx: &mut Context<Self>) {
         let key = self.selected.and_then(|ix| self.row_key(ix));
         let repos = self.git.read(cx).panel_repos();
-        let collapse_new = repos.len() > GIT_PANEL_EXPANDED_REPOS;
+        let many = repos.len() > GIT_PANEL_EXPANDED_REPOS;
+        // More than the limit now, and not before: every section collapses
+        // that the user did not set (#137 review). A new section collapses
+        // while there are more than the limit.
+        let crossed = many && self.repos.len() <= GIT_PANEL_EXPANDED_REPOS;
         for repo in &repos {
-            if self.known.insert(repo.id.clone()) && collapse_new {
+            let new = self.known.insert(repo.id.clone());
+            if many && (new || crossed) && !self.user_set.contains(&repo.id) {
                 self.collapsed.insert(repo.id.clone());
             }
         }
-        let ids: HashSet<&RepoId> = repos.iter().map(|repo| &repo.id).collect();
-        self.known.retain(|id| ids.contains(id));
-        self.collapsed.retain(|id| ids.contains(id));
         self.repos = repos;
         self.make_rows();
         self.selected = match key {
@@ -349,8 +357,13 @@ impl GitPanel {
             cx.notify();
             return;
         }
+        // While git is off the place is kept: it is the user's place when
+        // git comes back.
         let all_known = !self.git.read(cx).is_discovering()
-            && self.repos.iter().all(|repo| repo.groups.is_some());
+            && self
+                .repos
+                .iter()
+                .all(|repo| repo.groups.is_some() || repo.failed);
         if all_known && Git::get(cx).is_some() {
             self.pending_top = None;
         }
@@ -617,7 +630,9 @@ impl GitPanel {
                                 this.child(
                                     div()
                                         .flex_none()
-                                        .debug_selector(|| "git-open-file".into())
+                                        .when(selected, |button| {
+                                            button.debug_selector(|| "git-open-file".into())
+                                        })
                                         .when(!selected, |button| {
                                             button
                                                 .invisible()

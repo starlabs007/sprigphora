@@ -326,8 +326,11 @@ pub struct PanelRepo {
     /// The branch name, or the short commit id of a detached `HEAD`.
     /// `None` until the first status arrives.
     pub branch: Option<SharedString>,
-    /// The changed files. `None` until the first status arrives.
+    /// The changed files. `None` until the first status arrives, and
+    /// after a status that failed.
     pub groups: Option<Arc<RepoGroups>>,
+    /// The last status failed: there is no status to wait for.
+    pub failed: bool,
 }
 
 /// Why git features are off: the app found no usable git (TDD §10.2). The
@@ -362,6 +365,9 @@ struct Repo {
     /// The repository of an open file outside the workspace.
     outside: bool,
     status: Option<Arc<RepoStatus>>,
+    /// The last status job failed (for example a corrupt index): the
+    /// repository has no status, but its state is known.
+    failed: bool,
     marks: Arc<RepoMarks>,
     /// The changed files in the groups of the Git panel.
     groups: Arc<RepoGroups>,
@@ -379,6 +385,7 @@ impl Repo {
             in_workspace: false,
             outside: false,
             status: None,
+            failed: false,
             marks: Arc::default(),
             groups: Arc::default(),
             nested: Arc::default(),
@@ -563,6 +570,7 @@ impl GitStore {
                     .as_ref()
                     .map(|status| branch_name_text(&status.branch).into()),
                 groups: repo.status.as_ref().map(|_| repo.groups.clone()),
+                failed: repo.failed,
             })
             .collect()
     }
@@ -735,6 +743,9 @@ impl GitStore {
             let _ = this.update(cx, |this, cx| {
                 this.discover_task = None;
                 this.set_workspace_repos(found, cx);
+                // The Git panel shows "No git repository" only when the
+                // search ends, also when it found nothing (#137 review).
+                cx.notify();
             });
         }));
     }
@@ -903,6 +914,7 @@ impl GitStore {
             // P-8: an equal status draws nothing.
             Ok(None) => {}
             Ok(Some(update)) => {
+                repo.failed = false;
                 repo.status = Some(update.status);
                 repo.marks = update.marks;
                 repo.groups = update.groups;
@@ -911,7 +923,8 @@ impl GitStore {
             }
             Err(err) => {
                 log_error(id.root(), &err);
-                if repo.status.take().is_some() {
+                let was_failed = std::mem::replace(&mut repo.failed, true);
+                if repo.status.take().is_some() || !was_failed {
                     repo.marks = Arc::default();
                     repo.groups = Arc::default();
                     cx.notify();
