@@ -549,3 +549,49 @@ fn an_edit_in_a_submodule_refreshes_its_parent(cx: &mut TestAppContext) {
     assert_eq!(flow.jobs(cx), jobs + 2);
     assert!(!flow.dot("sub", cx));
 }
+
+#[gpui::test]
+fn no_git_stops_a_discovery_that_runs(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let store = flow.store(cx);
+    // A discovery starts, and git goes before it ends (a bad `git.path`).
+    cx.update(|cx| {
+        store.update(cx, |store, cx| store.set_workspace(flow.root.clone(), cx));
+        cx.remove_global::<Git>();
+    });
+    flow.draw(cx);
+    // The discovery of the old git adds nothing back (#135).
+    assert!(cx.read(|cx| store.read(cx).repos().is_empty()));
+    assert_eq!(flow.status_branch(cx), None);
+}
+
+#[gpui::test]
+fn a_removed_repository_folder_finds_the_repositories_again(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let store = flow.store(cx);
+    let nested_root = flow.root.join("nested");
+    let nested = RepoId::new(&nested_root);
+    assert!(cx.read(|cx| store.read(cx).repos().contains(&nested)));
+    fs::remove_dir_all(&nested_root).unwrap();
+    flow.git.remove_repo(&nested);
+    // The watcher reports only the folder, not its `.git` (#135).
+    flow.send(vec![FsEvent::Removed(nested_root)], cx);
+    assert!(!cx.read(|cx| store.read(cx).repos().contains(&nested)));
+    assert!(cx.read(|cx| store.read(cx).repos().contains(&flow.repo)));
+}
+
+#[gpui::test]
+fn an_outside_file_in_no_repository_shows_no_branch(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let outside = tempfile::tempdir().unwrap();
+    let file = fs::canonicalize(outside.path()).unwrap().join("loose.md");
+    fs::write(&file, "Loose\n").unwrap();
+    cx.update(|cx| {
+        flow.view
+            .update(cx, |view, cx| view.open_file(file, None, cx))
+    });
+    flow.draw(cx);
+    // Not the workspace branch: the file is not in that repository (#135).
+    assert_eq!(flow.status_branch(cx), None);
+    assert!(!flow.shows("git-branch", cx));
+}

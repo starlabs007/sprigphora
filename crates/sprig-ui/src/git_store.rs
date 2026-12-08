@@ -355,6 +355,12 @@ impl GitStore {
                 if is_git_item && !matches!(event, FsEvent::Modified(_)) {
                     rediscover |= self.in_workspace(path);
                 }
+                // A folder that holds a repository was removed or moved:
+                // the watcher can report only that folder, not its `.git`
+                // (#135).
+                if self.holds_repo(event, path) {
+                    rediscover |= self.in_workspace(path);
+                }
                 if path.iter().any(|name| name == GIT_DIR_NAME) {
                     // Other files of a git folder (`index.lock`, logs).
                     continue;
@@ -376,6 +382,17 @@ impl GitStore {
         for id in refresh {
             self.refresh(&id, cx);
         }
+    }
+
+    /// Whether `event` removed or moved away the folder at `path` (its old
+    /// path), and a repository root is at or below it.
+    fn holds_repo(&self, event: &FsEvent, path: &Path) -> bool {
+        let gone = match event {
+            FsEvent::Removed(_) => true,
+            FsEvent::Renamed { from, .. } => from == path,
+            _ => false,
+        };
+        gone && self.repos.keys().any(|id| id.root().starts_with(path))
     }
 
     /// The repositories of the window, by root.
@@ -419,11 +436,14 @@ impl GitStore {
     }
 
     /// The branch of the repository of `path`, or of the workspace
-    /// repository if `path` is `None` or in no repository.
+    /// repository if `path` is `None` (an untitled document, no tab). A
+    /// file in no repository has no branch: the workspace branch would say
+    /// that it is in that repository (#135).
     pub fn branch(&self, path: Option<&Path>) -> Option<&BranchStatus> {
-        let repo = path
-            .and_then(|path| self.repo_of(path))
-            .or_else(|| self.workspace_repo())?;
+        let repo = match path {
+            Some(path) => self.repo_of(path),
+            None => self.workspace_repo(),
+        }?;
         repo.status.as_ref().map(|status| &status.branch)
     }
 
@@ -500,7 +520,10 @@ impl GitStore {
     }
 
     fn backend_changed(&mut self, cx: &mut Context<Self>) {
-        // Another git: all repositories are found again.
+        // Another git, or none: all repositories are found again. A
+        // discovery that runs now used the old git; with no git, nothing
+        // replaces it, so stop it here (#135).
+        self.discover_task = None;
         for repo in self.repos.values_mut() {
             repo.job = None;
             repo.dirty = false;

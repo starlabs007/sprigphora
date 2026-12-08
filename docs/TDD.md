@@ -1509,7 +1509,9 @@ and the status bar read from it.
 - **Refresh triggers:** watch events (§8.2), window focus, a save of a
   file (`DocumentEvent::Saved`), and after each git write (M4). An event
   in a work tree refreshes the repository with the deepest root that holds
-  the path. An event in a submodule (work tree or git folder) also
+  the path. A removed or moved folder that holds a repository root finds
+  the repositories again (the watcher can report only that folder, #135).
+  An event in a submodule (work tree or git folder) also
   refreshes each parent that has it as a submodule: the git folder of the
   submodule is in the parent's git folder (`.git/modules/<name>`), and the
   parent's status lists a changed submodule (#135). In a git folder only `index`, `HEAD`, `packed-refs` and
@@ -1540,7 +1542,9 @@ and the status bar read from it.
   below has changes. Filter results show badges too. No dimming of ignored
   files in v1.0 (#123 Q4: `--ignored` is slow on large repositories).
 - **Branch (G-3, #123):** the status bar shows the branch of the active
-  file's repository (else of the workspace repository): the name, then
+  file's repository (with no file, such as an untitled document, of the
+  workspace repository; a file in no repository shows no branch, #135):
+  the name, then
   `↑n` and `↓n` for the commits ahead and behind (only the ones that are
   not 0; no upstream: the name only; the tooltip names the upstream). A
   detached `HEAD` shows the short commit id (7 hex digits). The title bar
