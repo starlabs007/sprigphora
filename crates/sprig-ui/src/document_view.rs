@@ -393,6 +393,9 @@ pub struct DocumentView {
     /// The file that loads: the tab shows its name before the document
     /// is there.
     loading_path: Option<PathBuf>,
+    /// When the open of a file started, for the "file shows" log (P-3 spot
+    /// check). `render` takes it when the file shows.
+    open_started: Option<Instant>,
     /// Draws again when the delay ends, so that the indicator shows.
     loading_delay_task: Option<Task<()>>,
     /// A load that ended while its indicator shows. The indicator draws one
@@ -513,6 +516,7 @@ impl DocumentView {
             load_task: None,
             loading_since: None,
             loading_path: None,
+            open_started: None,
             loading_delay_task: None,
             loaded: None,
             save_task: None,
@@ -1140,6 +1144,9 @@ impl DocumentView {
         let opens_in_source = self.mode == ViewMode::Source || (!reopened && !reload);
         // A file that is not Markdown has no preview (F-3).
         let markdown = !FileKind::of(&path).source_only();
+        if !reload {
+            self.open_started = Some(Instant::now());
+        }
         let limits = SettingsStore::global(cx).settings().large_files;
         self.loading_path = Some(path.clone());
         let load = cx.background_spawn(async move {
@@ -1211,6 +1218,23 @@ impl DocumentView {
             self.end_loading();
             self.show_file(loaded, anchor, cx);
         }
+    }
+
+    /// Log the time from the start of an open to the frame that shows the
+    /// file (P-3 spot check), once per open.
+    fn log_open_time(&mut self, window: &mut Window) {
+        if self.load_task.is_some() || self.loaded.is_some() || self.document.is_none() {
+            return;
+        }
+        let Some(start) = self.open_started.take() else {
+            return;
+        };
+        let name = self.name();
+        let mode = self.mode.label();
+        window.on_next_frame(move |_, _| {
+            let ms = start.elapsed().as_millis();
+            tracing::info!(ms, name, mode, "file shows");
+        });
     }
 
     /// No load runs any more: remove the indicator.
@@ -2436,6 +2460,7 @@ impl Render for DocumentView {
                 let _ = this.update(cx, |this, cx| this.show_loaded(cx));
             });
         }
+        self.log_open_time(window);
         self.prepare_editor(window, cx);
         // The disk bar above the panes; the panes take the rest.
         let root = v_flex()
