@@ -354,6 +354,45 @@ fn include_and_exclude_globs() {
 }
 
 #[test]
+fn a_comma_inside_braces_or_a_class_does_not_split() {
+    assert_eq!(split_globs("*.{md,txt}, docs"), ["*.{md,txt}", " docs"]);
+    assert_eq!(split_globs("a[,]b,c"), ["a[,]b", "c"]);
+    assert_eq!(split_globs(r"a\,b,c"), [r"a\,b", "c"]);
+    assert_eq!(split_globs("{a,{b,c}},d"), ["{a,{b,c}}", "d"]);
+    assert_eq!(split_globs(""), [""]);
+
+    let dir = workspace(&[
+        ("a.md", b"cat"),
+        ("a.txt", b"cat"),
+        ("a.json", b"cat"),
+        ("docs/b.md", b"cat"),
+        ("notes/c.md", b"cat"),
+    ]);
+    let found = |include: &str, exclude: &str| {
+        let query = SearchQuery {
+            include: include.into(),
+            exclude: exclude.into(),
+            ..text_query("cat")
+        };
+        paths(&run(request(&dir, query)).0)
+    };
+    assert_eq!(
+        found("*.{md,txt}", ""),
+        ["a.md", "a.txt", "docs/b.md", "notes/c.md"]
+    );
+    assert_eq!(found("*.{md,txt}", "{docs,notes}"), ["a.md", "a.txt"]);
+}
+
+#[test]
+fn a_read_stops_after_the_limit() {
+    let dir = workspace(&[("a.md", b"abcd")]);
+    let path = dir.path().join("a.md");
+    assert_eq!(read_at_most(&path, 4).unwrap(), Some(b"abcd".to_vec()));
+    assert_eq!(read_at_most(&path, 3).unwrap(), None);
+    assert!(read_at_most(&dir.path().join("gone.md"), 3).is_err());
+}
+
+#[test]
 fn bad_glob_and_bad_regex_are_errors() {
     let dir = workspace(&[("a.md", b"cat")]);
     let bad_glob = SearchQuery {

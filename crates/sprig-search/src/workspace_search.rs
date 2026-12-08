@@ -18,7 +18,10 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
+    fs::{self, File},
+    io::{self, Read},
     ops::Range,
+    panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
@@ -56,30 +59,35 @@ pub const PREVIEW_CHARS_BEFORE_MATCH: usize = 40;
 /// threads do not help much, and cores stay free for the UI.
 pub const MAX_SEARCH_THREADS: usize = 8;
 
+/// Fewest worker threads: a search with no files or no thread count from
+/// the system still needs one worker to end.
+const MIN_SEARCH_THREADS: usize = 1;
+
 /// How many files a worker can be ahead of the next file to give out. Keeps
-/// the results that wait for a slow file (a large one) small.
+/// the results that wait for a slow file (a large one) small. The matches
+/// that wait are limited too (to [`MAX_SEARCH_MATCHES`], `Progress::must_wait`).
 const MAX_FILES_AHEAD: usize = 1024;
 
 /// Separates the globs in the include and exclude fields.
 const GLOB_SEPARATOR: char = ',';
 
 /// What to find and where (S-2).
+///
+/// Glob rules of [`SearchQuery::include`] and [`SearchQuery::exclude`] (as
+/// VS Code): globs are separated by commas; a comma inside `{}` or `[]`
+/// does not separate (`*.{md,txt}`). Paths are relative to the workspace
+/// root. A glob with no `/` matches at all depths (`*.md`, `notes`). A glob
+/// with a `/` is relative to the root (`docs/*.md`; a leading `/` or `./`
+/// is the same). A glob that matches a folder matches all files in it. A
+/// glob that ends with `/` matches folders only. `*` does not match `/`;
+/// `**` matches any number of folders.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchQuery {
     /// The text and the options. The same rules as the find bar (C-9).
     pub find: FindQuery,
-    /// Globs of the files to search, separated by commas. Empty: all files.
-    /// See [`SearchQuery`] for the glob rules.
-    ///
-    /// Glob rules (as VS Code): paths are relative to the workspace root. A
-    /// glob with no `/` matches at all depths (`*.md`, `notes`). A glob with
-    /// a `/` is relative to the root (`docs/*.md`; a leading `/` or `./` is
-    /// the same). A glob that matches a folder matches all files in it. A
-    /// glob that ends with `/` matches folders only. `*` does not match `/`;
-    /// `**` matches any number of folders.
+    /// Globs of the files to search. Empty: all files.
     pub include: String,
-    /// Globs of the files not to search, separated by commas. Same rules as
-    /// [`SearchQuery::include`].
+    /// Globs of the files not to search. Empty: none.
     pub exclude: String,
 }
 
@@ -226,8 +234,8 @@ where
     let control = Arc::new(Control {
         cancelled: AtomicBool::new(false),
         stop: AtomicBool::new(false),
-        emitted: Mutex::new(0),
-        emitted_changed: Condvar::new(),
+        progress: Mutex::new(Progress::default()),
+        progress_changed: Condvar::new(),
         sink: Mutex::new(Box::new(sink)),
     });
     let work = Arc::new(Work {
@@ -239,10 +247,10 @@ where
         next: AtomicUsize::new(0),
     });
     let workers = thread::available_parallelism()
-        .map_or(1, |count| count.get())
+        .map_or(MIN_SEARCH_THREADS, |count| count.get())
         .min(MAX_SEARCH_THREADS)
         .min(work.files.len())
-        .max(1);
+        .max(MIN_SEARCH_THREADS);
     let (sender, receiver) = mpsc::channel();
     let mut threads = Vec::with_capacity(workers + 1);
     for _ in 0..workers {
@@ -303,17 +311,37 @@ struct Control {
     cancelled: AtomicBool,
     /// The workers must stop (cancelled, or the match limit).
     stop: AtomicBool,
-    /// How many files the emitter has given out.
-    emitted: Mutex<usize>,
-    emitted_changed: Condvar,
+    progress: Mutex<Progress>,
+    progress_changed: Condvar,
     sink: Mutex<Sink>,
+}
+
+/// How far the emitter is. Workers wait on it, so the results that wait in
+/// the emitter stay small.
+#[derive(Debug, Default)]
+struct Progress {
+    /// The files that the emitter has taken (the index of the next one).
+    files: usize,
+    /// The matches that the emitter has given out.
+    matches: usize,
+    /// The matches of the files that wait in the emitter.
+    waiting_matches: usize,
+}
+
+impl Progress {
+    /// A worker must wait before it searches the file at `index`. The next
+    /// file of the emitter never waits, so the search always goes on.
+    fn must_wait(&self, index: usize) -> bool {
+        index >= self.files + MAX_FILES_AHEAD
+            || (index > self.files && self.waiting_matches >= MAX_SEARCH_MATCHES)
+    }
 }
 
 impl Control {
     fn halt(&self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _emitted = lock(&self.emitted);
-        self.emitted_changed.notify_all();
+        let _progress = lock(&self.progress);
+        self.progress_changed.notify_all();
     }
 
     /// Give `event` to the sink, if the search is not cancelled.
@@ -358,19 +386,29 @@ fn worker(work: &Work, control: &Control, sender: &mpsc::Sender<(usize, Outcome)
         let Some(path) = work.files.get(index) else {
             return;
         };
-        {
-            let mut emitted = lock(&control.emitted);
-            while index >= *emitted + MAX_FILES_AHEAD && !control.stop.load(Ordering::SeqCst) {
-                emitted = control
-                    .emitted_changed
-                    .wait(emitted)
+        // The matches that this file can add before the limit, plus one, so
+        // the emitter can tell "exactly at the limit" from "over the limit".
+        // All matches given out are in files before this one.
+        let room = {
+            let mut progress = lock(&control.progress);
+            while progress.must_wait(index) && !control.stop.load(Ordering::SeqCst) {
+                progress = control
+                    .progress_changed
+                    .wait(progress)
                     .unwrap_or_else(PoisonError::into_inner);
             }
-        }
+            MAX_SEARCH_MATCHES + 1 - progress.matches
+        };
         if control.stop.load(Ordering::SeqCst) {
             return;
         }
-        let outcome = search_file(work, path);
+        // A panic (a bug) must not leave a gap in the order: then all later
+        // files would be lost. The file counts as unreadable.
+        let outcome = panic::catch_unwind(AssertUnwindSafe(|| search_file(work, path, room)))
+            .unwrap_or(Outcome::Unreadable);
+        if let Outcome::Found(found) = &outcome {
+            lock(&control.progress).waiting_matches += found.match_count();
+        }
         if sender.send((index, outcome)).is_err() {
             return;
         }
@@ -387,16 +425,18 @@ fn emitter(control: &Control, receiver: &mpsc::Receiver<(usize, Outcome)>) {
         waiting.insert(index, outcome);
         while let Some(outcome) = waiting.remove(&next) {
             next += 1;
-            {
-                *lock(&control.emitted) = next;
-                control.emitted_changed.notify_all();
-            }
             if control.cancelled.load(Ordering::SeqCst) {
                 return;
             }
+            let waited = match &outcome {
+                Outcome::Found(found) => found.match_count(),
+                _ => 0,
+            };
+            if !matches!(outcome, Outcome::Filtered) {
+                summary.files_searched += 1;
+            }
             match outcome {
-                Outcome::Filtered => continue,
-                Outcome::NoMatch => {}
+                Outcome::Filtered | Outcome::NoMatch => {}
                 Outcome::Found(mut found) => {
                     let room = MAX_SEARCH_MATCHES - summary.matches;
                     if found.match_count() > room {
@@ -413,7 +453,13 @@ fn emitter(control: &Control, receiver: &mpsc::Receiver<(usize, Outcome)>) {
                 Outcome::TooLarge => summary.skipped_large += 1,
                 Outcome::Unreadable => summary.unreadable += 1,
             }
-            summary.files_searched += 1;
+            {
+                let mut progress = lock(&control.progress);
+                progress.files = next;
+                progress.matches = summary.matches;
+                progress.waiting_matches -= waited;
+                control.progress_changed.notify_all();
+            }
             if summary.limit_reached {
                 control.halt();
                 break 'receive;
@@ -432,7 +478,8 @@ fn truncate(found: &mut FileMatches, mut count: usize) {
     });
 }
 
-fn search_file(work: &Work, path: &Path) -> Outcome {
+/// Search one file for at most `max_matches` matches.
+fn search_file(work: &Work, path: &Path, max_matches: usize) -> Outcome {
     if !work.filter.allows(path) {
         return Outcome::Filtered;
     }
@@ -445,13 +492,17 @@ fn search_file(work: &Work, path: &Path) -> Outcome {
         Some(text) => text,
         None => {
             let full = work.root.join(path);
-            match std::fs::metadata(&full) {
+            // `stat` first, so a large file is not read at all.
+            match fs::metadata(&full) {
                 Ok(meta) if meta.len() > MAX_SEARCH_FILE_BYTES => return Outcome::TooLarge,
                 Ok(_) => {}
                 Err(_) => return Outcome::Unreadable,
             }
-            let Ok(bytes) = std::fs::read(&full) else {
-                return Outcome::Unreadable;
+            // The file can grow after the `stat`.
+            let bytes = match read_at_most(&full, MAX_SEARCH_FILE_BYTES) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => return Outcome::TooLarge,
+                Err(_) => return Outcome::Unreadable,
             };
             if is_binary(&bytes) {
                 return Outcome::Binary;
@@ -460,9 +511,7 @@ fn search_file(work: &Work, path: &Path) -> Outcome {
             &decoded
         }
     };
-    // One more than the limit, so the emitter can tell "exactly at the
-    // limit" from "over the limit".
-    let lines = line_matches(text, matcher.find_iter(text).take(MAX_SEARCH_MATCHES + 1));
+    let lines = line_matches(text, matcher.find_iter(text).take(max_matches));
     if lines.is_empty() {
         Outcome::NoMatch
     } else {
@@ -471,6 +520,16 @@ fn search_file(work: &Work, path: &Path) -> Outcome {
             lines,
         })
     }
+}
+
+/// The bytes of the file at `path`, or `None` if it has more than `limit`
+/// bytes.
+fn read_at_most(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= limit).then_some(bytes))
 }
 
 /// Group `matches` (byte ranges in `text`, in order) by line.
@@ -510,8 +569,9 @@ fn preview(number: usize, line: &str, first: Range<usize>) -> LineMatch {
             let start = line[..match_start]
                 .char_indices()
                 .rev()
-                .nth(PREVIEW_CHARS_BEFORE_MATCH - 1)
-                .map_or(0, |(at, _)| at);
+                .take(PREVIEW_CHARS_BEFORE_MATCH)
+                .last()
+                .map_or(match_start, |(at, _)| at);
             let end = line[start..]
                 .char_indices()
                 .nth(MAX_PREVIEW_LINE_CHARS)
@@ -552,7 +612,7 @@ impl PathFilter {
 fn glob_set(field: &str) -> Result<Option<GlobSet>, SearchError> {
     let mut builder = GlobSetBuilder::new();
     let mut any = false;
-    for glob in field.split(GLOB_SEPARATOR).map(str::trim) {
+    for glob in split_globs(field).into_iter().map(str::trim) {
         for pattern in patterns(glob) {
             let built = GlobBuilder::new(&pattern)
                 .literal_separator(true)
@@ -575,6 +635,36 @@ fn glob_set(field: &str) -> Result<Option<GlobSet>, SearchError> {
             glob: field.trim().to_string(),
             message: error.kind().to_string(),
         })
+}
+
+/// The globs of one field: split at each [`GLOB_SEPARATOR`] that is not
+/// inside `{}` or `[]` and not escaped with a backslash.
+fn split_globs(field: &str) -> Vec<&str> {
+    let mut globs = Vec::new();
+    let mut start = 0;
+    let mut braces = 0usize;
+    let mut in_class = false;
+    let mut escaped = false;
+    for (at, c) in field.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' => escaped = true,
+            '[' if !in_class => in_class = true,
+            ']' if in_class => in_class = false,
+            '{' if !in_class => braces += 1,
+            '}' if !in_class => braces = braces.saturating_sub(1),
+            GLOB_SEPARATOR if !in_class && braces == 0 => {
+                globs.push(&field[start..at]);
+                start = at + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    globs.push(&field[start..]);
+    globs
 }
 
 /// The `globset` patterns of one glob of the user (rules on

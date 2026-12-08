@@ -991,12 +991,14 @@ the first plan had other rules (owner decision on #105). A bad regex or
 glob gives `SearchError`, and no search starts.
 
 Files that are not searched: larger than `MAX_SEARCH_FILE_BYTES` (20 MB,
-checked with `stat` before the read), binary (`is_binary`: a NUL byte in
+checked with `stat` before the read, and the read stops after 20 MB + 1
+byte, for a file that grew after the `stat`), binary (`is_binary`: a NUL byte in
 the first 8,000 bytes, the F-3 rule of the editor), or not readable (removed
 after the index was made). They are counted in `SearchSummary`, not shown.
 
-Globs (`include`, `exclude`, separated by commas, `globset`): relative to
-the root. A glob with no `/` matches at all depths (`**/` before it). A
+Globs (`include`, `exclude`, separated by commas, `globset`): a comma
+inside `{}` or `[]` does not separate (`*.{md,txt}`). Relative to the
+root. A glob with no `/` matches at all depths (`**/` before it). A
 glob with a `/` (or a leading `/` or `./`) is anchored to the root. A glob
 that matches a folder matches all files in it (`/**` after it); a glob that
 ends with `/` matches folders only. `*` does not match `/`.
@@ -1019,11 +1021,15 @@ Results (`SearchEvent`):
 
 Threads: up to `MAX_SEARCH_THREADS` (8) workers take the files in list
 order and search them in parallel. One emitter thread gives out the
-results in list order (a small buffer; a worker stays at most
-`MAX_FILES_AHEAD` = 1,024 files ahead), so the list does not jump and
-tests are stable. At `MAX_SEARCH_MATCHES` (20,000) the emitter cuts the
-last file at the limit, sets `limit_reached`, and stops the workers. Exactly
-20,000 matches is a complete list.
+results in list order, so the list does not jump and tests are stable.
+The results that wait for a slow file stay small: a worker stays at most
+`MAX_FILES_AHEAD` (1,024) files ahead, and does not start a new file while
+20,000 matches wait (the next file of the emitter never waits). A worker
+keeps at most the matches that are still free under the limit (plus one).
+At `MAX_SEARCH_MATCHES` (20,000) the emitter cuts the last file at the
+limit, sets `limit_reached`, and stops the workers. Exactly 20,000 matches
+is a complete list. A panic in a worker (a bug) counts its file as
+unreadable, so no later file is lost.
 
 Stop: `SearchHandle::stop` (also on drop of the handle). When it returns,
 the sink gets no more events (no `Done` either), and the threads end after
