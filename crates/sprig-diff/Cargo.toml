@@ -1,0 +1,23 @@
+[package]
+name = "sprig-diff"
+description = "Line diff, word diff, gutter marks and diff rows. No gpui."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+imara-diff.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "diff"
+harness = false
