@@ -17,6 +17,8 @@ mod focus_guard_tests;
 #[cfg(test)]
 mod format_flow_tests;
 #[cfg(test)]
+mod git_status_tests;
+#[cfg(test)]
 mod guard_flow_tests;
 #[cfg(test)]
 mod highlight_tests;
@@ -86,6 +88,9 @@ fn main() {
         // FSEvents (W-7, F-5), before the first window. Tests set the fake
         // watcher instead, or none.
         cx.set_global(sprig_ui::FileWatcher::system());
+        // Git (G-1): found in the background; windows show git state when
+        // it is set. Tests set the fake backend instead, or none.
+        sprig_ui::git_store::init_system_git(cx);
         #[cfg(target_os = "macos")]
         terminate::install(cx);
         // The windows of the last session (F-9), then the paths of the

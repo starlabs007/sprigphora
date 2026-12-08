@@ -22,6 +22,10 @@ use crate::watch::{BatchSink, Batcher, DEBOUNCE_WINDOW, FsEvent, Recursion, Watc
 /// `index`, `HEAD` and `refs` (TDD §8.2).
 const GIT_OBJECTS_DIR: &str = "objects";
 
+/// Name of the folder in `.git` that holds the git folders of submodules
+/// (`.git/modules/<name>`, each with its own `objects`).
+const GIT_MODULES_DIR: &str = "modules";
+
 /// Name of the debounce threads, for debuggers and crash logs.
 const THREAD_NAME: &str = "sprig-watch";
 
@@ -153,12 +157,11 @@ impl Window {
         let Ok(relative) = path.strip_prefix(&self.root) else {
             return false;
         };
-        let names: Vec<_> = relative.components().map(|c| c.as_os_str()).collect();
-        let in_objects = names
-            .windows(2)
-            .any(|pair| pair[0] == crate::GIT_DIR_NAME && pair[1] == GIT_OBJECTS_DIR);
-        let too_deep = self.recursion == Recursion::NonRecursive && names.len() > 1;
-        in_objects || too_deep
+        let depth = relative.components().count();
+        let too_deep = self.recursion == Recursion::NonRecursive && depth > 1;
+        // The full path: a watch of a git folder itself (a repository whose
+        // `.git` is outside the workspace, M3) has `.git` above its root.
+        in_git_objects(path) || too_deep
     }
 
     fn finish(mut self) -> Vec<FsEvent> {
@@ -167,6 +170,25 @@ impl Window {
         }
         self.batcher.finish()
     }
+}
+
+/// Whether `path` is in the objects folder of a git folder:
+/// `.git/objects`, or `.git/modules/<name>/objects` of a submodule (also
+/// of a submodule in a submodule).
+fn in_git_objects(path: &Path) -> bool {
+    let names: Vec<_> = path.components().map(|c| c.as_os_str()).collect();
+    names
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| **name == crate::GIT_DIR_NAME)
+        .any(|(ix, _)| {
+            let mut next = ix + 1;
+            while names.get(next).is_some_and(|name| *name == GIT_MODULES_DIR) {
+                // Skip `modules/<name>`.
+                next += 2;
+            }
+            names.get(next).is_some_and(|name| *name == GIT_OBJECTS_DIR)
+        })
 }
 
 fn exists(path: &Path) -> bool {
@@ -246,8 +268,16 @@ mod tests {
             &root.join(".git/objects/ab/cd"),
         ));
         window.add(event(
+            EventKind::Create(CreateKind::File),
+            &root.join(".git/modules/sub/objects/ab/cd"),
+        ));
+        window.add(event(
             EventKind::Modify(ModifyKind::Any),
             &root.join(".git/index"),
+        ));
+        window.add(event(
+            EventKind::Modify(ModifyKind::Any),
+            &root.join(".git/refs/heads/objects"),
         ));
         window.add(Ok(notify::Event::new(EventKind::Other)
             .set_flag(Flag::Rescan)
@@ -259,9 +289,25 @@ mod tests {
                 FsEvent::Removed(root.join("b")),
                 FsEvent::Modified(root.join("c")),
                 FsEvent::Modified(root.join(".git/index")),
+                FsEvent::Modified(root.join(".git/refs/heads/objects")),
                 FsEvent::Rescan(root.join("d")),
             ]
         );
+    }
+
+    #[test]
+    fn a_watch_of_a_git_folder_drops_its_objects() {
+        let root = PathBuf::from("/repo/.git");
+        let mut window = Window::new(root.clone(), Recursion::Recursive);
+        window.add(event(
+            EventKind::Create(CreateKind::File),
+            &root.join("objects/ab/cd"),
+        ));
+        window.add(event(
+            EventKind::Modify(ModifyKind::Any),
+            &root.join("HEAD"),
+        ));
+        assert_eq!(window.finish(), [FsEvent::Modified(root.join("HEAD"))]);
     }
 
     #[test]

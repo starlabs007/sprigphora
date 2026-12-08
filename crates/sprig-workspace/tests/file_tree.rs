@@ -10,7 +10,7 @@ use std::{
 
 use sprig_workspace::{
     FileTree, IgnoredFiles, MAX_RESTORED_FOLDERS, NodeId, NodeKind, TreeSession, Workspace,
-    filter_files, read_folder, read_restored_folders, walk_files,
+    filter_files, find_repo_roots, read_folder, read_restored_folders, walk_files,
 };
 use tempfile::TempDir;
 
@@ -512,4 +512,35 @@ fn tree_never_writes_to_disk() {
     walk_files(&root, IgnoredFiles::Include);
     assert_eq!(disk_state(dir.path()), before);
     assert!(!root.join("new.md").exists());
+}
+
+#[test]
+fn find_repo_roots_finds_nested_repositories_and_submodules() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    for folder in [
+        ".git",
+        "nested/.git",
+        "nested/inner/.git",
+        "ignored/repo/.git",
+    ] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    // A submodule has a `.git` file that points to the git folder.
+    fs::create_dir_all(root.join("docs/sub")).unwrap();
+    fs::write(
+        root.join("docs/sub/.git"),
+        "gitdir: ../../.git/modules/sub\n",
+    )
+    .unwrap();
+    fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
+    fs::create_dir_all(root.join("plain")).unwrap();
+    assert_eq!(
+        find_repo_roots(&root),
+        [
+            root.join("docs/sub"),
+            root.join("nested"),
+            root.join("nested/inner"),
+        ]
+    );
 }

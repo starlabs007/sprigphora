@@ -15,6 +15,7 @@ pub mod editor_commands;
 pub mod file_kind;
 pub mod file_tree;
 pub mod find_bar;
+pub mod git_store;
 pub mod highlighter;
 pub mod images;
 pub mod layout;
@@ -36,6 +37,7 @@ pub use document_view::{
 };
 pub use file_tree::{FileTreeEvent, FileTreeView};
 pub use find_bar::{FindBar, FindBarEvent, FindMemory, FindOption};
+pub use git_store::{Badge, Git, GitStore, GitStoreEvent};
 pub use preview::{PreviewEvent, PreviewView};
 pub use quick_open::{FileIndexModel, QuickOpenEvent, QuickOpenView};
 pub use recent::RecentItems;

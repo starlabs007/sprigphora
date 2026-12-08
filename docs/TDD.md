@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.52 (line and word diff §9.5, #122) |
+| Status | Draft v0.53 (git status in the window §9.4, #123) |
 | Date | 2026-12-08 |
 | Based on | `docs/PRD.md` v0.21 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -910,8 +910,8 @@ Batch handling (W-7, F-5):
 - **Open documents:** each tab whose file an event touches checks the
   disk (§8.3).
 - **Git:** events under `.git/` are not shown in the tree. Changes to
-  `.git/index`, `.git/HEAD` and `.git/refs/**` start a git refresh (§9.4,
-  M3).
+  `.git/index`, `.git/HEAD`, `.git/packed-refs` and `.git/refs/**` start a
+  git refresh; so does any event in a work tree (§9.4).
 
 Measured cost (`sprig-workspace/examples/watch_timing.rs`, release,
 100,000 files in 100 loaded folders): the UI-thread time of a batch is
@@ -1484,16 +1484,83 @@ Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
 
 ### 9.4 Git status in the UI (G-2, G-3, W-6)
 
-`GitStore` (in `sprig-ui`, one per window) keeps the last `RepoStatus` per
-repository. Tree badges, folder dots, the Git panel and the status bar read
-from it. Refresh triggers: file events (§8.2), window focus, and after each
-git write. Refresh rules:
+`GitStore` (`sprig-ui/src/git_store.rs`, one per window, #123) keeps the
+last `RepoStatus` per repository. Tree badges, folder dots, the Git panel
+and the status bar read from it.
 
-- One status job per repository at a time.
-- A trigger while a job runs sets a "dirty" flag. When the job ends, one
-  more job runs. So a burst of events makes at most two jobs.
-- Folder dots: computed from the status list when it arrives (walk up the
-  parent paths), not on each render.
+- **Backend:** the app finds git at start-up on the background executor
+  (§10.2) and sets the `Git` global (a `CliGitBackend`); again when
+  `git.path` changes. No usable git: no global, git features off, the
+  reason in the log (the Git panel shows it, #121 Q3). Tests set
+  `FakeGitBackend`.
+- **Repositories (G-1):** the repository of the workspace folder (its root
+  can be above the folder), the nested repositories and submodules below
+  it, and the repository of each open file outside the workspace (dropped
+  when its last tab closes). Nested ones: `find_repo_roots`
+  (`sprig-workspace`) walks the folders with the ignore rules and takes
+  each folder with a `.git` item, then `discover` checks it. So a
+  repository in an ignored folder (`node_modules/`) is not found. The walk
+  runs when the folder opens and when a `.git` item below it is made,
+  removed or renamed (then the discovery cache is cleared:
+  `GitBackend::clear_discovered`, §10.1).
+- **Refresh triggers:** watch events (§8.2), window focus, a save of a
+  file (`DocumentEvent::Saved`), and after each git write (M4). An event
+  in a work tree refreshes the repository with the deepest root that holds
+  the path. In a git folder only `index`, `HEAD`, `packed-refs` and
+  `refs/**` count (a write through `index.lock` is a rename onto `index`);
+  other files there (`index.lock`, `logs/`) do not. A `Rescan` refreshes
+  each repository at, above or below its folder. A git folder outside the
+  workspace (a workspace inside a repository, an outside file) gets its own
+  recursive watch (`WindowWatches::set_git_dirs`). The watcher drops events
+  in `objects/` of a git folder, also of a submodule
+  (`.git/modules/<name>/objects`).
+- **Refresh rules:** one status job per repository at a time. A trigger
+  while a job runs sets a "dirty" flag; when the job ends, one more job
+  runs. So a burst of events makes at most two jobs.
+- **Background work:** the job runs `status`, compares it with the last
+  one, and computes the marks (badges by full path; folder dots: walk up
+  the parent paths of each changed file to the workspace folder, or to the
+  repository root outside it). An equal status (and equal nested roots)
+  changes nothing and draws nothing (P-8). The UI thread only swaps the new
+  values in; a frame looks up only the rows that it draws.
+- **Badges (#123 Q1, Q2):** a letter at the right of the tree row
+  (`M` modified or type changed, `A` added, `D` deleted, `R` renamed or
+  copied, `U` untracked, `!` conflict) and the file name in the same
+  `git.*` theme color. Order: conflict, then the work-tree change, then the
+  index change. The first entry of a path wins (git lists tracked entries
+  first). A changed submodule is a folder: a dot, no letter. The entry of a
+  nested repository in its parent's status is left out (it has its own
+  status). Folders get a small dot (`git.modified` color) when a file
+  below has changes. Filter results show badges too. No dimming of ignored
+  files in v1.0 (#123 Q4: `--ignored` is slow on large repositories).
+- **Branch (G-3, #123 Q3):** the status bar shows the branch of the active
+  file's repository (else of the workspace repository): the name, then
+  `↑n` and `↓n` for the commits ahead and behind (only the ones that are
+  not 0; no upstream: the name only; the tooltip names the upstream). A
+  detached `HEAD` shows the short commit id (7 hex digits). The title bar
+  shows the branch name of the workspace repository after the breadcrumb,
+  small and dim.
+- **F-11:** git runs with `GIT_OPTIONAL_LOCKS=0` (§10.3), so a status does
+  not write the index, also when a file's time changed but its content did
+  not (a plain `git status` writes the index then). Test:
+  `sprig-git/tests/cli.rs` `status_writes_nothing`.
+
+Measured cost (P-7, `sprig-ui/examples/git_status_timing.rs`, release,
+git 2.43, a repository with 100,000 committed files in 100 folders):
+
+| Changed files | `git status` (background) | Badges and dots (background) | UI thread |
+| --- | --- | --- | --- |
+| 0 | 160 ms | 0.00 ms | 0.00 ms |
+| 100 | 162 ms | 0.06 ms | 0.01 ms |
+| 10,000 | 181 ms | 5.8 ms | 0.21 ms |
+
+The UI-thread time includes the drop of an old status of the same size
+and the badge lookups of 60 rows. The nested-repository walk takes 58 ms
+(background). Goal: UI-thread time < 2 ms.
+
+Known limit: events in ignored folders (a build that writes `target/`)
+also start a status, so a long build runs a status about each 260 ms
+(100 ms debounce + the status) on a repository of this size.
 
 ### 9.5 Diff view (G-7, G-8, G-10)
 
@@ -1604,6 +1671,7 @@ pub trait GitBackend: Send + Sync {
     fn status(&self, repo: &RepoId) -> Result<RepoStatus, GitError>;
     fn blob(&self, repo: &RepoId, rev: BlobRev, path: &Path, max_bytes: u64)
         -> Result<Option<Vec<u8>>, GitError>;
+    fn clear_discovered(&self) {}   // forget cached `discover` results
 }
 ```
 

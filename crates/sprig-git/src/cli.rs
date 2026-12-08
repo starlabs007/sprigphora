@@ -80,13 +80,6 @@ impl CliGitBackend {
         &self.git
     }
 
-    /// Forget all discovery results, for example after a `.git` folder was
-    /// made or deleted. The next [`discover`](GitBackend::discover) asks
-    /// git again.
-    pub fn clear_discovered(&self) {
-        lock(&self.discovered).clear();
-    }
-
     /// Stop the `cat-file` process of `repo`, for example when its window
     /// closes. A later blob starts a new one.
     pub fn forget(&self, repo: &RepoId) {
@@ -233,6 +226,10 @@ impl GitBackend for CliGitBackend {
             command: CAT_FILE,
             source: last_error.expect("at least one attempt"),
         })
+    }
+
+    fn clear_discovered(&self) {
+        lock(&self.discovered).clear();
     }
 }
 

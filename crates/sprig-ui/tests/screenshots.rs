@@ -19,8 +19,11 @@ use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, HeadlessAppContext, WindowAppearance, WindowBounds,
     WindowOptions, px, size,
 };
-use sprig_test_support::golden;
-use sprig_ui::{SettingsStore, SidebarPanel, ThemeStore, ViewMode, WorkspaceView};
+use sprig_git::{
+    AheadBehind, BranchStatus, Change, EntryKind, Head, RepoStatus, StatusEntry, Upstream,
+};
+use sprig_test_support::{FakeGitBackend, golden};
+use sprig_ui::{Git, SettingsStore, SidebarPanel, ThemeStore, ViewMode, WorkspaceView};
 
 /// Window width in points. The test window has a scale factor of 2, so the
 /// image is twice as large in pixels. With the sidebar, the content is
@@ -38,6 +41,9 @@ const SPLIT_WINDOW_HEIGHT: f32 = 1300.;
 /// Window height of the Search panel golden: the panel with its results
 /// is at the top of the sidebar.
 const SEARCH_WINDOW_HEIGHT: f32 = 600.;
+
+/// The folder that the git golden opens, to show a badge in it.
+const GIT_OPEN_FOLDER: &str = "images";
 
 /// The query of the Search panel golden: it is in both fixture files.
 const SEARCH_QUERY: &str = "link";
@@ -216,6 +222,96 @@ fn capture_search(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<im
     Ok(image)
 }
 
+/// The git status of the git golden (#123): one file of each badge kind
+/// that the fixture has room for, a folder dot, and a branch one commit
+/// ahead of its upstream.
+fn git_status() -> RepoStatus {
+    let entry = |path: &str, kind| StatusEntry {
+        path: PathBuf::from(path),
+        kind,
+    };
+    let ordinary = |index, worktree| EntryKind::Ordinary {
+        index,
+        worktree,
+        submodule: None,
+    };
+    RepoStatus {
+        branch: BranchStatus {
+            oid: None,
+            head: Head::Branch("main".into()),
+            upstream: Some(Upstream {
+                name: "origin/main".into(),
+                ahead_behind: Some(AheadBehind {
+                    ahead: 1,
+                    behind: 0,
+                }),
+            }),
+        },
+        entries: vec![
+            entry(
+                "images/sprig.png",
+                ordinary(Change::Added, Change::Unmodified),
+            ),
+            entry(FIXTURE_FILE, ordinary(Change::Unmodified, Change::Modified)),
+            entry(SECOND_TAB_FILE, EntryKind::Untracked),
+        ],
+    }
+}
+
+/// The file tree with git badges and a folder dot, and the branch in the
+/// status bar and the title bar (#123), in the light theme. The fake git
+/// backend gives [`git_status`]; the window keeps it after the capture.
+fn capture_git(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<image::RgbaImage> {
+    let git = Arc::new(FakeGitBackend::new());
+    let repo = git.add_repo(root);
+    git.set_status(&repo, git_status());
+    cx.update(|cx| cx.set_global(Git(git)));
+    let root = root.to_path_buf();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: Default::default(),
+            size: size(px(WINDOW_WIDTH), px(SEARCH_WINDOW_HEIGHT)),
+        })),
+        focus: false,
+        show: false,
+        ..Default::default()
+    };
+    let (handle, view) = cx.update(|cx| {
+        let root = root.clone();
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| WorkspaceView::new(Some(root), window, cx))
+        })
+    })?;
+    let handle: AnyWindowHandle = handle;
+    cx.run_until_parked();
+    cx.update(|cx| ThemeStore::system_appearance_changed(WindowAppearance::Light, cx));
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.open_file(root.join(FIXTURE_FILE), None, cx);
+        })
+    });
+    settle(cx, handle)?;
+    let tree = cx
+        .update(|cx| view.read(cx).file_tree().cloned())
+        .ok_or_else(|| anyhow::anyhow!("no file tree"))?;
+    cx.update(|cx| {
+        tree.update(cx, |tree, cx| {
+            let folder = tree
+                .workspace()
+                .read(cx)
+                .tree()
+                .find(Path::new(GIT_OPEN_FOLDER));
+            if let Some(folder) = folder {
+                tree.expand(folder, cx);
+            }
+        })
+    });
+    settle(cx, handle)?;
+    let image = cx.capture_screenshot(handle)?;
+    cx.update_window(handle, |_, window, _| window.remove_window())?;
+    Ok(image)
+}
+
 fn main() -> ExitCode {
     let golden_dir = repo_path("fixtures/golden");
     let out_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("screenshots");
@@ -286,6 +382,18 @@ fn main() -> ExitCode {
     }
     let name = "search-panel-light";
     let result = capture_search(&mut cx, &root)
+        .map_err(|err| format!("{name}: {err:#}"))
+        .and_then(|image| golden::check(&golden_dir, &out_dir, name, &image));
+    match result {
+        Ok(()) => println!("screenshot {name} ... ok"),
+        Err(err) => {
+            println!("screenshot {name} ... FAILED\n  {err}");
+            failed = true;
+        }
+    }
+    // Last: it sets the git backend of the app.
+    let name = "git-tree-light";
+    let result = capture_git(&mut cx, &root)
         .map_err(|err| format!("{name}: {err:#}"))
         .and_then(|image| golden::check(&golden_dir, &out_dir, name, &image));
     match result {

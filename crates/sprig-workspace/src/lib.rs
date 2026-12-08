@@ -46,7 +46,7 @@ pub use visibility::{
     APPLE_DOUBLE_PREFIX, GIT_DIR_NAME, IgnoredFiles, NEVER_SHOWN_NAMES, is_never_shown,
     is_never_shown_path,
 };
-pub use walk::{filter_files, walk_files};
+pub use walk::{filter_files, find_repo_roots, walk_files};
 pub use watch::{
     BatchSink, Batcher, DEBOUNCE_WINDOW, FsEvent, MAX_BATCH_PATHS, Recursion, WatchHandle, Watcher,
     in_git_dir,

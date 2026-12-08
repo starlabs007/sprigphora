@@ -647,6 +647,39 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{} {word}", group_digits(count))
 }
 
+/// Tree badge of a modified file (issue #123 Q1).
+pub const GIT_BADGE_MODIFIED: &str = "M";
+/// Tree badge of a file added to the index.
+pub const GIT_BADGE_ADDED: &str = "A";
+/// Tree badge of a deleted file.
+pub const GIT_BADGE_DELETED: &str = "D";
+/// Tree badge of a renamed or copied file.
+pub const GIT_BADGE_RENAMED: &str = "R";
+/// Tree badge of a file that git does not track.
+pub const GIT_BADGE_UNTRACKED: &str = "U";
+/// Tree badge of a file with a merge conflict.
+pub const GIT_BADGE_CONFLICT: &str = "!";
+/// The branch text of a detached `HEAD` with no commit id (git gave none).
+pub const GIT_DETACHED: &str = "HEAD";
+
+/// Commits ahead of the upstream, in the status bar (G-3).
+pub fn git_ahead(count: u32) -> String {
+    format!("↑{count}")
+}
+
+/// Commits behind the upstream, in the status bar (G-3).
+pub fn git_behind(count: u32) -> String {
+    format!("↓{count}")
+}
+
+/// Tooltip of the branch in the status bar and the title bar.
+pub fn git_branch_tooltip(upstream: Option<&str>) -> String {
+    match upstream {
+        Some(upstream) => format!("Git branch (upstream {upstream})"),
+        None => "Git branch (no upstream)".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

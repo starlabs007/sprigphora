@@ -514,3 +514,46 @@ fn forget_stops_the_process_and_a_later_blob_starts_one() {
     git.forget(&repo.id());
     assert_eq!(read().as_deref(), Some(&b"a"[..]));
 }
+
+/// The bytes and the modification time of each file below `root`, `.git`
+/// included, by path.
+fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
+    let mut files = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            let meta = entry.metadata().unwrap();
+            if meta.is_dir() {
+                folders.push(path);
+            } else {
+                let modified = meta.modified().unwrap();
+                files.push((path.clone(), std::fs::read(&path).unwrap(), modified));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// F-11 (#123): a status does not write, not even the index. A file whose
+/// modification time changed but whose content did not makes a plain
+/// `git status` write the index; with `GIT_OPTIONAL_LOCKS=0` it does not.
+#[test]
+fn status_writes_nothing() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.init("repo");
+    repo.write("a.md", "a\n")
+        .write("b.md", "b\n")
+        .commit_all("first");
+    repo.write("b.md", "changed\n").write("new.md", "new\n");
+    // Same content, newer modification time: the index entry is stale.
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    repo.write("a.md", "a\n");
+    let before = snapshot(&repo.root);
+    let git = backend();
+    for _ in 0..3 {
+        git.status(&repo.id()).unwrap();
+    }
+    assert_eq!(snapshot(&repo.root), before);
+}

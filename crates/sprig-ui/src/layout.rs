@@ -79,6 +79,10 @@ pub const FIND_STATUS_MIN_WIDTH: f32 = 72.;
 /// Space between the items of the status bar (view mode, cursor, edited).
 pub const STATUS_ITEM_GAP: f32 = 12.;
 
+/// Gap between a small icon and its text (the branch in the status bar
+/// and the title bar).
+pub const ICON_TEXT_GAP: f32 = 4.;
+
 /// Height of one row of the file tree.
 pub const TREE_ROW_HEIGHT: f32 = 24.;
 
@@ -87,6 +91,9 @@ pub const TREE_INDENT: f32 = 12.;
 
 /// Width of the space for the expand arrow in a file tree row.
 pub const TREE_ICON_SIZE: f32 = 12.;
+
+/// Size of the git dot of a folder with changes below it (#123 Q1).
+pub const TREE_GIT_DOT_SIZE: f32 = 6.;
 
 /// Quick Open (T-6): width of the panel. It shrinks in a narrow window.
 pub const QUICK_OPEN_WIDTH: f32 = 560.;

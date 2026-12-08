@@ -4,8 +4,9 @@
 //! watcher of `sprig-test-support`. With no global, nothing is watched.
 //!
 //! [`WindowWatches`] holds the watches of one window: the workspace folder
-//! (recursive), and the folder of each open file outside it (not
-//! recursive, #54 Q2). The batches of all of them come to the window on
+//! (recursive), the folder of each open file outside it (not recursive,
+//! #54 Q2), and the git folders outside the workspace (recursive, M3).
+//! The batches of all of them come to the window on
 //! the UI thread, in order.
 
 use std::{
@@ -50,6 +51,9 @@ pub struct WindowWatches {
     root: Option<WatchHandle>,
     /// By the folder path as the tabs have it.
     folders: HashMap<PathBuf, FolderWatch>,
+    /// Git folders outside the workspace (recursive, M3): a commit or a
+    /// branch switch there refreshes the git status (TDD §9.4).
+    git_dirs: HashMap<PathBuf, WatchHandle>,
     _receive: Task<()>,
 }
 
@@ -78,6 +82,7 @@ impl WindowWatches {
             }),
             root: None,
             folders: HashMap::new(),
+            git_dirs: HashMap::new(),
             _receive: receive,
         }
     }
@@ -104,6 +109,20 @@ impl WindowWatches {
                         _handle: handle,
                     },
                 );
+            }
+        }
+    }
+
+    /// Watch exactly these git folders (and all below them). Watches of
+    /// other git folders stop.
+    pub fn set_git_dirs(&mut self, dirs: HashSet<PathBuf>, cx: &App) {
+        self.git_dirs.retain(|dir, _| dirs.contains(dir));
+        for dir in dirs {
+            if self.git_dirs.contains_key(&dir) {
+                continue;
+            }
+            if let Some(handle) = start(&dir, Recursion::Recursive, &self.sink, cx) {
+                self.git_dirs.insert(dir, handle);
             }
         }
     }

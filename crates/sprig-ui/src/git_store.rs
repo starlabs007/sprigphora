@@ -1,0 +1,894 @@
+//! The git state of a window (G-1, G-2, G-3, W-6, TDD §9.4).
+//!
+//! The app sets the [`Git`] global when it has found a git it can use;
+//! tests set it to `FakeGitBackend`. With no global, git features are off
+//! and the store does nothing.
+//!
+//! [`GitStore`] (one per window) keeps the last status of each repository
+//! of the window: the repository of the workspace, the nested repositories
+//! and submodules below it, and the repository of each open file outside
+//! the workspace. Each status runs on the background executor. One status
+//! job per repository runs at a time; a trigger while it runs makes one
+//! more job when it ends, so a burst of events runs at most two jobs.
+//!
+//! The badges of the file tree and the folder dots are computed on the
+//! background executor when a status arrives, not on each render. A status
+//! that is equal to the last one changes nothing and draws nothing (P-8).
+//!
+//! The store only reads: git runs with `GIT_OPTIONAL_LOCKS=0`, so a status
+//! does not write the index (F-11, TDD §10.3).
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use gpui::{App, AppContext as _, Context, EventEmitter, Global, Task};
+use sprig_git::{
+    BranchStatus, Change, CliGitBackend, EntryKind, FindOptions, GitBackend, GitError, Head,
+    RepoId, RepoInfo, RepoStatus, find_git,
+};
+use sprig_theme::GitColor;
+use sprig_workspace::{FsEvent, GIT_DIR_NAME, find_repo_roots};
+
+use crate::{settings::SettingsStore, strings};
+
+/// The git backend of the app. Not set: git features are off.
+#[derive(Clone)]
+pub struct Git(pub Arc<dyn GitBackend>);
+
+impl Global for Git {}
+
+impl Git {
+    /// The backend, if the app has one.
+    pub fn get(cx: &App) -> Option<Arc<dyn GitBackend>> {
+        cx.try_global::<Self>().map(|git| git.0.clone())
+    }
+}
+
+/// Files in a git folder whose change can change the status: the index,
+/// `HEAD` and the packed refs (TDD §8.2). Each file in `refs/` counts too
+/// ([`GIT_REFS_DIR`]).
+const GIT_STATUS_FILES: &[&str] = &["index", "HEAD", "packed-refs"];
+
+/// The folder of the refs in a git folder: a new commit, a branch switch
+/// or a fetch changes a file in it (ahead and behind).
+const GIT_REFS_DIR: &str = "refs";
+
+/// Hex digits of the commit id of a detached `HEAD`: git's default
+/// abbreviation (`core.abbrev`) in a small repository.
+pub const GIT_SHORT_OID_LEN: usize = 7;
+
+/// The badge of a file in the tree (issue #123 Q1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Badge {
+    /// Changed content or file type.
+    Modified,
+    /// New in the index.
+    Added,
+    /// Deleted.
+    Deleted,
+    /// Renamed or copied.
+    Renamed,
+    /// Not tracked.
+    Untracked,
+    /// Merge conflict.
+    Conflict,
+}
+
+impl Badge {
+    /// The badge of a status entry: a conflict first, then the change in
+    /// the work tree, then the change in the index (issue #123 Q2: what
+    /// the user sees in the file now). `None` for an ignored entry.
+    pub fn of(kind: &EntryKind) -> Option<Self> {
+        let sides = |index: Change, worktree: Change| {
+            Self::of_change(worktree).or_else(|| Self::of_change(index))
+        };
+        match kind {
+            EntryKind::Unmerged { .. } => Some(Self::Conflict),
+            EntryKind::Ordinary {
+                index, worktree, ..
+            }
+            | EntryKind::Renamed {
+                index, worktree, ..
+            } => sides(*index, *worktree),
+            EntryKind::Untracked => Some(Self::Untracked),
+            EntryKind::Ignored => None,
+        }
+    }
+
+    fn of_change(change: Change) -> Option<Self> {
+        match change {
+            Change::Unmodified => None,
+            Change::Modified | Change::TypeChanged => Some(Self::Modified),
+            Change::Added => Some(Self::Added),
+            Change::Deleted => Some(Self::Deleted),
+            Change::Renamed | Change::Copied => Some(Self::Renamed),
+        }
+    }
+
+    /// The letter at the right of the tree row.
+    pub fn letter(self) -> &'static str {
+        match self {
+            Self::Modified => strings::GIT_BADGE_MODIFIED,
+            Self::Added => strings::GIT_BADGE_ADDED,
+            Self::Deleted => strings::GIT_BADGE_DELETED,
+            Self::Renamed => strings::GIT_BADGE_RENAMED,
+            Self::Untracked => strings::GIT_BADGE_UNTRACKED,
+            Self::Conflict => strings::GIT_BADGE_CONFLICT,
+        }
+    }
+
+    /// The theme color of the letter and of the file name.
+    pub fn color(self) -> GitColor {
+        match self {
+            Self::Modified => GitColor::Modified,
+            Self::Added => GitColor::Added,
+            Self::Deleted => GitColor::Deleted,
+            Self::Renamed => GitColor::Renamed,
+            Self::Untracked => GitColor::Untracked,
+            Self::Conflict => GitColor::Conflict,
+        }
+    }
+}
+
+/// The badges and folder dots of one repository, by full path.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RepoMarks {
+    files: HashMap<PathBuf, Badge>,
+    folders: HashSet<PathBuf>,
+}
+
+impl RepoMarks {
+    /// The marks of `status` of the repository at `root`. Folders from the
+    /// parent of each changed file up to `stop` (not `stop` itself) get a
+    /// dot. A changed submodule is a folder: a dot, no badge. Entries at
+    /// one of `nested` (the roots of nested repositories, which have their
+    /// own status) are left out.
+    pub fn new(root: &Path, status: &RepoStatus, stop: &Path, nested: &[PathBuf]) -> Self {
+        let mut marks = Self::default();
+        for entry in &status.entries {
+            let Some(badge) = Badge::of(&entry.kind) else {
+                continue;
+            };
+            let path = root.join(&entry.path);
+            if nested.contains(&path) {
+                continue;
+            }
+            let submodule = match &entry.kind {
+                EntryKind::Ordinary { submodule, .. }
+                | EntryKind::Renamed { submodule, .. }
+                | EntryKind::Unmerged { submodule, .. } => submodule.is_some(),
+                EntryKind::Untracked | EntryKind::Ignored => false,
+            };
+            let first_folder = if submodule {
+                Some(path.as_path())
+            } else {
+                // The first entry of a path wins: git lists the tracked
+                // entries before the untracked ones.
+                marks.files.entry(path.clone()).or_insert(badge);
+                path.parent()
+            };
+            let mut folder = first_folder;
+            while let Some(current) = folder.filter(|f| *f != stop && f.starts_with(stop)) {
+                // The folders above have their dot already.
+                if !marks.folders.insert(current.to_path_buf()) {
+                    break;
+                }
+                folder = current.parent();
+            }
+        }
+        marks
+    }
+
+    /// The badge of the file at `path`.
+    pub fn badge(&self, path: &Path) -> Option<Badge> {
+        self.files.get(path).copied()
+    }
+
+    /// Whether a file below `folder` has changes.
+    pub fn has_dot(&self, folder: &Path) -> bool {
+        self.folders.contains(folder)
+    }
+}
+
+/// Events of the store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitStoreEvent {
+    /// The set of repositories changed: the window watches their git
+    /// folders ([`GitStore::outside_git_dirs`]).
+    ReposChanged,
+}
+
+/// A new status of a repository, made on the background executor.
+struct StatusUpdate {
+    status: Arc<RepoStatus>,
+    marks: Arc<RepoMarks>,
+    nested: Arc<Vec<PathBuf>>,
+}
+
+/// A repository of the window.
+struct Repo {
+    info: RepoInfo,
+    /// The repository of the workspace folder, or one below it.
+    in_workspace: bool,
+    /// The repository of an open file outside the workspace.
+    outside: bool,
+    status: Option<Arc<RepoStatus>>,
+    marks: Arc<RepoMarks>,
+    /// The nested repository roots that `marks` left out.
+    nested: Arc<Vec<PathBuf>>,
+    job: Option<Task<()>>,
+    /// A trigger came while the job ran: run once more when it ends.
+    dirty: bool,
+}
+
+impl Repo {
+    fn new(info: RepoInfo) -> Self {
+        Self {
+            info,
+            in_workspace: false,
+            outside: false,
+            status: None,
+            marks: Arc::default(),
+            nested: Arc::default(),
+            job: None,
+            dirty: false,
+        }
+    }
+}
+
+/// The git state of one window (TDD §9.4).
+pub struct GitStore {
+    workspace_root: Option<PathBuf>,
+    repos: BTreeMap<RepoId, Repo>,
+    /// The folder of each open file outside the workspace, with the
+    /// repository that holds it (`None`: no repository, or not known yet).
+    outside_folders: HashMap<PathBuf, Option<RepoId>>,
+    discover_task: Option<Task<()>>,
+    outside_task: Option<Task<()>>,
+    /// Status jobs started, for tests (P-8: none when nothing changes).
+    jobs_started: usize,
+    _git: gpui::Subscription,
+}
+
+impl EventEmitter<GitStoreEvent> for GitStore {}
+
+impl GitStore {
+    /// A store with no workspace and no repositories. When the app sets or
+    /// changes the [`Git`] global, the store finds its repositories again.
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let git = cx.observe_global::<Git>(|this, cx| this.backend_changed(cx));
+        Self {
+            workspace_root: None,
+            repos: BTreeMap::new(),
+            outside_folders: HashMap::new(),
+            discover_task: None,
+            outside_task: None,
+            jobs_started: 0,
+            _git: git,
+        }
+    }
+
+    /// The workspace folder (canonical) of the window: find its
+    /// repositories.
+    pub fn set_workspace(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.workspace_root = Some(root);
+        self.discover_workspace(false, cx);
+    }
+
+    /// The open files outside the workspace: track their repositories.
+    pub fn set_outside_files(&mut self, files: &[PathBuf], cx: &mut Context<Self>) {
+        let folders: HashSet<PathBuf> = files
+            .iter()
+            .filter_map(|file| file.parent().map(Path::to_path_buf))
+            .collect();
+        self.set_outside_folders(folders, cx);
+    }
+
+    fn set_outside_folders(&mut self, folders: HashSet<PathBuf>, cx: &mut Context<Self>) {
+        let old_len = self.outside_folders.len();
+        self.outside_folders
+            .retain(|folder, _| folders.contains(folder));
+        let new: Vec<PathBuf> = folders
+            .into_iter()
+            .filter(|folder| !self.outside_folders.contains_key(folder))
+            .collect();
+        if new.is_empty() {
+            if self.outside_folders.len() != old_len {
+                self.update_outside_repos(cx);
+            }
+            return;
+        }
+        for folder in &new {
+            self.outside_folders.insert(folder.clone(), None);
+        }
+        self.discover_outside(new, cx);
+    }
+
+    /// Run the status of every repository again (window focus).
+    pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<RepoId> = self.repos.keys().cloned().collect();
+        for id in ids {
+            self.refresh(&id, cx);
+        }
+    }
+
+    /// Run the status of the repository of `path` again (a save).
+    pub fn refresh_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if let Some(id) = self.repo_of(path).map(|repo| repo.info.id.clone()) {
+            self.refresh(&id, cx);
+        }
+    }
+
+    /// A batch of the watcher: run the status of each repository that it
+    /// can change, and find the repositories again if a `.git` came or
+    /// went (TDD §8.2).
+    pub fn apply_batch(&mut self, batch: &[FsEvent], cx: &mut Context<Self>) {
+        let mut refresh: HashSet<RepoId> = HashSet::new();
+        let mut rediscover = false;
+        for event in batch {
+            if let FsEvent::Rescan(folder) = event {
+                refresh.extend(
+                    self.repos
+                        .values()
+                        .filter(|repo| {
+                            let root = repo.info.id.root();
+                            root.starts_with(folder) || folder.starts_with(root)
+                        })
+                        .map(|repo| repo.info.id.clone()),
+                );
+                rediscover |= self.in_workspace(folder);
+                continue;
+            }
+            for path in event.paths() {
+                if let Some(id) = self.git_dir_change(path) {
+                    refresh.insert(id);
+                    continue;
+                }
+                let is_git_item = path.file_name().is_some_and(|name| name == GIT_DIR_NAME);
+                if is_git_item && !matches!(event, FsEvent::Modified(_)) {
+                    rediscover |= self.in_workspace(path);
+                }
+                if path.iter().any(|name| name == GIT_DIR_NAME) {
+                    // Other files of a git folder (`index.lock`, logs).
+                    continue;
+                }
+                if let Some(repo) = self.repo_of(path) {
+                    refresh.insert(repo.info.id.clone());
+                }
+            }
+        }
+        if rediscover {
+            self.discover_workspace(true, cx);
+        }
+        for id in refresh {
+            self.refresh(&id, cx);
+        }
+    }
+
+    /// The repositories of the window, by root.
+    pub fn repos(&self) -> Vec<RepoId> {
+        self.repos.keys().cloned().collect()
+    }
+
+    /// The git folders of the repositories that are not below the
+    /// workspace folder: the window watches them, so that a commit or a
+    /// branch switch refreshes (for example a workspace that is a folder
+    /// inside a repository).
+    pub fn outside_git_dirs(&self) -> HashSet<PathBuf> {
+        self.repos
+            .values()
+            .map(|repo| &repo.info.git_dir)
+            .filter(|dir| !self.in_workspace(dir))
+            .cloned()
+            .collect()
+    }
+
+    /// How many status jobs started (tests).
+    pub fn jobs_started(&self) -> usize {
+        self.jobs_started
+    }
+
+    /// Whether a status job or a discovery runs now (tests).
+    pub fn is_busy(&self) -> bool {
+        self.discover_task.is_some()
+            || self.outside_task.is_some()
+            || self.repos.values().any(|repo| repo.job.is_some())
+    }
+
+    /// The badge of the file at `path` (a full path).
+    pub fn badge(&self, path: &Path) -> Option<Badge> {
+        self.repos.values().find_map(|repo| repo.marks.badge(path))
+    }
+
+    /// Whether a file below the folder at `path` has changes.
+    pub fn has_dot(&self, path: &Path) -> bool {
+        self.repos.values().any(|repo| repo.marks.has_dot(path))
+    }
+
+    /// The branch of the repository of `path`, or of the workspace
+    /// repository if `path` is `None` or in no repository.
+    pub fn branch(&self, path: Option<&Path>) -> Option<&BranchStatus> {
+        let repo = path
+            .and_then(|path| self.repo_of(path))
+            .or_else(|| self.workspace_repo())?;
+        repo.status.as_ref().map(|status| &status.branch)
+    }
+
+    /// The branch of the repository of the workspace folder.
+    pub fn workspace_branch(&self) -> Option<&BranchStatus> {
+        let repo = self.workspace_repo()?;
+        repo.status.as_ref().map(|status| &status.branch)
+    }
+
+    /// The repository that holds the workspace folder.
+    fn workspace_repo(&self) -> Option<&Repo> {
+        self.repo_of(self.workspace_root.as_deref()?)
+    }
+
+    /// The repository with the deepest root that holds `path`.
+    fn repo_of(&self, path: &Path) -> Option<&Repo> {
+        self.repos
+            .values()
+            .filter(|repo| path.starts_with(repo.info.id.root()))
+            .max_by_key(|repo| repo.info.id.root().components().count())
+    }
+
+    fn in_workspace(&self, path: &Path) -> bool {
+        self.workspace_root
+            .as_deref()
+            .is_some_and(|root| path.starts_with(root))
+    }
+
+    /// The repository whose status a change of `path` in its git folder
+    /// can change: the index, `HEAD`, the packed refs or a ref.
+    fn git_dir_change(&self, path: &Path) -> Option<RepoId> {
+        self.repos
+            .values()
+            .filter_map(|repo| Some((repo, path.strip_prefix(&repo.info.git_dir).ok()?)))
+            // A submodule's git folder is inside the git folder of its
+            // parent: the deepest git folder is the one.
+            .max_by_key(|(repo, _)| repo.info.git_dir.components().count())
+            .filter(|(_, relative)| {
+                let mut names = relative.iter();
+                match names.next() {
+                    Some(first) if first == GIT_REFS_DIR => true,
+                    Some(first) => {
+                        names.next().is_none() && GIT_STATUS_FILES.iter().any(|f| first == *f)
+                    }
+                    None => false,
+                }
+            })
+            .map(|(repo, _)| repo.info.id.clone())
+    }
+
+    fn backend_changed(&mut self, cx: &mut Context<Self>) {
+        // Another git: all repositories are found again.
+        for repo in self.repos.values_mut() {
+            repo.job = None;
+            repo.dirty = false;
+        }
+        self.repos.clear();
+        let folders: HashSet<PathBuf> = self.outside_folders.drain().map(|(f, _)| f).collect();
+        self.outside_task = None;
+        cx.emit(GitStoreEvent::ReposChanged);
+        cx.notify();
+        self.discover_workspace(false, cx);
+        self.set_outside_folders(folders, cx);
+    }
+
+    /// Find the repository of the workspace and the ones below it, on the
+    /// background executor. `again`: forget the cached results first.
+    fn discover_workspace(&mut self, again: bool, cx: &mut Context<Self>) {
+        let (Some(backend), Some(root)) = (Git::get(cx), self.workspace_root.clone()) else {
+            return;
+        };
+        let found = cx.background_spawn(async move {
+            if again {
+                backend.clear_discovered();
+            }
+            let mut found: Vec<RepoInfo> = Vec::new();
+            let folders = std::iter::once(root.clone()).chain(find_repo_roots(&root));
+            for folder in folders {
+                match backend.discover(&folder) {
+                    Ok(Some(info)) if !found.iter().any(|f| f.id == info.id) => found.push(info),
+                    Ok(_) => {}
+                    Err(err) => log_error(&folder, &err),
+                }
+            }
+            found
+        });
+        self.discover_task = Some(cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |this, cx| {
+                this.discover_task = None;
+                this.set_workspace_repos(found, cx);
+            });
+        }));
+    }
+
+    fn set_workspace_repos(&mut self, found: Vec<RepoInfo>, cx: &mut Context<Self>) {
+        let ids: HashSet<&RepoId> = found.iter().map(|info| &info.id).collect();
+        for repo in self.repos.values_mut() {
+            repo.in_workspace = ids.contains(&repo.info.id);
+        }
+        let mut new = Vec::new();
+        for info in found {
+            let id = info.id.clone();
+            let repo = self.repos.entry(id.clone()).or_insert_with(|| {
+                new.push(id);
+                Repo::new(info)
+            });
+            repo.in_workspace = true;
+        }
+        self.repos_changed(new, cx);
+    }
+
+    /// Find the repositories of the outside folders `folders`.
+    fn discover_outside(&mut self, folders: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(backend) = Git::get(cx) else {
+            return;
+        };
+        let found = cx.background_spawn(async move {
+            folders
+                .into_iter()
+                .map(|folder| {
+                    let info = backend
+                        .discover(&folder)
+                        .inspect_err(|err| log_error(&folder, err))
+                        .ok()
+                        .flatten();
+                    (folder, info)
+                })
+                .collect::<Vec<_>>()
+        });
+        let previous = self.outside_task.take();
+        self.outside_task = Some(cx.spawn(async move |this, cx| {
+            // Discoveries end in order.
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let found = found.await;
+            let _ = this.update(cx, |this, cx| {
+                this.outside_task = None;
+                for (folder, info) in found {
+                    // The tab may have closed meanwhile.
+                    let Some(slot) = this.outside_folders.get_mut(&folder) else {
+                        continue;
+                    };
+                    if let Some(info) = info {
+                        *slot = Some(info.id.clone());
+                        this.repos
+                            .entry(info.id.clone())
+                            .or_insert_with(|| Repo::new(info));
+                    }
+                }
+                this.update_outside_repos(cx);
+            });
+        }));
+    }
+
+    /// Mark the repositories of the outside folders, and drop the ones that
+    /// no open file and no workspace needs.
+    fn update_outside_repos(&mut self, cx: &mut Context<Self>) {
+        let needed: HashSet<&RepoId> = self.outside_folders.values().flatten().collect();
+        let mut new = Vec::new();
+        for repo in self.repos.values_mut() {
+            let outside = needed.contains(&repo.info.id);
+            if outside && !repo.outside && !repo.in_workspace && repo.status.is_none() {
+                new.push(repo.info.id.clone());
+            }
+            repo.outside = outside;
+        }
+        self.repos_changed(new, cx);
+    }
+
+    /// Drop the repositories that nothing needs, and run the status of the
+    /// `new` ones.
+    fn repos_changed(&mut self, new: Vec<RepoId>, cx: &mut Context<Self>) {
+        let before = self.repos.len();
+        self.repos
+            .retain(|_, repo| repo.in_workspace || repo.outside);
+        if self.repos.len() != before || !new.is_empty() {
+            cx.emit(GitStoreEvent::ReposChanged);
+            cx.notify();
+        }
+        for id in new {
+            self.refresh(&id, cx);
+        }
+    }
+
+    /// Run the status of `id`, or once more after the running job.
+    fn refresh(&mut self, id: &RepoId, cx: &mut Context<Self>) {
+        let Some(backend) = Git::get(cx) else {
+            return;
+        };
+        let stop = match &self.workspace_root {
+            Some(root) if id.root().starts_with(root) => root.clone(),
+            _ => id.root().to_path_buf(),
+        };
+        let nested: Vec<PathBuf> = self
+            .repos
+            .keys()
+            .filter(|other| *other != id && other.root().starts_with(id.root()))
+            .map(|other| other.root().to_path_buf())
+            .collect();
+        let Some(repo) = self.repos.get_mut(id) else {
+            return;
+        };
+        if repo.job.is_some() {
+            repo.dirty = true;
+            return;
+        }
+        self.jobs_started += 1;
+        let id = id.clone();
+        let previous = repo.status.clone().zip(Some(repo.nested.clone()));
+        let status = cx.background_spawn({
+            let id = id.clone();
+            async move {
+                let status = backend.status(&id)?;
+                // P-7, P-8: the compare (as long as the status list) and the
+                // marks run here, not on the UI thread.
+                if previous
+                    .as_ref()
+                    .is_some_and(|(old, old_nested)| **old == status && **old_nested == nested)
+                {
+                    return Ok(None);
+                }
+                let marks = RepoMarks::new(id.root(), &status, &stop, &nested);
+                Ok::<_, GitError>(Some(StatusUpdate {
+                    status: Arc::new(status),
+                    marks: Arc::new(marks),
+                    nested: Arc::new(nested),
+                }))
+            }
+        });
+        repo.job = Some(cx.spawn(async move |this, cx| {
+            let result = status.await;
+            let _ = this.update(cx, |this, cx| this.status_done(&id, result, cx));
+        }));
+    }
+
+    fn status_done(
+        &mut self,
+        id: &RepoId,
+        result: Result<Option<StatusUpdate>, GitError>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.repos.get_mut(id) else {
+            return;
+        };
+        repo.job = None;
+        match result {
+            // P-8: an equal status draws nothing.
+            Ok(None) => {}
+            Ok(Some(update)) => {
+                repo.status = Some(update.status);
+                repo.marks = update.marks;
+                repo.nested = update.nested;
+                cx.notify();
+            }
+            Err(err) => {
+                log_error(id.root(), &err);
+                if repo.status.take().is_some() {
+                    repo.marks = Arc::default();
+                    cx.notify();
+                }
+            }
+        }
+        if std::mem::take(&mut repo.dirty) {
+            self.refresh(id, cx);
+        }
+    }
+}
+
+/// Find git on the background executor (the login shell can take up to
+/// 2 s, TDD §10.2) and set the [`Git`] global; find it again when the
+/// `git.path` setting changes. With no usable git, git features are off
+/// and the log has the reason (the Git panel shows it, #121 Q3).
+pub fn init_system_git(cx: &mut App) {
+    let setting = SettingsStore::global(cx).settings().git.path.clone();
+    find_system_git(setting.clone(), cx);
+    let mut last = setting;
+    cx.observe_global::<SettingsStore>(move |cx| {
+        let setting = SettingsStore::global(cx).settings().git.path.clone();
+        if setting != last {
+            last = setting.clone();
+            find_system_git(setting, cx);
+        }
+    })
+    .detach();
+}
+
+fn find_system_git(setting: Option<PathBuf>, cx: &mut App) {
+    let found = cx.background_spawn(async move { find_git(&FindOptions::new(setting)) });
+    cx.spawn(async move |cx| {
+        let found = found.await;
+        cx.update(|cx| match found {
+            Ok(exe) => {
+                tracing::info!(path = %exe.path.display(), version = %exe.version, "git");
+                cx.set_global(Git(Arc::new(CliGitBackend::new(exe))));
+            }
+            Err(reason) => {
+                tracing::warn!("git features are off: {reason}");
+                if cx.has_global::<Git>() {
+                    cx.remove_global::<Git>();
+                }
+            }
+        });
+    })
+    .detach();
+}
+
+fn log_error(path: &Path, err: &GitError) {
+    tracing::warn!(path = %path.display(), "git: {err}");
+}
+
+/// The branch as the status bar shows it (G-3): the branch name, then
+/// commits ahead and behind the upstream (only the ones that are not 0).
+/// A detached `HEAD` shows its short commit id.
+pub fn branch_status_text(branch: &BranchStatus) -> String {
+    let mut text = branch_name_text(branch);
+    let ahead_behind = branch
+        .upstream
+        .as_ref()
+        .and_then(|upstream| upstream.ahead_behind);
+    if let Some(counts) = ahead_behind {
+        if counts.ahead > 0 {
+            text.push(' ');
+            text.push_str(&strings::git_ahead(counts.ahead));
+        }
+        if counts.behind > 0 {
+            text.push(' ');
+            text.push_str(&strings::git_behind(counts.behind));
+        }
+    }
+    text
+}
+
+/// The branch name, or the short commit id of a detached `HEAD`, as the
+/// title bar shows it.
+pub fn branch_name_text(branch: &BranchStatus) -> String {
+    match &branch.head {
+        Head::Branch(name) => name.clone(),
+        Head::Detached => branch.oid.as_deref().map_or_else(
+            || strings::GIT_DETACHED.to_owned(),
+            |oid| oid.chars().take(GIT_SHORT_OID_LEN).collect(),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sprig_git::{AheadBehind, Conflict, StatusEntry, SubmoduleState, Upstream};
+
+    use super::*;
+
+    fn entry(path: &str, kind: EntryKind) -> StatusEntry {
+        StatusEntry {
+            path: PathBuf::from(path),
+            kind,
+        }
+    }
+
+    fn ordinary(index: Change, worktree: Change) -> EntryKind {
+        EntryKind::Ordinary {
+            index,
+            worktree,
+            submodule: None,
+        }
+    }
+
+    #[test]
+    fn badge_puts_conflict_then_work_tree_then_index() {
+        let conflict = EntryKind::Unmerged {
+            conflict: Conflict::BothModified,
+            submodule: None,
+        };
+        assert_eq!(Badge::of(&conflict), Some(Badge::Conflict));
+        assert_eq!(
+            Badge::of(&ordinary(Change::Added, Change::Modified)),
+            Some(Badge::Modified)
+        );
+        assert_eq!(
+            Badge::of(&ordinary(Change::Added, Change::Unmodified)),
+            Some(Badge::Added)
+        );
+        assert_eq!(
+            Badge::of(&ordinary(Change::Unmodified, Change::Deleted)),
+            Some(Badge::Deleted)
+        );
+        assert_eq!(
+            Badge::of(&ordinary(Change::TypeChanged, Change::Unmodified)),
+            Some(Badge::Modified)
+        );
+        let renamed = EntryKind::Renamed {
+            index: Change::Renamed,
+            worktree: Change::Unmodified,
+            from: PathBuf::from("old.md"),
+            score: 100,
+            submodule: None,
+        };
+        assert_eq!(Badge::of(&renamed), Some(Badge::Renamed));
+        assert_eq!(Badge::of(&EntryKind::Untracked), Some(Badge::Untracked));
+        assert_eq!(Badge::of(&EntryKind::Ignored), None);
+    }
+
+    #[test]
+    fn marks_give_badges_and_dots_up_to_the_stop_folder() {
+        let workspace = Path::new("/w");
+        let root = Path::new("/w/repo");
+        let status = RepoStatus {
+            entries: vec![
+                entry("docs/a/new.md", EntryKind::Untracked),
+                entry("docs/b.md", ordinary(Change::Unmodified, Change::Modified)),
+                entry("top.md", ordinary(Change::Added, Change::Unmodified)),
+                entry(
+                    "sub",
+                    EntryKind::Ordinary {
+                        index: Change::Unmodified,
+                        worktree: Change::Modified,
+                        submodule: Some(SubmoduleState {
+                            commit_changed: true,
+                            tracked_changes: false,
+                            untracked_changes: false,
+                        }),
+                    },
+                ),
+                entry("nested", EntryKind::Untracked),
+            ],
+            ..RepoStatus::default()
+        };
+        let nested = [PathBuf::from("/w/repo/nested")];
+        let marks = RepoMarks::new(root, &status, workspace, &nested);
+        assert_eq!(
+            marks.badge(Path::new("/w/repo/docs/a/new.md")),
+            Some(Badge::Untracked)
+        );
+        assert_eq!(
+            marks.badge(Path::new("/w/repo/docs/b.md")),
+            Some(Badge::Modified)
+        );
+        assert_eq!(marks.badge(Path::new("/w/repo/top.md")), Some(Badge::Added));
+        // A submodule is a folder: a dot, no badge.
+        assert_eq!(marks.badge(Path::new("/w/repo/sub")), None);
+        assert!(marks.has_dot(Path::new("/w/repo/sub")));
+        // A nested repository has its own status.
+        assert_eq!(marks.badge(Path::new("/w/repo/nested")), None);
+        let mut folders: Vec<_> = marks.folders.iter().cloned().collect();
+        folders.sort();
+        assert_eq!(
+            folders,
+            ["/w/repo", "/w/repo/docs", "/w/repo/docs/a", "/w/repo/sub"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn branch_texts() {
+        let mut branch = BranchStatus {
+            oid: Some("0123456789abcdef".into()),
+            head: Head::Branch("main".into()),
+            upstream: None,
+        };
+        assert_eq!(branch_status_text(&branch), "main");
+        branch.upstream = Some(Upstream {
+            name: "origin/main".into(),
+            ahead_behind: Some(AheadBehind {
+                ahead: 2,
+                behind: 0,
+            }),
+        });
+        assert_eq!(branch_status_text(&branch), "main ↑2");
+        branch.upstream.as_mut().unwrap().ahead_behind = Some(AheadBehind {
+            ahead: 1,
+            behind: 3,
+        });
+        assert_eq!(branch_status_text(&branch), "main ↑1 ↓3");
+        assert_eq!(branch_name_text(&branch), "main");
+        branch.head = Head::Detached;
+        assert_eq!(branch_status_text(&branch), "0123456 ↑1 ↓3");
+        assert_eq!(branch_name_text(&branch), "0123456");
+    }
+}

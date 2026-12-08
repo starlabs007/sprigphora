@@ -12,7 +12,7 @@ use std::{
 use crate::{
     sort::natural_cmp,
     tree::{NodeKind, kind_of},
-    visibility::{IgnoredFiles, is_never_shown},
+    visibility::{GIT_DIR_NAME, IgnoredFiles, is_never_shown},
 };
 
 /// All files below `root`, as paths relative to `root`, in no fixed
@@ -80,6 +80,37 @@ fn walk(root: &Path, ignored: IgnoredFiles, targets: Option<Arc<Vec<PathBuf>>>) 
         })
         .filter_map(|entry| Some(entry.path().strip_prefix(root).ok()?.to_path_buf()))
         .collect()
+}
+
+/// The folders below `root` (not `root` itself) that hold a `.git` item:
+/// the roots of nested repositories and submodules (G-1), sorted. The walk
+/// uses the ignore rules, as the file index does, so a repository in an
+/// ignored folder (for example in `node_modules/`) is not found. It goes
+/// into nested repositories too (a submodule of a submodule).
+///
+/// This does blocking file I/O: call it on a background thread.
+pub fn find_repo_roots(root: &Path) -> Vec<PathBuf> {
+    let mut builder = ignore::WalkBuilder::new(root);
+    builder
+        .standard_filters(false)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .ignore(true)
+        .parents(true)
+        .filter_entry(|entry| {
+            // Only folders can hold a repository.
+            !is_never_shown(entry.file_name()) && entry.file_type().is_some_and(|t| t.is_dir())
+        });
+    let mut roots: Vec<PathBuf> = builder
+        .build()
+        .flatten()
+        .filter(|entry| entry.depth() > 0)
+        .map(ignore::DirEntry::into_path)
+        .filter(|folder| folder.join(GIT_DIR_NAME).symlink_metadata().is_ok())
+        .collect();
+    roots.sort_unstable();
+    roots
 }
 
 /// The files whose name contains `query`, without case, in path order
