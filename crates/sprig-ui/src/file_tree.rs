@@ -117,6 +117,15 @@ pub struct FileTreeView {
 
 impl EventEmitter<FileTreeEvent> for FileTreeView {}
 
+impl FileTreeView {
+    /// Whether a part of the tree has the focus: the filter field or the
+    /// list. The list check reads the last frame.
+    pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.filter_input.focus_handle(cx).is_focused(window)
+            || self.focus_handle.contains_focused(window, cx)
+    }
+}
+
 impl Focusable for FileTreeView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()

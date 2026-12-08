@@ -41,6 +41,8 @@ mod session_flow_tests;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
+mod sidebar_focus_tests;
+#[cfg(test)]
 mod split_flow_tests;
 #[cfg(test)]
 mod tab_flow_tests;

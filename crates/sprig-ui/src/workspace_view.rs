@@ -1411,6 +1411,17 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Whether a panel of the sidebar (file tree or Search) has the focus.
+    fn sidebar_contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.file_tree
+            .as_ref()
+            .is_some_and(|tree| tree.read(cx).contains_focus(window, cx))
+            || self
+                .search_panel
+                .as_ref()
+                .is_some_and(|panel| panel.read(cx).contains_focus(window, cx))
+    }
+
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.set_sidebar_visible(!self.sidebar_visible, cx);
     }
@@ -1999,11 +2010,16 @@ impl Render for WorkspaceView {
             Some(document.entity_id()) != active
                 && document.focus_handle(cx).contains_focused(window, cx)
         });
+        // A hidden sidebar does not draw either (#115): with the focus in
+        // it, a second ⌘B would reach no view.
+        let sidebar_focus_hidden = !self.sidebar_visible && self.sidebar_contains_focus(window, cx);
         let quick_open_focused = self
             .quick_open
             .as_ref()
             .is_some_and(|panel| panel.read(cx).input().focus_handle(cx).is_focused(window));
-        if (std::mem::take(&mut self.focus_active) || focus_hidden) && !quick_open_focused {
+        if (std::mem::take(&mut self.focus_active) || focus_hidden || sidebar_focus_hidden)
+            && !quick_open_focused
+        {
             match self.active_document.clone() {
                 Some(document) => document.update(cx, |d, cx| d.focus(window, cx)),
                 // No tab is left: keep the keys (⌘⇧T) in this window.
