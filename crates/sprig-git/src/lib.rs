@@ -60,6 +60,11 @@ pub trait GitBackend: Send + Sync {
         path: &Path,
         max_bytes: u64,
     ) -> Result<Option<Vec<u8>>, GitError>;
+
+    /// Forget all cached [`discover`](Self::discover) results, for example
+    /// after a `.git` folder was made or deleted. The next `discover` asks
+    /// again. Backends with no cache do nothing.
+    fn clear_discovered(&self) {}
 }
 
 /// A git command failed.

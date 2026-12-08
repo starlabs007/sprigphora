@@ -30,6 +30,8 @@ icon_assets!(
         ReplaceAll,
         // Save buttons (F-4, #54).
         Save,
+        // Branch in the status bar (G-3, #123).
+        GitBranch,
     ]
 );
 
@@ -96,9 +98,11 @@ pub mod icons {
     pub const SAVE: IconName = IconName::Save;
     /// Search panel: show or hide the include and exclude fields (#106 Q2).
     pub const SEARCH_FILTERS: IconName = IconName::Ellipsis;
+    /// Branch in the status bar (G-3, #123).
+    pub const GIT_BRANCH: IconName = IconName::GitBranch;
 
     /// All of them, for the test.
-    pub const ALL: [IconName; 28] = [
+    pub const ALL: [IconName; 29] = [
         ALERT_NOTE,
         ALERT_TIP,
         ALERT_IMPORTANT,
@@ -127,6 +131,7 @@ pub mod icons {
         FIND_CLOSE,
         SAVE,
         SEARCH_FILTERS,
+        GIT_BRANCH,
     ];
 }
 

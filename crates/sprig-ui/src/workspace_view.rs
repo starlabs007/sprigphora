@@ -42,6 +42,7 @@ use crate::{
     },
     file_tree::{FileTreeEvent, FileTreeView},
     find_bar::FindMemory,
+    git_store::{GitStore, GitStoreEvent, branch_status_text},
     layout,
     preview::PreviewView,
     quick_open::{FileIndexModel, QuickOpenEvent, QuickOpenView},
@@ -209,6 +210,8 @@ pub struct WorkspaceView {
     /// The watches of the workspace folder and of the folders of open
     /// files outside it (W-7, F-5).
     watches: WindowWatches,
+    /// The git state of the window (TDD §9.4).
+    git: Entity<GitStore>,
     /// The next frame focuses the active document (a tab became active).
     focus_active: bool,
     /// The next frame scrolls the tab bar to the active tab.
@@ -243,8 +246,15 @@ impl WorkspaceView {
             if window.is_window_active() {
                 cx.set_global(LastActiveWorkspace(Some(window.window_handle())));
                 this.publish_menu_checks(cx);
+                // Another app (a terminal) may have changed the repository
+                // (TDD §9.4).
+                this.git.update(cx, |git, cx| git.refresh_all(cx));
             }
         });
+        let git = cx.new(GitStore::new);
+        let git_events = cx.subscribe(&git, Self::on_git_event);
+        // Branch and ahead/behind show in the status bar.
+        let git_changed = cx.observe(&git, |_, _, cx| cx.notify());
         // The focused element is gone (it does not draw any more, or it is
         // an element of another window): keys and menu checks would go to
         // the window root, which has none of our actions (#118). Take the
@@ -302,6 +312,7 @@ impl WorkspaceView {
             scroll_sync_setting: scroll_sync,
             zoom: Zoom::default(),
             watches: WindowWatches::new(cx, Self::on_watch_batch),
+            git,
             focus_active: false,
             reveal_active: false,
             sidebar_visible: true,
@@ -319,6 +330,8 @@ impl WorkspaceView {
                 appearance,
                 bounds,
                 drop_window,
+                git_events,
+                git_changed,
             ],
         };
         // A new window comes to the front.
@@ -348,7 +361,13 @@ impl WorkspaceView {
             *workspace.state_mut() = tabs;
             workspace
         });
-        let file_tree = cx.new(|cx| FileTreeView::new(workspace.clone(), window, cx));
+        let git = self.git.clone();
+        let file_tree = cx.new(|cx| {
+            let mut tree = FileTreeView::new(workspace.clone(), window, cx);
+            tree.set_git_store(git.clone(), cx);
+            tree
+        });
+        git.update(cx, |git, cx| git.set_workspace(root.clone(), cx));
         cx.subscribe(&file_tree, Self::on_file_tree_event).detach();
         // The tree state is part of the session (#88).
         cx.observe(&file_tree, |_, _, cx| cx.notify()).detach();
@@ -371,6 +390,17 @@ impl WorkspaceView {
     /// The workspace model of this window, if a folder is open.
     pub fn workspace(&self) -> Option<&Entity<Workspace>> {
         self.workspace.as_ref()
+    }
+
+    /// The git state of the window.
+    pub fn git(&self) -> &Entity<GitStore> {
+        &self.git
+    }
+
+    fn on_git_event(&mut self, _: Entity<GitStore>, event: &GitStoreEvent, cx: &mut Context<Self>) {
+        let GitStoreEvent::ReposChanged = event;
+        let dirs = self.git.read(cx).outside_git_dirs();
+        self.watches.set_git_dirs(dirs, cx);
     }
 
     /// The file tree of this window, if a folder is open.
@@ -614,6 +644,8 @@ impl WorkspaceView {
                 if SettingsStore::global(cx).is_settings_file(path) {
                     SettingsStore::reload(cx).detach();
                 }
+                // A save in a tracked file changes its status (TDD §9.4).
+                self.git.update(cx, |git, cx| git.refresh_path(path, cx));
             }
             // Save As: the user agreed to replace a file that another tab
             // shows (#46 Q3), so that tab closes. It does not go on the
@@ -764,15 +796,21 @@ impl WorkspaceView {
     /// A watch stops when the last tab of its folder closes.
     fn watch_outside_folders(&mut self, cx: &mut Context<Self>) {
         let root = self.root.clone();
-        let folders = self
+        let files: Vec<PathBuf> = self
             .state(cx)
             .into_iter()
             .flat_map(WorkspaceState::tabs)
-            .filter_map(|tab| tab.path.as_deref())
+            .filter_map(|tab| tab.path.clone())
             .filter(|path| root.as_deref().is_none_or(|root| !path.starts_with(root)))
+            .collect();
+        let folders = files
+            .iter()
             .filter_map(|path| path.parent().map(Path::to_path_buf))
             .collect();
         self.watches.set_folders(folders, cx);
+        // The repositories of these files show their branch (G-1).
+        self.git
+            .update(cx, |git, cx| git.set_outside_files(&files, cx));
     }
 
     /// A batch of the watcher: the tree and the file index follow it (W-7),
@@ -803,6 +841,7 @@ impl WorkspaceView {
                 panel.update(cx, |panel, cx| panel.files_changed(targets, cx));
             }
         }
+        self.git.update(cx, |git, cx| git.apply_batch(&batch, cx));
         if let Some(tree) = &self.file_tree {
             tree.update(cx, |tree, cx| tree.apply_batch(batch, cx));
         }
@@ -1604,6 +1643,41 @@ impl WorkspaceView {
         )
     }
 
+    /// The branch of the active file's repository (else of the workspace
+    /// repository), with commits ahead and behind, as the status bar shows
+    /// it (G-3).
+    pub fn status_branch(&self, cx: &App) -> Option<String> {
+        self.status_branch_status(cx).map(branch_status_text)
+    }
+
+    fn status_branch_status<'a>(&self, cx: &'a App) -> Option<&'a sprig_git::BranchStatus> {
+        let path = self
+            .active_document
+            .as_ref()
+            .and_then(|document| document.read(cx).path().map(Path::to_path_buf));
+        self.git.read(cx).branch(path.as_deref())
+    }
+
+    fn render_status_branch(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let branch = self.status_branch_status(cx)?;
+        let text = branch_status_text(branch);
+        let tooltip = strings::git_branch_tooltip(
+            branch
+                .upstream
+                .as_ref()
+                .map(|upstream| upstream.name.as_str()),
+        );
+        Some(
+            h_flex()
+                .id("git-branch")
+                .debug_selector(|| "git-branch".into())
+                .gap(px(layout::ICON_TEXT_GAP))
+                .child(Icon::new(icons::GIT_BRANCH).xsmall())
+                .child(text)
+                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
+        )
+    }
+
     fn render_sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let switch = h_flex()
@@ -1942,6 +2016,7 @@ impl WorkspaceView {
             .left(
                 h_flex()
                     .gap(px(layout::STATUS_ITEM_GAP))
+                    .children(self.render_status_branch(cx))
                     .child(div().id("view-mode").child(mode.label()))
                     .when_some(cursor, |bar, cursor| {
                         bar.child(div().id("cursor-position").child(cursor))

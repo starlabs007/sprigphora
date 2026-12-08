@@ -18,6 +18,9 @@
 //! one task on the background executor and adds them to the tree on the UI
 //! thread, parents first.
 //!
+//! Git badges and folder dots (G-2, #123) come from the [`GitStore`] of the
+//! window: the tree only looks them up for the rows that it draws.
+//!
 //! The tree never writes to disk (F-11).
 
 use std::{
@@ -46,8 +49,11 @@ use sprig_workspace::{
 
 use crate::{
     actions::{CollapseSelected, ExpandSelected, OpenSelected, SelectNext, SelectPrevious},
+    git_store::{Badge, GitStore},
     layout, strings,
+    theme::{ThemeStore, hsla},
 };
+use sprig_theme::Theme;
 
 /// Key context of the file tree, for its key bindings (K-4).
 pub const KEY_CONTEXT: &str = "FileTree";
@@ -112,6 +118,8 @@ pub struct FileTreeView {
     /// when it ends.
     stale_reads: HashSet<NodeId>,
     restore: Option<Restore>,
+    /// The git state of the window: badges and folder dots.
+    git: Option<Entity<GitStore>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -159,11 +167,34 @@ impl FileTreeView {
             batch_task: None,
             stale_reads: HashSet::new(),
             restore: None,
+            git: None,
             _subscriptions: subscriptions,
         };
         let root = this.workspace.read(cx).tree().root();
         this.expand(root, cx);
         this
+    }
+
+    /// Show the badges and folder dots of `git`, and draw again when they
+    /// change.
+    pub fn set_git_store(&mut self, git: Entity<GitStore>, cx: &mut Context<Self>) {
+        self._subscriptions
+            .push(cx.observe(&git, |_, _, cx| cx.notify()));
+        self.git = Some(git);
+        cx.notify();
+    }
+
+    /// The git badge of the file at `path` (a full path), as the tree
+    /// shows it.
+    pub fn badge(&self, path: &Path, cx: &App) -> Option<Badge> {
+        self.git.as_ref()?.read(cx).badge(path)
+    }
+
+    /// Whether the folder at `path` (a full path) shows a git dot.
+    pub fn has_dot(&self, path: &Path, cx: &App) -> bool {
+        self.git
+            .as_ref()
+            .is_some_and(|git| git.read(cx).has_dot(path))
     }
 
     /// The workspace of this tree.
@@ -794,10 +825,15 @@ impl FileTreeView {
     ) -> Vec<gpui::AnyElement> {
         let theme = cx.theme();
         let tree = self.workspace.read(cx).tree();
+        let git = self.git.as_ref().map(|git| git.read(cx));
+        let colors = ThemeStore::global(cx).theme();
         range
             .filter_map(|ix| {
                 let row = self.rows.get(ix)?;
                 let node = tree.node(row.id)?;
+                let mark = git
+                    .zip(tree.path(row.id))
+                    .and_then(|(git, path)| git_mark(git, colors, &path, node.is_folder()));
                 let expanded = self.expanded.contains(&row.id);
                 let (chevron, icon) = match (node.is_folder(), expanded) {
                     (true, true) => (Some(IconName::ChevronDown), IconName::FolderOpen),
@@ -817,8 +853,12 @@ impl FileTreeView {
                         .child(
                             div()
                                 .truncate()
+                                .when_some(mark.and_then(GitMark::name_color), |name, color| {
+                                    name.text_color(color)
+                                })
                                 .child(SharedString::from(node.name_lossy().into_owned())),
                         )
+                        .children(mark.map(GitMark::render))
                         .into_any_element(),
                 )
             })
@@ -834,9 +874,13 @@ impl FileTreeView {
             return Vec::new();
         };
         let muted = cx.theme().muted_foreground;
+        let root = self.workspace.read(cx).tree().root_path();
+        let git = self.git.as_ref().map(|git| git.read(cx));
+        let colors = ThemeStore::global(cx).theme();
         range
             .filter_map(|ix| {
                 let path = filter.results.get(ix)?;
+                let mark = git.and_then(|git| git_mark(git, colors, &root.join(path), false));
                 let name = path.file_name()?.to_string_lossy().into_owned();
                 let folder = path
                     .parent()
@@ -846,8 +890,16 @@ impl FileTreeView {
                     self.render_row(ix, filter.selected == Some(ix), cx)
                         .pl(px(layout::BAR_PADDING_X))
                         .child(Icon::new(IconName::File).small().text_color(muted))
-                        .child(div().flex_none().child(name))
+                        .child(
+                            div()
+                                .flex_none()
+                                .when_some(mark.and_then(GitMark::name_color), |name, color| {
+                                    name.text_color(color)
+                                })
+                                .child(name),
+                        )
                         .child(div().truncate().text_color(muted).child(folder))
+                        .children(mark.map(GitMark::render))
                         .into_any_element(),
                 )
             })
@@ -863,6 +915,8 @@ impl FileTreeView {
         let theme = cx.theme();
         h_flex()
             .id(ix)
+            // Full width: the git mark is at the right edge (#123 Q1).
+            .w_full()
             .h(px(layout::TREE_ROW_HEIGHT))
             .pr(px(layout::BAR_PADDING_X))
             .gap(px(layout::BAR_GAP))
@@ -927,5 +981,54 @@ impl Render for FileTreeView {
                         None => area.child(list.track_scroll(&self.scroll).size_full()),
                     }),
             )
+    }
+}
+
+/// The git mark of a tree row: a badge letter for a file, a dot for a
+/// folder with changes below it (issue #123 Q1).
+#[derive(Clone, Copy)]
+enum GitMark {
+    Badge(Badge, gpui::Hsla),
+    Dot(gpui::Hsla),
+}
+
+fn git_mark(git: &GitStore, theme: &Theme, path: &Path, folder: bool) -> Option<GitMark> {
+    if folder {
+        // The folder dot has the color of a changed file, not of a kind:
+        // the files below can have many kinds.
+        return git
+            .has_dot(path)
+            .then(|| GitMark::Dot(hsla(theme.git(Badge::Modified.color()))));
+    }
+    let badge = git.badge(path)?;
+    Some(GitMark::Badge(badge, hsla(theme.git(badge.color()))))
+}
+
+impl GitMark {
+    /// The color of the file name: the badge color.
+    fn name_color(self) -> Option<gpui::Hsla> {
+        match self {
+            Self::Badge(_, color) => Some(color),
+            Self::Dot(_) => None,
+        }
+    }
+
+    fn render(self) -> gpui::AnyElement {
+        let mark = div().ml_auto().flex_none();
+        match self {
+            Self::Badge(badge, color) => mark
+                .id(SharedString::new_static(badge.letter()))
+                .debug_selector(|| "git-badge".into())
+                .text_color(color)
+                .child(badge.letter())
+                .into_any_element(),
+            Self::Dot(color) => mark
+                .id("git-dot")
+                .debug_selector(|| "git-dot".into())
+                .size(px(layout::TREE_GIT_DOT_SIZE))
+                .rounded_full()
+                .bg(color)
+                .into_any_element(),
+        }
     }
 }
