@@ -1,0 +1,120 @@
+---
+source: crates/sprig-git/tests/status_fixtures.rs
+expression: first
+---
+RepoStatus {
+    branch: BranchStatus {
+        oid: Some(
+            "f05f6102d94daa1c80f2e966f92e0b474f1837e0",
+        ),
+        head: Branch(
+            "main",
+        ),
+        upstream: Some(
+            Upstream {
+                name: "origin/main",
+                ahead_behind: Some(
+                    AheadBehind {
+                        ahead: 1,
+                        behind: 2,
+                    },
+                ),
+            },
+        ),
+    },
+    entries: [
+        StatusEntry {
+            path: "deleted.md",
+            kind: Ordinary {
+                index: Unmodified,
+                worktree: Deleted,
+                submodule: None,
+            },
+        },
+        StatusEntry {
+            path: "from-other.md",
+            kind: Ordinary {
+                index: Added,
+                worktree: Unmodified,
+                submodule: None,
+            },
+        },
+        StatusEntry {
+            path: "modified.md",
+            kind: Ordinary {
+                index: Unmodified,
+                worktree: Modified,
+                submodule: None,
+            },
+        },
+        StatusEntry {
+            path: "new name.md",
+            kind: Renamed {
+                index: Renamed,
+                worktree: Unmodified,
+                from: "old name.md",
+                score: 100,
+                submodule: None,
+            },
+        },
+        StatusEntry {
+            path: "staged.md",
+            kind: Ordinary {
+                index: Modified,
+                worktree: Unmodified,
+                submodule: None,
+            },
+        },
+        StatusEntry {
+            path: "sub",
+            kind: Ordinary {
+                index: Unmodified,
+                worktree: Modified,
+                submodule: Some(
+                    SubmoduleState {
+                        commit_changed: false,
+                        tracked_changes: true,
+                        untracked_changes: true,
+                    },
+                ),
+            },
+        },
+        StatusEntry {
+            path: "type.md",
+            kind: Ordinary {
+                index: Unmodified,
+                worktree: TypeChanged,
+                submodule: None,
+            },
+        },
+        StatusEntry {
+            path: "added.md",
+            kind: Unmerged {
+                conflict: BothAdded,
+                submodule: None,
+            },
+        },
+        StatusEntry {
+            path: "both.md",
+            kind: Unmerged {
+                conflict: BothModified,
+                submodule: None,
+            },
+        },
+        StatusEntry {
+            path: "theirs-deleted.md",
+            kind: Unmerged {
+                conflict: DeletedByThem,
+                submodule: None,
+            },
+        },
+        StatusEntry {
+            path: "new folder/deep/file.md",
+            kind: Untracked,
+        },
+        StatusEntry {
+            path: "ünï/cødé 文件.md",
+            kind: Untracked,
+        },
+    ],
+}

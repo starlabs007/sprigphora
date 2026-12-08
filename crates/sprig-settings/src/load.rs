@@ -253,6 +253,25 @@ mod tests {
     }
 
     #[test]
+    fn git_path_values() {
+        let parse_path = |value: &str| {
+            parse(&format!(r#"{{ "git": {{ "path": {value} }} }}"#))
+                .map(|loaded| loaded.settings.git.path)
+        };
+        assert_eq!(Settings::default().git.path, None);
+        assert_eq!(parse_path("null").unwrap(), None);
+        assert_eq!(
+            parse_path(r#""/opt/homebrew/bin/git""#).unwrap(),
+            Some(PathBuf::from("/opt/homebrew/bin/git"))
+        );
+        let err = parse_path("true").unwrap_err();
+        assert!(
+            matches!(err, SettingsError::Invalid { line: 1, .. }),
+            "{err:?}"
+        );
+    }
+
+    #[test]
     fn default_mode_values() {
         let parse_mode = |value: &str| {
             parse(&format!(r#"{{ "view": {{ "default_mode": {value} }} }}"#))

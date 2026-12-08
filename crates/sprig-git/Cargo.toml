@@ -1,0 +1,19 @@
+[package]
+name = "sprig-git"
+description = "GitBackend trait, git CLI backend and output parsers. No gpui."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

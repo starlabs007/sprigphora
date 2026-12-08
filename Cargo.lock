@@ -6985,6 +6985,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sprig-git"
+version = "0.1.0"
+dependencies = [
+ "insta",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "sprig-highlight"
 version = "0.1.0"
 dependencies = [
@@ -7049,6 +7059,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "serde_json",
+ "sprig-git",
  "sprig-workspace",
  "tempfile",
 ]

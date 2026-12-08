@@ -6,9 +6,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod git;
 pub mod golden;
 pub mod http;
 pub mod watcher;
 
+pub use git::{FAKE_BRANCH, FakeGitBackend};
 pub use http::{Route, TestServer};
 pub use watcher::FakeWatcher;

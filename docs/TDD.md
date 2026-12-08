@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.50 (focus guard of the workspace window §8.4, #118) |
+| Status | Draft v0.51 (git read backend §10, #121) |
 | Date | 2026-12-08 |
 | Based on | `docs/PRD.md` v0.21 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1553,39 +1553,64 @@ line diff took 100–130 ms on the background executor.
 ### 10.1 Trait
 
 ```rust
-#[async_trait]   // or plain async fn in trait, edition 2024
 pub trait GitBackend: Send + Sync {
-    async fn discover(&self, path: &Path) -> Result<Option<RepoInfo>>;
-    async fn status(&self, repo: &RepoId) -> Result<RepoStatus>;
-    async fn blob(&self, repo: &RepoId, rev: BlobRev, path: &Path) -> Result<Option<Vec<u8>>>;
-    async fn branches(&self, repo: &RepoId) -> Result<Vec<Branch>>;
-    async fn stage(&self, repo: &RepoId, paths: &[PathBuf]) -> Result<()>;
-    async fn unstage(&self, repo: &RepoId, paths: &[PathBuf]) -> Result<()>;
-    async fn discard(&self, repo: &RepoId, paths: &[PathBuf]) -> Result<()>;
-    async fn commit(&self, repo: &RepoId, msg: &CommitMessage, amend: bool) -> Result<Oid>;
-    async fn create_branch(&self, repo: &RepoId, name: &str, start: Option<&str>) -> Result<()>;
-    async fn switch_branch(&self, repo: &RepoId, name: &str) -> Result<()>;
-    async fn delete_branch(&self, repo: &RepoId, name: &str, force: bool) -> Result<()>;
-    async fn fetch(&self, repo: &RepoId, progress: ProgressSink) -> Result<()>;
-    async fn pull(&self, repo: &RepoId, progress: ProgressSink) -> Result<()>;
-    async fn push(&self, repo: &RepoId, set_upstream: bool, progress: ProgressSink) -> Result<()>;
+    fn discover(&self, path: &Path) -> Result<Option<RepoInfo>, GitError>;
+    fn status(&self, repo: &RepoId) -> Result<RepoStatus, GitError>;
+    fn blob(&self, repo: &RepoId, rev: BlobRev, path: &Path, max_bytes: u64)
+        -> Result<Option<Vec<u8>>, GitError>;
 }
 ```
 
+`blob` gives `GitError::TooLarge` for a file over `max_bytes`; the caller
+sets the limit (for example from the large-file settings, §11.4), so a
+large committed file is not read into memory. `discover` takes absolute
+paths only (a relative path would be read against the folder of the app).
+
+The methods are sync (#121 Q1): each one blocks until git answers, so the
+caller runs it on the gpui background executor, as `sprig-search` does. No
+async runtime, no `async_trait`, and the trait stays `dyn`-compatible.
+
+M3 has the read methods only (#121 Q2). M4 adds the write methods and the
+write queue (§10.3): `branches`, `stage`, `unstage`, `discard`, `commit`,
+`create_branch`, `switch_branch`, `delete_branch`, `fetch`, `pull`,
+`push` (the remote ones with a progress sink).
+
+`RepoId` is the work tree root as git gives it (`--show-toplevel`:
+symbolic links resolved, for example `/private/var/...` for `/var/...`).
+`RepoStatus` holds the branch (commit id, or none before the first commit;
+branch name or detached; upstream with ahead/behind, or no counts when the
+upstream branch is gone) and the entries in git order: tracked entries in
+path order, then untracked ones.
+
 `CliGitBackend` is the v1.0 implementation. `FakeGitBackend` (in
-`sprig-test-support`) holds state in memory for UI tests. A `gix` backend
-for reads can come later if profiling shows a need (PRD §5).
+`sprig-test-support`) holds repositories, status and blobs in memory for UI
+tests, and counts the calls. A `gix` backend for reads can come later if
+profiling shows a need (PRD §5).
 
 ### 10.2 Finding git
 
 - macOS GUI apps get a short `PATH`. At startup, on the background
   executor, run the login shell once (`$SHELL -l -c 'command -v git'`) with
-  a 2 s timeout. Then also try `/opt/homebrew/bin/git`, `/usr/local/bin/git`.
-  A setting `git.path` overrides all of this.
-- For `/usr/bin/git`: first run `xcode-select -p`. If it fails, the Command
-  Line Tools are not installed; do not run `/usr/bin/git` (it opens the
-  Apple install dialog). Git features are off, with a message (PRD §5).
-- Run `git --version`. Below 2.30: git features off, with a message (R-5).
+  a 2 s timeout (`LOGIN_SHELL_TIMEOUT`). The shell writes to a temp file,
+  not a pipe, and the app waits for the shell process to end: a background
+  job that the profile starts would keep a pipe open. The last output line
+  that is an absolute path counts (profile scripts can print other lines;
+  an alias is not a path). csh and tcsh are skipped (log line): tcsh takes
+  `-l` only as its only flag, and csh has no `command -v`. Then also try `/opt/homebrew/bin/git`, `/usr/local/bin/git`.
+- For `/usr/bin/git` (also when the login shell gives it): first run
+  `xcode-select -p`. If it fails, the Command Line Tools are not installed;
+  do not run `/usr/bin/git` (it opens the Apple install dialog).
+- Run `git --version` on each candidate in that order. The first git of
+  2.30 or later (`MIN_GIT_VERSION`, R-5) wins; an older one is skipped for
+  a later candidate. If all are older, git features are off with "too old"
+  and the first one found.
+- The setting `git.path` overrides all of this, with no fallback: a
+  `git.path` that does not run or is too old turns git features off with
+  that reason.
+- Git features off (`GitUnavailable`: not found, no Command Line Tools,
+  bad `git.path`, too old): the Git panel (M3-04) shows the reason and the
+  `git.path` setting (#121 Q3). No alert at start-up; the log has each
+  candidate.
 
 ### 10.3 Running commands
 
@@ -1593,16 +1618,30 @@ for reads can come later if profiling shows a need (PRD §5).
   `-c core.quotepath=false`, env `LC_ALL=C`, `GIT_TERMINAL_PROMPT=0`.
   Read commands also set `GIT_OPTIONAL_LOCKS=0`, so status does not fight
   with the user's terminal for `index.lock`.
+- Remove the variables that choose a repository, an index or an object
+  store, or pass config from a parent git (`REPO_LOCAL_ENV`: `git rev-parse
+  --local-env-vars` of git 2.30 to 2.56, for example `GIT_DIR`,
+  `GIT_INDEX_FILE`, `GIT_CONFIG_PARAMETERS`). git sets them for hooks and
+  aliases; if the app starts from one, they would win over `-C <repo>`.
 - Inherit the rest of the environment. macOS gives GUI apps
   `SSH_AUTH_SOCK`, so the SSH agent works. HTTPS uses the user's
   credential helper (G-18). There are no interactive prompts in v1.0; an
   auth error shows the git message and a hint.
 - Status: `git status --porcelain=v2 --branch -z --untracked-files=all`.
   The parser reads branch, upstream, ahead/behind, and entries (ordinary,
-  renamed, unmerged, untracked, ignored). (G-2, G-3)
+  renamed, unmerged, untracked, ignored). (G-2, G-3) A rename can be in
+  the index (`R.`) or in the work tree (`.R`: a file added with
+  `git add -N`, git 2.18+). Unknown header lines are skipped.
 - Blobs: one long-lived `git cat-file --batch` process per repository for
-  `HEAD:path` and `:path` (index). This is much faster than one process
-  per blob. Restart it if it dies.
+  `HEAD:path` and `:0:path` (index, stage 0; `:0:` so that a path like
+  `1:x` is not read as a stage). This is much faster than one process per
+  blob. Restart it if it dies. `cat-file` reads the index once and keeps
+  it (`HEAD` it reads again for each name, checked in a test), so the
+  backend records the index file (inode, time, size; from `rev-parse
+  --git-path index`) when the process starts, and starts a new process
+  before an index read when the index changed. A name with no file, a
+  folder or a submodule gives `None`. Paths must be relative to the root,
+  with no `..` and no line break.
 - Diff: we do not parse `git diff` output. We get both blobs and diff them
   in `sprig-diff`. This gives one code path for the diff view, the gutter
   and dirty buffers.
@@ -1619,9 +1658,15 @@ for reads can come later if profiling shows a need (PRD §5).
 ### 10.4 Repository discovery (G-1)
 
 `git rev-parse --show-toplevel --absolute-git-dir` for each workspace root
-and for each open file outside a workspace. Cache by folder. Support many
-repositories in one window (nested repos and submodules show as separate
-repos).
+and for each open file outside a workspace (a file: its folder). Cache by
+folder; `CliGitBackend::clear_discovered` empties the cache (for example
+when a `.git` folder is made or deleted). A folder in no work tree (outside
+all repositories, in a `.git` folder, a bare repository) gives `None`;
+other `rev-parse` errors (for example an unsafe owner) are errors. Support
+many repositories in one window (nested repos and submodules show as
+separate repos). In the status of the outer repository, a nested repository
+is one untracked entry (`inner/`) and a submodule is one entry with its
+submodule state.
 
 ## 11. Performance approach (PRD §8.1)
 
@@ -1852,6 +1897,7 @@ pub struct TokenStyle {
   | `preview.block_remote_images` | `false` (M-5). `true`: no request to any image server; a placeholder shows. §9.1. |
   | `large_files.preview_on_save_mb`, `large_files.plain_source_mb` | 5, 10 (MB, range 1–100). §11.4. |
   | `files.open_outside_workspace` | `"tab"` (`"parent_folder"`). A file that no open workspace holds: a tab only, or its parent folder as a workspace first. §12.5, #89. |
+  | `git.path` | `null` (the app finds git), or the path of a git program. §10.2, #121. |
 
 - Apply: `SettingsStore` (a gpui global in `sprig-ui`) holds the last good
   settings and the current problem. It puts the UI font into the
@@ -2122,9 +2168,19 @@ bytes of each corpus file, not a hash.
   paths), then calls `CliGitBackend`.
 - Remote tests use a local bare repo as `origin` (no network).
 - Parser snapshot tests use saved `porcelain=v2` output from several git
-  versions (2.30, Apple git, latest), stored in `fixtures/git/`.
-- CI runs the integration tests with the git that the macOS runner has,
-  plus a job with git 2.30 built from source (cached), to check R-5.
+  versions (2.30.0, Homebrew 2.43.0, Apple git 2.54.0, latest 2.56.1),
+  stored in `fixtures/git/` (`<scenario>.<version>.z`).
+  `scripts/git-status-fixtures.sh <git>` makes them from fixed repositories
+  (fixed author, time, content and a relative submodule URL), so all gits
+  give the same bytes. All must parse to the same status, which is the
+  insta snapshot.
+- Find git: fake `git`, shell and `xcode-select` scripts in a temp folder
+  (missing git, below 2.30, `git.path`, slow shell, no Command Line Tools).
+- The tests run the git on `PATH`, with no system or user config.
+- CI runs the integration tests with the git that each runner has (Linux
+  fast job, macOS job), plus the job "Git 2.30" in `ci.yml`: git 2.30.0
+  built from source on Linux (cached by version), first on `PATH`, then
+  `cargo test -p sprig-git` (R-5).
 
 ### 13.5 Screenshot tests (few)
 
@@ -2230,8 +2286,12 @@ Workflows: `.github/workflows/ci.yml`, `macos.yml` and `release-build.yml`.
   dependencies, update the branch and run `scripts/check.sh` on a Mac, or
   start the macOS job by hand. This includes the F-11 UI test (§13.3).
 - If the macOS job fails on `dev`, fix it with a new PR before other merges.
+- Git 2.30 job (`ubuntu-latest`, in `ci.yml`, same triggers as the fast
+  job): `cargo test -p sprig-git` with git 2.30.0 built from source (§13.4).
+  The first run builds git (about 2 minutes); later runs restore it from
+  the cache.
 - Later: benchmarks on `main` only, warn (do not fail) on a regression over
-  10% (with the first `criterion` benchmark). Git 2.30 job in M3 (§13.4).
+  10% (with the first `criterion` benchmark).
 
 ## 14. Design decisions
 

@@ -1,0 +1,27 @@
+---
+source: crates/sprig-git/tests/status_fixtures.rs
+expression: first
+---
+RepoStatus {
+    branch: BranchStatus {
+        oid: None,
+        head: Branch(
+            "main",
+        ),
+        upstream: None,
+    },
+    entries: [
+        StatusEntry {
+            path: "a.md",
+            kind: Ordinary {
+                index: Added,
+                worktree: Unmodified,
+                submodule: None,
+            },
+        },
+        StatusEntry {
+            path: "b.md",
+            kind: Untracked,
+        },
+    ],
+}

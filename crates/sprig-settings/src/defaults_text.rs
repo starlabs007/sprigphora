@@ -117,6 +117,13 @@ pub fn default_settings_text() -> String {
     // "tab" (open only the file, in the front window), or "parent_folder"
     // (open the folder of the file as a workspace, and the file in it).
     "open_outside_workspace": {open_outside_workspace}
+  }},
+
+  // Git.
+  "git": {{
+    // The git program, for example "/opt/homebrew/bin/git". null: the app
+    // finds git (the PATH of your login shell, then Homebrew).
+    "path": null
   }}
 }}
 "#
