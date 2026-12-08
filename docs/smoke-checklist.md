@@ -97,7 +97,7 @@ release" part before each release.
 | 8.2 | Select a word in the editor, press ⌘⇧F. | The word is in the field and the search runs. |
 | 8.3 | Put the pointer on the option buttons and the "…" button. | The tooltips show. |
 | 8.4 | Type in a file (do not save), then search a word that you typed. | The unsaved text is found. |
-| 8.5 | Click a result with the trackpad: once for a tab in Read mode, once for a tab in Split mode, once for a file with no tab. | The tab keeps its mode. The match is selected in the editor (Split), and the preview shows the block of the match at the top. A file with no tab opens in a new tab. |
+| 8.5 | Click a result with the trackpad: once for a tab in Read mode, once for a tab in Split mode, once for a file with no tab. | The tab keeps its mode. In Split, the find bar shows the query, all matches are marked, and the clicked match has the stronger mark and is selected; the focus is in the editor. In Read mode no bar shows. The preview shows the block of the match at the top. A file with no tab opens in a new tab. |
 | 8.6 | After 8.5, press ⌘G. | The next match in the same file is selected. |
 
 ## Before release

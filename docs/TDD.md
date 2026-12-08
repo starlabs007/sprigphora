@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.45 (open at match §8.4, #107) |
+| Status | Draft v0.46 (open at match §8.4 with find bar marks, #107, #112) |
 | Date | 2026-12-07 |
 | Based on | `docs/PRD.md` v0.20 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1127,14 +1127,24 @@ started, not a newer one in the field). `WorkspaceView::open_at_match`:
   at the top; the preview gets the block that holds the match line at the
   top. Only the panes that show scroll. The preview has no match marks in
   M2 (#107 Q3).
+- Marks (owner, PR #112): if the editor shows, the find bar opens with
+  the query, at the next frame (it needs the window). It marks all
+  matches as ⌘F does; the clicked match is the current one (the stronger
+  fill). The bar does not move the selection (`FindBar::new` with
+  `keep_selection`, `FindBar::set_query`): the current match is the
+  first from the selection start, so an out-of-date result keeps the
+  cursor with no selection, and the next match is marked as current. An
+  open bar gets the new query. The focus stays in the editor. In Read
+  mode no bar opens (it would change the mode). Esc closes the bar and
+  its marks, as for ⌘F.
 - Focus: the tab, as a tab that becomes active: the editor if it shows,
   else the preview (#107 Q1). ↑ ↓ in the list do not open files.
 - Find memory: the query and options go to the window's `FindMemory`
-  (§7.1), with no bar shown, so ⌘G goes to the next match with the same
-  rules (#107 Q2). A find bar that is open keeps its own query.
+  (§7.1), so ⌘G goes to the next match with the same rules (#107 Q2),
+  also in a tab in Read mode, where no bar opens.
 - Tests: `open_at_match_tests.rs` (flow 8 of §13.2): each mode, a new
   tab, a tab that shows the file, an out-of-date result, a match in
-  unsaved text, ⌘G. No write to disk.
+  unsaved text, ⌘G, the bar marks and an open bar. No write to disk.
 
 ## 9. Rendering
 

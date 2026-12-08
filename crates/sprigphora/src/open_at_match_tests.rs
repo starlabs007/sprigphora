@@ -1,7 +1,8 @@
 //! Open a search result at its match (issue #107, S-4, TDD §13.2 flow 8):
 //! the tab keeps its mode, the editor selects the match, each pane that
-//! shows scrolls to it, the focus goes to the tab, and ⌘G goes on with
-//! the same query. No test writes to disk (F-11).
+//! shows scrolls to it, the focus goes to the tab, and the find bar shows
+//! the query with its matches marked (editor only), so ⌘G goes on with the
+//! same query. No test writes to disk (F-11).
 
 use std::ops::Range;
 
@@ -171,6 +172,33 @@ fn preview_top_holds(document: &Entity<DocumentView>, line: usize, cx: &TestAppC
     })
 }
 
+/// The query text, the matches and the current match index of the find
+/// bar of `document`, if it is open.
+fn bar_state(
+    document: &Entity<DocumentView>,
+    cx: &TestAppContext,
+) -> Option<(String, Vec<Range<usize>>, Option<usize>)> {
+    cx.read(|cx| {
+        let bar = document.read(cx).find_bar()?.read(cx);
+        Some((
+            bar.query().text.clone(),
+            bar.matches().to_vec(),
+            bar.current(),
+        ))
+    })
+}
+
+/// Both "needle" matches of [`long_text`].
+fn needle_matches(text: &str) -> Vec<Range<usize>> {
+    [MATCH_LINE, SECOND_MATCH_LINE]
+        .into_iter()
+        .map(|line| {
+            let start = line_start(text, line);
+            start + MATCH_RANGE.start..start + MATCH_RANGE.end
+        })
+        .collect()
+}
+
 fn check_open_in_mode(mode: ViewMode, cx: &mut TestAppContext) {
     let long = long_text();
     let files = files(&long);
@@ -187,8 +215,14 @@ fn check_open_in_mode(mode: ViewMode, cx: &mut TestAppContext) {
         let top = (MATCH_LINE - 1) as f64 - MATCH_CONTEXT_LINES;
         assert_eq!(editor_top_row(&document, cx), top as usize);
         assert!(flow.editor_focused(&document, cx), "#107 Q1");
+        // The find bar marks the matches; the clicked one is current.
+        assert_eq!(
+            bar_state(&document, cx),
+            Some(("needle".into(), needle_matches(&long), Some(0)))
+        );
     } else {
         assert!(flow.preview_focused(&document, cx), "#107 Q1");
+        assert_eq!(bar_state(&document, cx), None, "editor only");
     }
     if mode.shows_preview() {
         assert!(preview_top_holds(&document, MATCH_LINE, cx));
@@ -285,6 +319,12 @@ fn a_result_that_is_out_of_date_opens_at_its_line_with_no_selection(cx: &mut Tes
     flow.open_result("long.md", cx);
     let line = line_start(&long, MATCH_LINE);
     assert_eq!(selection(&document, cx), (line, line), "no selection");
+    // The bar marks the match that is left; it does not select it.
+    let second = needle_matches(&long).pop().unwrap();
+    assert_eq!(
+        bar_state(&document, cx),
+        Some(("needle".into(), vec![second], Some(0)))
+    );
     let top = (MATCH_LINE - 1) as f64 - MATCH_CONTEXT_LINES;
     assert_eq!(editor_top_row(&document, cx), top as usize);
     assert_eq!(disk_of(&flow.root, &files), before, "F-11");
@@ -321,20 +361,30 @@ fn the_find_bar_gets_the_query_so_cmd_g_goes_to_the_next_match(cx: &mut TestAppC
     let document = flow.open_tab("long.md", ViewMode::Source, cx);
     flow.search("needle", cx);
     flow.open_result("long.md", cx);
-    assert!(
-        cx.read(|cx| document.read(cx).find_bar().is_none()),
-        "#107 Q2"
-    );
-
-    flow.keys("cmd-g", cx);
-    let bar = cx
-        .read(|cx| document.read(cx).find_bar().cloned())
-        .expect("⌘G opens the bar");
-    assert_eq!(cx.read(|cx| bar.read(cx).query().text.clone()), "needle");
     flow.keys("cmd-g", cx);
     let start = line_start(&long, SECOND_MATCH_LINE);
     assert_eq!(
         selection(&document, cx),
         (start + MATCH_RANGE.start, start + MATCH_RANGE.end)
     );
+}
+
+#[gpui::test]
+fn an_open_find_bar_gets_the_query_of_the_result(cx: &mut TestAppContext) {
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let document = flow.open_tab("long.md", ViewMode::Source, cx);
+    flow.keys("cmd-f", cx);
+    flow.type_text("plain", cx);
+    assert_eq!(bar_state(&document, cx).unwrap().0, "plain");
+
+    flow.search("needle", cx);
+    flow.open_result("long.md", cx);
+    assert_eq!(
+        bar_state(&document, cx),
+        Some(("needle".into(), needle_matches(&long), Some(0)))
+    );
+    assert_eq!(selection(&document, cx), match_selection(&long));
+    assert!(flow.editor_focused(&document, cx), "not the find field");
 }

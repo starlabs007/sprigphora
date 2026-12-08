@@ -121,10 +121,14 @@ impl EventEmitter<FindBarEvent> for FindBar {}
 
 impl FindBar {
     /// A find bar for `editor`, with the query and options of `memory`.
+    /// It selects the first match from the selection start, or with
+    /// `keep_selection` only marks it as the current match (open at a
+    /// search match, S-4).
     pub fn new(
         editor: Entity<EditorState>,
         memory: FindMemory,
         read_only: bool,
+        keep_selection: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -176,8 +180,35 @@ impl FindBar {
             after_edit: None,
             _subscriptions: subscriptions,
         };
-        bar.query_changed(cx);
+        if keep_selection {
+            bar.compile();
+            bar.scan_keeping_selection(cx);
+        } else {
+            bar.query_changed(cx);
+        }
         bar
+    }
+
+    /// Put `query` (text and options) in the bar and find it. The selection
+    /// does not change: the first match from the cursor is the current one
+    /// (open at a search match, S-4).
+    pub fn set_query(&mut self, query: FindQuery, window: &mut Window, cx: &mut Context<Self>) {
+        // `set_value` sends no `Change` event.
+        self.query_input.update(cx, |input, cx| {
+            input.set_value(query.text.clone(), window, cx)
+        });
+        self.query = query;
+        *self.memory.borrow_mut() = self.query.clone();
+        self.compile();
+        self.scan_keeping_selection(cx);
+    }
+
+    /// Scan with no new selection. The current match is the first one from
+    /// the selection start (the cursor is at the selection end, after the
+    /// selected match).
+    fn scan_keeping_selection(&mut self, cx: &mut Context<Self>) {
+        let start = self.editor.read(cx).selected_range().start;
+        self.scan(AfterScan::Keep(start), cx);
     }
 
     /// The find field.
@@ -449,6 +480,13 @@ impl FindBar {
     /// while the query grows).
     fn query_changed(&mut self, cx: &mut Context<Self>) {
         *self.memory.borrow_mut() = self.query.clone();
+        self.compile();
+        let start = self.editor.read(cx).selected_range().start;
+        self.scan(AfterScan::Select(start), cx);
+    }
+
+    /// Compile the query; a bad regex is the error that the bar shows.
+    fn compile(&mut self) {
         match Matcher::new(&self.query) {
             Ok(matcher) => {
                 self.matcher = matcher;
@@ -459,8 +497,6 @@ impl FindBar {
                 self.error = Some(error);
             }
         }
-        let start = self.editor.read(cx).selected_range().start;
-        self.scan(AfterScan::Select(start), cx);
     }
 
     /// Find all matches in the editor text.

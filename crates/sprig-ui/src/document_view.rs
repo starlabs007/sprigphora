@@ -477,6 +477,9 @@ pub struct DocumentView {
     pending_reload: Option<ReloadPlace>,
     /// A search result to go to when the file that loads shows (S-4).
     pending_match: Option<MatchTarget>,
+    /// The query of a search result that the find bar gets at the next
+    /// frame (it needs the window), so the matches show as with ⌘F.
+    pending_find: Option<FindQuery>,
     /// The find bar above the editor, while it is open (E-8).
     find_bar: Option<Entity<FindBar>>,
     /// The last query and options of the window's find bars (#51 Q3).
@@ -564,6 +567,7 @@ impl DocumentView {
             reload_prompt: None,
             pending_reload: None,
             pending_match: None,
+            pending_find: None,
             find_bar: None,
             find_memory: FindMemory::default(),
             find_bar_subscription: None,
@@ -834,7 +838,7 @@ impl DocumentView {
     pub fn show_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Read before the bar opens: a mode change can move the focus.
         let selection = self.selection_for_find(window, cx);
-        let Some(bar) = self.open_find_bar(window, cx) else {
+        let Some(bar) = self.open_find_bar(false, window, cx) else {
             return;
         };
         bar.update(cx, |bar, cx| {
@@ -875,7 +879,7 @@ impl DocumentView {
             });
             return;
         }
-        let Some(bar) = self.open_find_bar(window, cx) else {
+        let Some(bar) = self.open_find_bar(false, window, cx) else {
             return;
         };
         if bar.read(cx).query().text.is_empty() {
@@ -927,8 +931,11 @@ impl DocumentView {
     }
 
     /// The find bar, made if needed. Goes to a mode with the editor first.
+    /// A new bar selects the first match from the selection start, or with
+    /// `keep_selection` only marks it ([`FindBar::new`]).
     fn open_find_bar(
         &mut self,
+        keep_selection: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<FindBar>> {
@@ -944,7 +951,7 @@ impl DocumentView {
         let editor = self.editor.clone()?;
         let memory = self.find_memory.clone();
         let read_only = self.is_read_only();
-        let bar = cx.new(|cx| FindBar::new(editor, memory, read_only, window, cx));
+        let bar = cx.new(|cx| FindBar::new(editor, memory, read_only, keep_selection, window, cx));
         self.find_bar_subscription = Some(cx.subscribe_in(
             &bar,
             window,
@@ -1190,7 +1197,21 @@ impl DocumentView {
             preview: Some(line),
         });
         self.remembered = Remembered::default();
+        // Editor only: in Read mode the bar would change the mode (§9.3).
+        self.pending_find = self.mode.shows_editor().then(|| target.query.clone());
         cx.notify();
+    }
+
+    /// Show the query of a search result in the find bar: it marks all
+    /// matches, and the match at the selection is the current one. The
+    /// selection and the focus do not change.
+    fn show_match_query(&mut self, query: FindQuery, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.mode.shows_editor() || self.document.is_none() {
+            return;
+        }
+        if let Some(bar) = self.open_find_bar(true, window, cx) {
+            bar.update(cx, |bar, cx| bar.set_query(query, window, cx));
+        }
     }
 
     /// Focus the editor if it shows, else the preview (a tab became
@@ -1216,6 +1237,7 @@ impl DocumentView {
             self.disk_notice = None;
             self.pending_reload = None;
             self.pending_match = None;
+            self.pending_find = None;
         }
         let version = self.version;
         self.parse_task = None;
@@ -2552,6 +2574,9 @@ impl Render for DocumentView {
         }
         self.log_open_time(window);
         self.prepare_editor(window, cx);
+        if let Some(query) = self.pending_find.take() {
+            self.show_match_query(query, window, cx);
+        }
         // The disk bar above the panes; the panes take the rest.
         let root = v_flex()
             .id("document")
