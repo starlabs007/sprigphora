@@ -125,6 +125,19 @@ pub const SEARCH_PADDING: f32 = 6.;
 /// Search panel: space between the option buttons in the query field.
 pub const SEARCH_OPTION_GAP: f32 = 2.;
 
+/// Git panel (M3-04): height of one row. The same as a file tree row, so
+/// the panels look alike.
+pub const GIT_ROW_HEIGHT: f32 = TREE_ROW_HEIGHT;
+
+/// Git panel: indent of a group title under its repository title.
+pub const GIT_GROUP_INDENT: f32 = TREE_INDENT;
+
+/// Git panel: indent of a file row under its group title.
+pub const GIT_FILE_INDENT: f32 = 2. * TREE_INDENT;
+
+/// Git panel: space around a message (no repository, git off).
+pub const GIT_MESSAGE_PADDING: f32 = 8.;
+
 /// Number of split panes side by side in the widest view mode (E-2).
 pub const MAX_PANES_SIDE_BY_SIDE: f32 = 2.;
 

@@ -20,10 +20,10 @@ use gpui_kit::{
     WindowOptions, px, size,
 };
 use sprig_git::{
-    AheadBehind, BranchStatus, Change, EntryKind, Head, RepoStatus, StatusEntry, Upstream,
+    AheadBehind, BranchStatus, Change, Conflict, EntryKind, Head, RepoStatus, StatusEntry, Upstream,
 };
 use sprig_test_support::{FakeGitBackend, golden};
-use sprig_ui::{Git, SettingsStore, SidebarPanel, ThemeStore, ViewMode, WorkspaceView};
+use sprig_ui::{Git, GitRow, SettingsStore, SidebarPanel, ThemeStore, ViewMode, WorkspaceView};
 
 /// Window width in points. The test window has a scale factor of 2, so the
 /// image is twice as large in pixels. With the sidebar, the content is
@@ -41,6 +41,9 @@ const SPLIT_WINDOW_HEIGHT: f32 = 1300.;
 /// Window height of the Search panel golden: the panel with its results
 /// is at the top of the sidebar.
 const SEARCH_WINDOW_HEIGHT: f32 = 600.;
+
+/// A deleted file in the Git panel golden: not on disk.
+const GIT_PANEL_DELETED_FILE: &str = "docs/old.md";
 
 /// The folder that the git golden opens, to show a badge in it.
 const GIT_OPEN_FOLDER: &str = "images";
@@ -222,6 +225,44 @@ fn capture_search(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<im
     Ok(image)
 }
 
+/// The git status of the Git panel golden (#124): a staged file that is
+/// changed again, a conflict, a deleted file and an untracked file, so
+/// that each group shows.
+fn git_panel_status() -> RepoStatus {
+    let mut status = git_status();
+    let entry = |path: &str, kind| StatusEntry {
+        path: PathBuf::from(path),
+        kind,
+    };
+    status.entries = vec![
+        entry(
+            "images/sprig.png",
+            EntryKind::Ordinary {
+                index: Change::Added,
+                worktree: Change::Modified,
+                submodule: None,
+            },
+        ),
+        entry(
+            FIXTURE_FILE,
+            EntryKind::Unmerged {
+                conflict: Conflict::BothModified,
+                submodule: None,
+            },
+        ),
+        entry(
+            GIT_PANEL_DELETED_FILE,
+            EntryKind::Ordinary {
+                index: Change::Unmodified,
+                worktree: Change::Deleted,
+                submodule: None,
+            },
+        ),
+        entry(SECOND_TAB_FILE, EntryKind::Untracked),
+    ];
+    status
+}
+
 /// The git status of the git golden (#123): one file of each badge kind
 /// that the fixture has room for, a folder dot, and a branch one commit
 /// ahead of its upstream.
@@ -312,6 +353,57 @@ fn capture_git(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<image
     Ok(image)
 }
 
+/// The Git panel with each group, in the light theme (#124). The first
+/// file row is selected, so its Open File button shows.
+fn capture_git_panel(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<image::RgbaImage> {
+    let git = Arc::new(FakeGitBackend::new());
+    let repo = git.add_repo(root);
+    git.set_status(&repo, git_panel_status());
+    cx.update(|cx| cx.set_global(Git(git)));
+    let root = root.to_path_buf();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: Default::default(),
+            size: size(px(WINDOW_WIDTH), px(SEARCH_WINDOW_HEIGHT)),
+        })),
+        focus: false,
+        show: false,
+        ..Default::default()
+    };
+    let (handle, view) = cx.update(|cx| {
+        let root = root.clone();
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| WorkspaceView::new(Some(root), window, cx))
+        })
+    })?;
+    let handle: AnyWindowHandle = handle;
+    cx.run_until_parked();
+    cx.update(|cx| ThemeStore::system_appearance_changed(WindowAppearance::Light, cx));
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.open_file(root.join(FIXTURE_FILE), None, cx);
+            view.show_sidebar_panel(SidebarPanel::Git, cx);
+        })
+    });
+    settle(cx, handle)?;
+    let panel = cx.update(|cx| view.read(cx).git_panel().clone());
+    cx.update(|cx| {
+        panel.update(cx, |panel, cx| {
+            if let Some(ix) = panel
+                .rows()
+                .iter()
+                .position(|row| matches!(row, GitRow::File(..)))
+            {
+                panel.select(ix, cx);
+            }
+        })
+    });
+    settle(cx, handle)?;
+    let image = cx.capture_screenshot(handle)?;
+    cx.update_window(handle, |_, window, _| window.remove_window())?;
+    Ok(image)
+}
+
 fn main() -> ExitCode {
     let golden_dir = repo_path("fixtures/golden");
     let out_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("screenshots");
@@ -391,16 +483,23 @@ fn main() -> ExitCode {
             failed = true;
         }
     }
-    // Last: it sets the git backend of the app.
-    let name = "git-tree-light";
-    let result = capture_git(&mut cx, &root)
-        .map_err(|err| format!("{name}: {err:#}"))
-        .and_then(|image| golden::check(&golden_dir, &out_dir, name, &image));
-    match result {
-        Ok(()) => println!("screenshot {name} ... ok"),
-        Err(err) => {
-            println!("screenshot {name} ... FAILED\n  {err}");
-            failed = true;
+    // Last: they set the git backend of the app.
+    for (name, capture) in [
+        (
+            "git-tree-light",
+            capture_git as fn(&mut HeadlessAppContext, &Path) -> anyhow::Result<image::RgbaImage>,
+        ),
+        ("git-panel-light", capture_git_panel),
+    ] {
+        let result = capture(&mut cx, &root)
+            .map_err(|err| format!("{name}: {err:#}"))
+            .and_then(|image| golden::check(&golden_dir, &out_dir, name, &image));
+        match result {
+            Ok(()) => println!("screenshot {name} ... ok"),
+            Err(err) => {
+                println!("screenshot {name} ... FAILED\n  {err}");
+                failed = true;
+            }
         }
     }
     if failed {

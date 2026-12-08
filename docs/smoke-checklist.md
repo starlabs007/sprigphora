@@ -134,6 +134,19 @@ release. Do the "Before release" part before each release.
 | 9.8 | Open a folder that is not a repo but has a repo in a subfolder (for example the folder above this repo). Open a file in the repo. | The files in the repo have badges and the subfolder of the repo has a dot. The status bar shows the branch of the repo. |
 | 9.9 | Open a large repo (for example this repo with `target/`), then run `cargo build` in Terminal. | Typing and scrolling stay smooth. |
 
+### Git panel (G-2, #124)
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 9.10 | In a repo with a conflict, a staged file that is changed again, a deleted file and an untracked file, press ⌃⇧G. | The sidebar shows the Git panel; the list has the focus. The section shows the repo name and branch. Groups Merge Conflicts, Staged Changes, Changes, Untracked, each with a count; the staged file is in Staged Changes and in Changes. Names have the badge color; the letters are at the right edge. |
+| 9.11 | Press ↓ ↑, then ← two times, then →. | The selection moves; ← goes to the section title, then collapses it; → expands it. |
+| 9.12 | Click a file row; then hover another row and click its file button. | Each file opens in a tab (the diff view comes in M3-06). The deleted file opens nothing. |
+| 9.13 | Select a row, then run `git add` on another file in Terminal. | The list changes within a moment; the selected row stays selected. |
+| 9.14 | Set `"git": {"path": "/nope"}` in the settings. | The panel shows "Git features are off." with the reason and an Open Settings button. Remove the setting: the list comes back. |
+| 9.15 | Open a folder that is not in a repo and show the Git panel. | "No git repository." |
+| 9.16 | Scroll the Git panel of a repo with many changes, quit, start again. | The Git panel shows, at the same scroll place. |
+| 9.17 | With VoiceOver on, move to the Git panel list. | VoiceOver reads "Changed files". |
+
 ## Before release
 
 | # | Check |

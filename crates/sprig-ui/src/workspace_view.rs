@@ -32,8 +32,8 @@ use crate::{
     actions::{
         ActivateTab, CloseTab, CycleViewMode, Find, FindAndReplace, FindNext, FindPrevious,
         NewFile, NextTab, OpenFolder, OpenPaths, OpenSettings, PreviousTab, QuickOpen,
-        RefreshPreview, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace, SwapSplitSides,
-        ToggleScrollSync, ToggleSidebar, ZoomIn, ZoomOut,
+        RefreshPreview, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace, ShowGitPanel,
+        SwapSplitSides, ToggleScrollSync, ToggleSidebar, ZoomIn, ZoomOut,
     },
     assets::icons,
     document_view::{
@@ -42,6 +42,7 @@ use crate::{
     },
     file_tree::{FileTreeEvent, FileTreeView},
     find_bar::FindMemory,
+    git_panel::{GitPanel, GitPanelEvent},
     git_store::{GitStore, GitStoreEvent, branch_status_text},
     layout,
     preview::PreviewView,
@@ -74,7 +75,7 @@ pub struct LastActiveWorkspace(pub Option<gpui::AnyWindowHandle>);
 
 impl gpui::Global for LastActiveWorkspace {}
 
-/// The panels of the left sidebar. Git (M3) comes later.
+/// The panels of the left sidebar.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum SidebarPanel {
     /// Workspace and file tree (W-4, M0-05).
@@ -82,16 +83,20 @@ pub enum SidebarPanel {
     Files,
     /// Workspace search (S-1 to S-3, M2-02).
     Search,
+    /// The changed files of the repositories (G-2, M3-04).
+    Git,
 }
 
 impl SidebarPanel {
     /// All panels, in the order of the switch.
-    pub const ALL: [SidebarPanel; 2] = [SidebarPanel::Files, SidebarPanel::Search];
+    pub const ALL: [SidebarPanel; 3] =
+        [SidebarPanel::Files, SidebarPanel::Search, SidebarPanel::Git];
 
     fn label(self) -> &'static str {
         match self {
             SidebarPanel::Files => strings::PANEL_FILES,
             SidebarPanel::Search => strings::PANEL_SEARCH,
+            SidebarPanel::Git => strings::PANEL_GIT,
         }
     }
 
@@ -100,6 +105,7 @@ impl SidebarPanel {
         match self {
             SidebarPanel::Files => "panel-files",
             SidebarPanel::Search => "panel-search",
+            SidebarPanel::Git => "panel-git",
         }
     }
 }
@@ -179,6 +185,9 @@ pub struct WorkspaceView {
     /// as the window, so its query and results stay when another panel
     /// shows.
     search_panel: Option<Entity<SearchPanel>>,
+    /// The Git panel (M3-04). It lives as long as the window: it also lists
+    /// the repositories of open files outside a workspace.
+    git_panel: Entity<GitPanel>,
     /// The document of each open tab. The tab order and the active tab are
     /// in the [`WorkspaceState`] of the workspace.
     documents: HashMap<TabId, Entity<DocumentView>>,
@@ -283,6 +292,8 @@ impl WorkspaceView {
         let git_events = cx.subscribe(&git, Self::on_git_event);
         // Branch and ahead/behind show in the status bar.
         let git_changed = cx.observe(&git, |_, _, cx| cx.notify());
+        let git_panel = cx.new(|cx| GitPanel::new(git.clone(), cx));
+        let git_panel_events = cx.subscribe(&git_panel, Self::on_git_panel_event);
         // The focused element is gone (it does not draw any more, or it is
         // an element of another window): keys and menu checks would go to
         // the window root, which has none of our actions (#118). Take the
@@ -328,6 +339,7 @@ impl WorkspaceView {
             file_index: None,
             quick_open: None,
             search_panel: None,
+            git_panel,
             documents: HashMap::new(),
             shared_documents: Rc::default(),
             active_document: None,
@@ -361,6 +373,7 @@ impl WorkspaceView {
                 drop_window,
                 git_events,
                 git_changed,
+                git_panel_events,
             ],
         };
         // A new window comes to the front.
@@ -451,6 +464,35 @@ impl WorkspaceView {
     /// shows).
     pub fn search_panel(&self) -> Option<&Entity<SearchPanel>> {
         self.search_panel.as_ref()
+    }
+
+    /// The Git panel.
+    pub fn git_panel(&self) -> &Entity<GitPanel> {
+        &self.git_panel
+    }
+
+    fn on_git_panel_event(
+        &mut self,
+        _: Entity<GitPanel>,
+        event: &GitPanelEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            // The diff view is M3-06: until then the file opens (#124 Q1).
+            GitPanelEvent::OpenDiff { path, .. } | GitPanelEvent::OpenFile(path) => {
+                self.open_file(path.clone(), None, cx);
+            }
+            // The top row is part of the session.
+            GitPanelEvent::SessionChanged => cx.notify(),
+        }
+    }
+
+    /// ⌃⇧G: show the sidebar and the Git panel and focus its list (G-2).
+    fn show_git_panel(&mut self, _: &ShowGitPanel, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_visible = true;
+        self.show_sidebar_panel(SidebarPanel::Git, cx);
+        self.git_panel
+            .update(cx, |panel, cx| panel.focus_list(window, cx));
     }
 
     /// For the Search panel: the text of each tab with unsaved changes in
@@ -1324,6 +1366,7 @@ impl WorkspaceView {
                 .as_ref()
                 .map(|panel| panel.read(cx).session())
                 .unwrap_or_default(),
+            git: self.git_panel.read(cx).session(),
         }
     }
 
@@ -1352,8 +1395,11 @@ impl WorkspaceView {
             sidebar_panel,
             tree,
             search,
+            git,
             ..
         } = session;
+        self.git_panel
+            .update(cx, |panel, cx| panel.restore(git, cx));
         if let Some(file_tree) = &self.file_tree {
             file_tree.update(cx, |file_tree, cx| file_tree.restore(tree, cx));
         }
@@ -1503,7 +1549,8 @@ impl WorkspaceView {
         }
     }
 
-    /// Whether a panel of the sidebar (file tree or Search) has the focus.
+    /// Whether a panel of the sidebar (file tree, Search or Git) has the
+    /// focus.
     fn sidebar_contains_focus(&self, window: &Window, cx: &App) -> bool {
         self.file_tree
             .as_ref()
@@ -1512,6 +1559,7 @@ impl WorkspaceView {
                 .search_panel
                 .as_ref()
                 .is_some_and(|panel| panel.read(cx).contains_focus(window, cx))
+            || self.git_panel.read(cx).contains_focus(window, cx)
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
@@ -1735,6 +1783,7 @@ impl WorkspaceView {
                 .search_panel
                 .clone()
                 .map(|panel| panel.into_any_element()),
+            SidebarPanel::Git => Some(self.git_panel.clone().into_any_element()),
         };
         v_flex()
             .id("sidebar")
@@ -2209,6 +2258,7 @@ impl Render for WorkspaceView {
             .relative()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::show_git_panel))
             .on_action(cx.listener(Self::toggle_scroll_sync))
             // Zoom (E-12): a menu item is disabled where it changes nothing.
             .when(self.zoom.can_zoom_in(), |this| {

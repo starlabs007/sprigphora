@@ -96,6 +96,9 @@ sprig_actions!(
     SearchWorkspace,
     /// Search panel: move from the query field to the result list (↓).
     FocusSearchResults,
+    /// Show the Git panel and focus its list (⌃⇧G, G-2). The sidebar
+    /// shows if it is hidden.
+    ShowGitPanel,
     /// Search panel: move from the result list to the query field (Esc).
     FocusSearchField,
     /// Enter or exit full screen.
