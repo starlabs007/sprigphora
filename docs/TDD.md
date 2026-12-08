@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.55 (Git panel §9.4, session §12.3, #124) |
+| Status | Draft v0.56 (Gutter marks §9.6, #125) |
 | Date | 2026-12-08 |
 | Based on | `docs/PRD.md` v0.22 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1670,22 +1670,51 @@ also start a status, so a long build runs a status about each 260 ms
 `spikes/s03-gutter/`): use the public gutter decoration API of
 gpui-base 0.12. No column next to `Input`, no vendored patch.
 
-After a debounce (300 ms) from a change, diff the buffer snapshot against
-the index blob (or HEAD if the file is not in the index) on the background
-executor. The result is a list of line ranges with `Added`, `Modified`,
+`GitGutter` (`sprig-ui/src/git_gutter.rs`, one per document view; the
+window gives each view its `GitStore`). Only a view whose editor shows
+has marks: Read mode makes no editor, and an editor that Read mode hides
+reads no base and runs no diff; when it shows again, the base is read
+and the text diffed.
+
+Base (#125 Q1): the index blob (`:path`), or `HEAD:path` if the index does
+not have the file, decoded with `sprig_document::decode` as the editor text
+is. An untracked entry in the status reads no blob. A file that neither
+has (an ignored file), a file in no repository, an untitled document and a
+file over `large_files.plain_source_mb` (#125 Q2; the blob read stops at
+that size, `GitError::TooLarge`) have no base: no collections, no strip.
+The base is read when the editor gets a file, when the repository of the
+file has a new status (`GitStore::file_status`, a new `Arc`), and on
+`GitStoreEvent::BaseChanged`: a watch event for the index, `HEAD` or a
+ref, a rescan, or window focus. The status has no blob ids and can stay
+equal when the index changes (a file that stays `MM` after `git add -p`,
+#138 review), so the git folder event is the trigger too. A new base
+that is equal to the old one does not diff again. A failed read keeps
+the marks and reads again at the next event. Only a change of
+`large_files.plain_source_mb` reads the base again on a settings
+change.
+
+After a debounce (`GUTTER_DIFF_DEBOUNCE`, 300 ms) from a change, diff the
+buffer snapshot against the base on the background executor. A new text,
+a new file (load, reload, Save As) and a theme change diff at once. A
+load or reload clears the old marks first: the editor cannot move them
+over a text that `set_value` replaced. The result is a list of line ranges with `Added`, `Modified`,
 `Deleted` (a replaced block is `Modified`; `Deleted` is an empty range at
 the line below the removed lines): `LineDiff::gutter_marks` in
 `sprig-diff` (§9.5); `Lines::byte_range` gives their byte ranges. Drop a result whose snapshot is older
-than the buffer.
+than the buffer: each new text drops the waiting or running diff task, and
+a result also checks the text version before it is set.
 
 Drawing:
 
-- `EditorView` makes one `GutterDecorationCollection`
+- `GitGutter` makes one `GutterDecorationCollection`
   (`EditorState::create_gutter_decorations_collection`) and one
-  `OverviewRulerDecorationCollection` (scrollbar marks, left lane) when a
-  tracked file opens. The strip (3 px, before the line numbers) is reserved
-  while the collection exists, so text does not move when marks arrive.
-  No repository or untracked file: no collections.
+  `OverviewRulerDecorationCollection` (scrollbar marks, left lane) when the
+  first base of the file is read (just after the file opens, or when the
+  repository status arrives). The strip (3 px, before the line numbers) is
+  reserved while the collection exists, so text does not move when marks
+  arrive or go (a stage). Another file in the same tab clears the marks
+  and keeps the strip until its base is known. No base: the collections
+  are disposed.
 - After each diff, line ranges become UTF-8 byte ranges of the snapshot,
   `GutterDecoration::new(range).with_color(theme color)`, and one `set`
   with the whole list. A non-empty range marks every line it touches,
@@ -1696,14 +1725,25 @@ Drawing:
   line) last until that diff.
 - Scrollbar marks: the editor merges only touching marks of one color, so
   many mixed marks make one quad each, each frame (5000 marks: 32 ms per
-  frame). Bucket them to about 400 entries (strongest kind wins) before
-  `set`: 0.45 ms per keystroke and frame.
+  frame). Bucket them to about `GUTTER_RULER_BUCKETS` (400) entries
+  (strongest kind wins) before `set`: 0.45 ms per keystroke and frame.
+- A click on a mark does nothing in v1.0 (#125 Q3). A hunk popup with
+  revert and stage is v1.1 (G-13).
 - Not used: `LineDecorationProvider` (per-frame, rows not tracked across
   edits, square icons only).
 
 Cost on 5 MB with 5000 marks: keystroke and frame 0.19 ms (gutter) and
 0.45 ms (gutter + bucketed scrollbar), 0.16 ms with no marks. The spike's
 line diff took 100–130 ms on the background executor.
+
+In the app (#125, `cargo run --release -p sprig-ui --example
+gutter_timing`, the spike's text: 100,000 lines, 5.1 MB, 5,000 marks, 399
+scrollbar marks): the line diff takes 228 ms on the background executor
+(lines that repeat, as in §9.5). One keystroke and one frame of the
+document view in Source mode take 167–172 ms with the marks and 167–170 ms
+with no git store, so the marks add less than the noise (about 0.5 ms;
+3 runs). The keystroke alone takes 0.14 ms; the time is the frame of the
+document view on a 5 MB text, with or without marks (a separate issue).
 
 ## 10. Git backend (sprig-git)
 

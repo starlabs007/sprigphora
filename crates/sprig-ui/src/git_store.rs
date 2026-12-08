@@ -347,6 +347,11 @@ pub enum GitStoreEvent {
     /// The set of repositories changed: the window watches their git
     /// folders ([`GitStore::outside_git_dirs`]).
     ReposChanged,
+    /// The index, `HEAD` or a ref of the repository may have changed (a
+    /// watch event in its git folder, a rescan, or window focus). The
+    /// status can stay equal (a file that stays `MM` after `git add -p`),
+    /// so the gutter reads its base again on this event (G-4, #138).
+    BaseChanged(RepoId),
 }
 
 /// A new status of a repository, made on the background executor.
@@ -471,6 +476,7 @@ impl GitStore {
     pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<RepoId> = self.repos.keys().cloned().collect();
         for id in ids {
+            cx.emit(GitStoreEvent::BaseChanged(id.clone()));
             self.refresh(&id, cx);
         }
     }
@@ -487,23 +493,28 @@ impl GitStore {
     /// went (TDD §8.2).
     pub fn apply_batch(&mut self, batch: &[FsEvent], cx: &mut Context<Self>) {
         let mut refresh: HashSet<RepoId> = HashSet::new();
+        // Repositories whose index, `HEAD` or refs may have changed.
+        let mut bases: HashSet<RepoId> = HashSet::new();
         let mut rediscover = false;
         for event in batch {
             if let FsEvent::Rescan(folder) = event {
-                refresh.extend(
-                    self.repos
-                        .values()
-                        .filter(|repo| {
-                            let root = repo.info.id.root();
-                            root.starts_with(folder) || folder.starts_with(root)
-                        })
-                        .map(|repo| repo.info.id.clone()),
-                );
+                let ids: Vec<RepoId> = self
+                    .repos
+                    .values()
+                    .filter(|repo| {
+                        let root = repo.info.id.root();
+                        root.starts_with(folder) || folder.starts_with(root)
+                    })
+                    .map(|repo| repo.info.id.clone())
+                    .collect();
+                bases.extend(ids.iter().cloned());
+                refresh.extend(ids);
                 rediscover |= self.in_workspace(folder);
                 continue;
             }
             for path in event.paths() {
                 if let Some(id) = self.git_dir_change(path) {
+                    bases.insert(id.clone());
                     refresh.insert(id);
                     continue;
                 }
@@ -535,6 +546,9 @@ impl GitStore {
             .flat_map(|id| self.submodule_parents(id))
             .collect();
         refresh.extend(parents);
+        for id in bases {
+            cx.emit(GitStoreEvent::BaseChanged(id));
+        }
         for id in refresh {
             self.refresh(&id, cx);
         }
@@ -625,6 +639,15 @@ impl GitStore {
             None => self.workspace_repo(),
         }?;
         repo.status.as_ref().map(|status| &status.branch)
+    }
+
+    /// The repository of the file at `path` and its last status, for the
+    /// gutter marks (G-4). `None` when no repository holds the file, or
+    /// when its status is not known yet (or failed). A new status of the
+    /// repository is a new `Arc`; an equal status keeps the old one (P-8).
+    pub fn file_status(&self, path: &Path) -> Option<(RepoId, Arc<RepoStatus>)> {
+        let repo = self.repo_of(path)?;
+        Some((repo.info.id.clone(), repo.status.clone()?))
     }
 
     /// The repository that holds the workspace folder.
