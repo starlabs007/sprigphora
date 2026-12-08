@@ -1014,20 +1014,30 @@ impl GitMark {
     }
 
     fn render(self) -> gpui::AnyElement {
-        let mark = div().ml_auto().flex_none();
+        // A column of one width at the right edge, with the mark centered
+        // in it: letters and dots line up.
+        let column = div()
+            .ml_auto()
+            .flex_none()
+            .w(px(layout::GIT_BADGE_WIDTH))
+            .flex()
+            .justify_center();
         match self {
-            Self::Badge(badge, color) => mark
+            Self::Badge(badge, color) => column
                 .id(SharedString::new_static(badge.letter()))
                 .debug_selector(|| "git-badge".into())
                 .text_color(color)
                 .child(badge.letter())
                 .into_any_element(),
-            Self::Dot(color) => mark
-                .id("git-dot")
-                .debug_selector(|| "git-dot".into())
-                .size(px(layout::TREE_GIT_DOT_SIZE))
-                .rounded_full()
-                .bg(color)
+            Self::Dot(color) => column
+                .child(
+                    div()
+                        .id("git-dot")
+                        .debug_selector(|| "git-dot".into())
+                        .size(px(layout::TREE_GIT_DOT_SIZE))
+                        .rounded_full()
+                        .bg(color),
+                )
                 .into_any_element(),
         }
     }

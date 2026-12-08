@@ -602,7 +602,16 @@ impl GitPanel {
                             .text_xs()
                             .text_color(muted)
                             .child(div().flex_1().child(group.title()))
-                            .child(div().flex_none().child(files.len().to_string()))
+                            // In the badge column, so the count lines up
+                            // with the letters below.
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(layout::GIT_BADGE_WIDTH))
+                                    .flex()
+                                    .justify_center()
+                                    .child(files.len().to_string()),
+                            )
                     }
                     GitRow::File(..) => {
                         let (_, entry) = self.file(row)?;
@@ -654,6 +663,11 @@ impl GitPanel {
                             .child(
                                 div()
                                     .flex_none()
+                                    // A column of one width, the letter
+                                    // centered: letters line up.
+                                    .w(px(layout::GIT_BADGE_WIDTH))
+                                    .flex()
+                                    .justify_center()
                                     .debug_selector(|| "git-panel-badge".into())
                                     .text_color(color)
                                     .child(entry.badge.letter()),

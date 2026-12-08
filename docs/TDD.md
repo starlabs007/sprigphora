@@ -1531,7 +1531,10 @@ and the status bar read from it.
   repository root outside it). An equal status (and equal nested roots)
   changes nothing and draws nothing (P-8). The UI thread only swaps the new
   values in; a frame looks up only the rows that it draws.
-- **Badges (#123 Q1, Q2):** a letter at the right of the tree row
+- **Badges (#123 Q1, Q2):** a letter at the right of the tree row,
+  centered in a column of `GIT_BADGE_WIDTH` (16 pt) so that letters and
+  folder dots line up (the Git panel uses the same column for its badges
+  and group counts)
   (`M` modified or type changed, `A` added, `D` deleted, `R` renamed or
   copied, `U` untracked, `!` conflict) and the file name in the same
   `git.*` theme color. Order: conflict, then the work-tree change, then the

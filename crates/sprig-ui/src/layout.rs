@@ -94,6 +94,11 @@ pub const TREE_ICON_SIZE: f32 = 12.;
 /// Size of the git dot of a folder with changes below it (#123 Q1).
 pub const TREE_GIT_DOT_SIZE: f32 = 6.;
 
+/// Width of the git badge column at the right of a file tree or Git panel
+/// row. The letter (or the folder dot) is centered in it, so letters of
+/// different widths (`M`, `!`) line up on one center line.
+pub const GIT_BADGE_WIDTH: f32 = 16.;
+
 /// Quick Open (T-6): width of the panel. It shrinks in a narrow window.
 pub const QUICK_OPEN_WIDTH: f32 = 560.;
 
