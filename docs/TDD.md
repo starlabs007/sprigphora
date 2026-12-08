@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.53 (git status in the window §9.4, #123) |
+| Status | Draft v0.54 (git status review fixes §9.4, #135) |
 | Date | 2026-12-08 |
 | Based on | `docs/PRD.md` v0.22 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1496,7 +1496,10 @@ and the status bar read from it.
 - **Repositories (G-1):** the repository of the workspace folder (its root
   can be above the folder), the nested repositories and submodules below
   it, and the repository of each open file outside the workspace (dropped
-  when its last tab closes). Nested ones: `find_repo_roots`
+  when its last tab closes). An outside file is matched to its repository
+  by the folder that its tab has: that path can have a symlink (`/tmp` on
+  macOS), and git gives the real path of the root (#135). Discoveries of
+  outside folders run in order; each one keeps the later ones (#135). Nested ones: `find_repo_roots`
   (`sprig-workspace`) walks the folders with the ignore rules and takes
   each folder with a `.git` item, then `discover` checks it. So a
   repository in an ignored folder (`node_modules/`) is not found. The walk
@@ -1506,7 +1509,12 @@ and the status bar read from it.
 - **Refresh triggers:** watch events (§8.2), window focus, a save of a
   file (`DocumentEvent::Saved`), and after each git write (M4). An event
   in a work tree refreshes the repository with the deepest root that holds
-  the path. In a git folder only `index`, `HEAD`, `packed-refs` and
+  the path. A removed or moved folder that holds a repository root finds
+  the repositories again (the watcher can report only that folder, #135).
+  An event in a submodule (work tree or git folder) also
+  refreshes each parent that has it as a submodule: the git folder of the
+  submodule is in the parent's git folder (`.git/modules/<name>`), and the
+  parent's status lists a changed submodule (#135). In a git folder only `index`, `HEAD`, `packed-refs` and
   `refs/**` count (a write through `index.lock` is a rename onto `index`);
   other files there (`index.lock`, `logs/`) do not. A `Rescan` refreshes
   each repository at, above or below its folder. A git folder outside the
@@ -1534,7 +1542,9 @@ and the status bar read from it.
   below has changes. Filter results show badges too. No dimming of ignored
   files in v1.0 (#123 Q4: `--ignored` is slow on large repositories).
 - **Branch (G-3, #123):** the status bar shows the branch of the active
-  file's repository (else of the workspace repository): the name, then
+  file's repository (with no file, such as an untitled document, of the
+  workspace repository; a file in no repository shows no branch, #135):
+  the name, then
   `↑n` and `↓n` for the commits ahead and behind (only the ones that are
   not 0; no upstream: the name only; the tooltip names the upstream). A
   detached `HEAD` shows the short commit id (7 hex digits). The title bar

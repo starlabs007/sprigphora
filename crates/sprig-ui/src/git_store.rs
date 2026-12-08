@@ -248,6 +248,9 @@ pub struct GitStore {
     outside_folders: HashMap<PathBuf, Option<RepoId>>,
     discover_task: Option<Task<()>>,
     outside_task: Option<Task<()>>,
+    /// The number of the last outside discovery. Only the last one clears
+    /// `outside_task`: that field holds the last task (#135).
+    outside_generation: u64,
     /// Status jobs started, for tests (P-8: none when nothing changes).
     jobs_started: usize,
     _git: gpui::Subscription,
@@ -266,6 +269,7 @@ impl GitStore {
             outside_folders: HashMap::new(),
             discover_task: None,
             outside_task: None,
+            outside_generation: 0,
             jobs_started: 0,
             _git: git,
         }
@@ -351,6 +355,12 @@ impl GitStore {
                 if is_git_item && !matches!(event, FsEvent::Modified(_)) {
                     rediscover |= self.in_workspace(path);
                 }
+                // A folder that holds a repository was removed or moved:
+                // the watcher can report only that folder, not its `.git`
+                // (#135).
+                if self.holds_repo(event, path) {
+                    rediscover |= self.in_workspace(path);
+                }
                 if path.iter().any(|name| name == GIT_DIR_NAME) {
                     // Other files of a git folder (`index.lock`, logs).
                     continue;
@@ -363,9 +373,26 @@ impl GitStore {
         if rediscover {
             self.discover_workspace(true, cx);
         }
+        // A change in a submodule changes the status of its parents too.
+        let parents: Vec<RepoId> = refresh
+            .iter()
+            .flat_map(|id| self.submodule_parents(id))
+            .collect();
+        refresh.extend(parents);
         for id in refresh {
             self.refresh(&id, cx);
         }
+    }
+
+    /// Whether `event` removed or moved away the folder at `path` (its old
+    /// path), and a repository root is at or below it.
+    fn holds_repo(&self, event: &FsEvent, path: &Path) -> bool {
+        let gone = match event {
+            FsEvent::Removed(_) => true,
+            FsEvent::Renamed { from, .. } => from == path,
+            _ => false,
+        };
+        gone && self.repos.keys().any(|id| id.root().starts_with(path))
     }
 
     /// The repositories of the window, by root.
@@ -409,11 +436,14 @@ impl GitStore {
     }
 
     /// The branch of the repository of `path`, or of the workspace
-    /// repository if `path` is `None` or in no repository.
+    /// repository if `path` is `None` (an untitled document, no tab). A
+    /// file in no repository has no branch: the workspace branch would say
+    /// that it is in that repository (#135).
     pub fn branch(&self, path: Option<&Path>) -> Option<&BranchStatus> {
-        let repo = path
-            .and_then(|path| self.repo_of(path))
-            .or_else(|| self.workspace_repo())?;
+        let repo = match path {
+            Some(path) => self.repo_of(path),
+            None => self.workspace_repo(),
+        }?;
         repo.status.as_ref().map(|status| &status.branch)
     }
 
@@ -422,12 +452,43 @@ impl GitStore {
         self.repo_of(self.workspace_root.as_deref()?)
     }
 
-    /// The repository with the deepest root that holds `path`.
+    /// The repository of `path`. A file outside the workspace is found by
+    /// the folder that its tab has: that path can have a symlink, and git
+    /// gives the real path of the root (#135). Else the repository with the
+    /// deepest root that holds `path`.
     fn repo_of(&self, path: &Path) -> Option<&Repo> {
+        let outside = path
+            .parent()
+            .and_then(|folder| self.outside_folders.get(folder))
+            .and_then(|id| self.repos.get(id.as_ref()?));
+        outside.or_else(|| self.deepest_repo_of(path))
+    }
+
+    /// The repository with the deepest root that holds `path`.
+    fn deepest_repo_of(&self, path: &Path) -> Option<&Repo> {
         self.repos
             .values()
             .filter(|repo| path.starts_with(repo.info.id.root()))
             .max_by_key(|repo| repo.info.id.root().components().count())
+    }
+
+    /// The repositories that have `id` as a submodule, also through a
+    /// submodule in a submodule. git keeps the git folder of a submodule in
+    /// the git folder of its parent (`.git/modules/<name>`), and the status
+    /// of the parent lists a changed submodule (#135).
+    fn submodule_parents(&self, id: &RepoId) -> Vec<RepoId> {
+        let Some(repo) = self.repos.get(id) else {
+            return Vec::new();
+        };
+        self.repos
+            .values()
+            .filter(|parent| {
+                parent.info.id != *id
+                    && id.root().starts_with(parent.info.id.root())
+                    && repo.info.git_dir.starts_with(&parent.info.git_dir)
+            })
+            .map(|parent| parent.info.id.clone())
+            .collect()
     }
 
     fn in_workspace(&self, path: &Path) -> bool {
@@ -459,7 +520,10 @@ impl GitStore {
     }
 
     fn backend_changed(&mut self, cx: &mut Context<Self>) {
-        // Another git: all repositories are found again.
+        // Another git, or none: all repositories are found again. A
+        // discovery that runs now used the old git; with no git, nothing
+        // replaces it, so stop it here (#135).
+        self.discover_task = None;
         for repo in self.repos.values_mut() {
             repo.job = None;
             repo.dirty = false;
@@ -539,6 +603,8 @@ impl GitStore {
                 .collect::<Vec<_>>()
         });
         let previous = self.outside_task.take();
+        self.outside_generation += 1;
+        let generation = self.outside_generation;
         self.outside_task = Some(cx.spawn(async move |this, cx| {
             // Discoveries end in order.
             if let Some(previous) = previous {
@@ -546,7 +612,11 @@ impl GitStore {
             }
             let found = found.await;
             let _ = this.update(cx, |this, cx| {
-                this.outside_task = None;
+                // An earlier discovery must not drop a later one, which
+                // awaits it (#135).
+                if this.outside_generation == generation {
+                    this.outside_task = None;
+                }
                 for (folder, info) in found {
                     // The tab may have closed meanwhile.
                     let Some(slot) = this.outside_folders.get_mut(&folder) else {

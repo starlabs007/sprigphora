@@ -16,7 +16,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_git::{
     AheadBehind, BranchStatus, Change, Conflict, EntryKind, Head, RepoId, RepoStatus, StatusEntry,
-    Upstream,
+    SubmoduleState, Upstream,
 };
 use sprig_test_support::{FakeGitBackend, FakeWatcher};
 use sprig_ui::{Badge, FileWatcher, Git, GitStore, WorkspaceView};
@@ -438,4 +438,160 @@ fn refreshes_write_nothing(cx: &mut TestAppContext) {
     store.update(cx, |store, cx| store.refresh_all(cx));
     flow.draw(cx);
     assert_eq!(disk_of(&flow.root, &FILES), before);
+}
+
+/// Two files outside the workspace, in two repositories.
+fn outside_repos(flow: &Flow) -> (TempDir, Vec<(PathBuf, RepoId)>) {
+    let outside = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(outside.path()).unwrap();
+    let files = ["one", "two"]
+        .map(|name| {
+            let root = base.join(name);
+            fs::create_dir_all(&root).unwrap();
+            let file = root.join("file.md");
+            fs::write(&file, "Text\n").unwrap();
+            let id = flow.git.add_repo(&root);
+            flow.git.set_status(&id, status(name, None, Vec::new()));
+            (file, id)
+        })
+        .to_vec();
+    (outside, files)
+}
+
+#[gpui::test]
+fn two_outside_files_opened_together_find_both_repositories(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let (_outside, files) = outside_repos(&flow);
+    // No run of the executor between the two: the second discovery starts
+    // while the first one runs (#135).
+    cx.update(|cx| {
+        flow.view.update(cx, |view, cx| {
+            for (file, _) in &files {
+                view.open_file(file.clone(), None, cx);
+            }
+        })
+    });
+    flow.draw(cx);
+    let store = flow.store(cx);
+    let repos = cx.read(|cx| store.read(cx).repos());
+    for (_, id) in &files {
+        assert!(repos.contains(id), "{} is tracked", id.root().display());
+    }
+    assert_eq!(flow.status_branch(cx).as_deref(), Some("two"));
+}
+
+#[gpui::test]
+fn an_outside_file_by_a_symlink_shows_its_branch(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let (outside, files) = outside_repos(&flow);
+    let (file, id) = &files[0];
+    // A folder link, as `/tmp` on macOS: git gives the real root (#135).
+    let link = outside.path().join("link");
+    std::os::unix::fs::symlink(file.parent().unwrap(), &link).unwrap();
+    let linked_file = link.join(file.file_name().unwrap());
+    cx.update(|cx| {
+        flow.view
+            .update(cx, |view, cx| view.open_file(linked_file.clone(), None, cx))
+    });
+    flow.draw(cx);
+    assert_eq!(flow.status_branch(cx).as_deref(), Some("one"));
+    // A save refreshes its repository.
+    let jobs = flow.jobs(cx);
+    let store = flow.store(cx);
+    store.update(cx, |store, cx| store.refresh_path(&linked_file, cx));
+    flow.draw(cx);
+    assert_eq!(flow.jobs(cx), jobs + 1);
+    assert!(cx.read(|cx| store.read(cx).repos().contains(id)));
+}
+
+#[gpui::test]
+fn an_edit_in_a_submodule_refreshes_its_parent(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    // A submodule: its `.git` is a file, its git folder is in the parent's.
+    let sub_root = flow.root.join("sub");
+    fs::create_dir_all(&sub_root).unwrap();
+    fs::write(sub_root.join(".git"), "gitdir: ../.git/modules/sub\n").unwrap();
+    fs::write(sub_root.join("lib.md"), "Lib\n").unwrap();
+    let sub = flow.git.add_repo(&sub_root);
+    flow.git
+        .set_git_dir(&sub, flow.root.join(".git/modules/sub"));
+    let sub_changed = EntryKind::Ordinary {
+        index: Change::Unmodified,
+        worktree: Change::Modified,
+        submodule: Some(SubmoduleState {
+            commit_changed: false,
+            tracked_changes: true,
+            untracked_changes: false,
+        }),
+    };
+    let mut parent = root_status(1);
+    parent.entries.push(entry("sub", sub_changed));
+    flow.git.set_status(&flow.repo, parent);
+    flow.git.set_status(
+        &sub,
+        status(
+            "main",
+            None,
+            vec![entry(
+                "lib.md",
+                modified(Change::Unmodified, Change::Modified),
+            )],
+        ),
+    );
+    flow.send(vec![FsEvent::Created(sub_root.join(".git"))], cx);
+    assert!(flow.dot("sub", cx));
+
+    // The edit is undone: both statuses are clean of it.
+    flow.git.set_status(&flow.repo, root_status(1));
+    flow.git.set_status(&sub, status("main", None, Vec::new()));
+    let jobs = flow.jobs(cx);
+    flow.send(vec![FsEvent::Modified(sub_root.join("lib.md"))], cx);
+    assert_eq!(flow.jobs(cx), jobs + 2);
+    assert!(!flow.dot("sub", cx));
+}
+
+#[gpui::test]
+fn no_git_stops_a_discovery_that_runs(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let store = flow.store(cx);
+    // A discovery starts, and git goes before it ends (a bad `git.path`).
+    cx.update(|cx| {
+        store.update(cx, |store, cx| store.set_workspace(flow.root.clone(), cx));
+        cx.remove_global::<Git>();
+    });
+    flow.draw(cx);
+    // The discovery of the old git adds nothing back (#135).
+    assert!(cx.read(|cx| store.read(cx).repos().is_empty()));
+    assert_eq!(flow.status_branch(cx), None);
+}
+
+#[gpui::test]
+fn a_removed_repository_folder_finds_the_repositories_again(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let store = flow.store(cx);
+    let nested_root = flow.root.join("nested");
+    let nested = RepoId::new(&nested_root);
+    assert!(cx.read(|cx| store.read(cx).repos().contains(&nested)));
+    fs::remove_dir_all(&nested_root).unwrap();
+    flow.git.remove_repo(&nested);
+    // The watcher reports only the folder, not its `.git` (#135).
+    flow.send(vec![FsEvent::Removed(nested_root)], cx);
+    assert!(!cx.read(|cx| store.read(cx).repos().contains(&nested)));
+    assert!(cx.read(|cx| store.read(cx).repos().contains(&flow.repo)));
+}
+
+#[gpui::test]
+fn an_outside_file_in_no_repository_shows_no_branch(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let outside = tempfile::tempdir().unwrap();
+    let file = fs::canonicalize(outside.path()).unwrap().join("loose.md");
+    fs::write(&file, "Loose\n").unwrap();
+    cx.update(|cx| {
+        flow.view
+            .update(cx, |view, cx| view.open_file(file, None, cx))
+    });
+    flow.draw(cx);
+    // Not the workspace branch: the file is not in that repository (#135).
+    assert_eq!(flow.status_branch(cx), None);
+    assert!(!flow.shows("git-branch", cx));
 }

@@ -1672,9 +1672,9 @@ impl WorkspaceView {
         )
     }
 
-    /// The branch of the active file's repository (else of the workspace
-    /// repository), with commits ahead and behind, as the status bar shows
-    /// it (G-3).
+    /// The branch of the active file's repository (with no file, of the
+    /// workspace repository), with commits ahead and behind, as the status
+    /// bar shows it (G-3).
     pub fn status_branch(&self, cx: &App) -> Option<String> {
         self.status_branch_status(cx).map(branch_status_text)
     }
