@@ -97,12 +97,17 @@ impl Matcher {
     /// All matches in `text`, in order. They do not overlap. Empty matches
     /// are left out: "next" cannot move past them.
     pub fn find_all(&self, text: &str) -> Vec<Range<usize>> {
+        self.find_iter(text).collect()
+    }
+
+    /// The matches of [`Matcher::find_all`], one at a time. Workspace
+    /// search (S-1) uses it to stop at its match limit.
+    pub fn find_iter<'t>(&'t self, text: &'t str) -> impl Iterator<Item = Range<usize>> + 't {
         self.re
             .find_iter(text)
             .map(|found| found.range())
             .filter(|range| !range.is_empty())
-            .filter(|range| !self.whole_word || is_whole_word(text, range))
-            .collect()
+            .filter(move |range| !self.whole_word || is_whole_word(text, range))
     }
 
     /// The text that replaces the match at `range` of `text`. In regex mode,

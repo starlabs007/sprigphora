@@ -7025,7 +7025,11 @@ name = "sprig-search"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "globset",
+ "sprig-document",
  "sprig-workspace",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
