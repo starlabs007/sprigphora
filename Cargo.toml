@@ -124,6 +124,9 @@ notify = "9.0.0"
 
 # File walk for the tree filter (W-4). The file index (M1) uses it too.
 ignore = "0.4.35"
+# Include and exclude globs of workspace search (S-2). The same version as
+# `ignore` uses, so no new crate.
+globset = "0.4.22"
 
 # Tests and benchmarks (TDD §13.1, §11.5).
 # Golden images of the screenshot tests (TDD §13.5): PNG only. Same

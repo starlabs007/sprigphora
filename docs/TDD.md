@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.42 (setting `files.open_outside_workspace` §12.2, §12.5, #89) |
+| Status | Draft v0.43 (workspace search engine §8.4, #105) |
 | Date | 2026-12-07 |
 | Based on | `docs/PRD.md` v0.20 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -111,7 +111,7 @@ its action exists.
 | Code highlight | gpui-component tree-sitter highlighter + our own grammar crates (`tree-sitter-haskell`, `-r`, `-objc`, `-dart`, `-powershell`, `-xml`, `-nix`, `-dockerfile-updated`, `-ini`, `-scss`, `-erlang`, `-elm`) | Spike S-05: bundled grammars give 30 working languages; with ours, 46 (M-8 needs 40). All MIT or Apache-2.0. About +8.7 MB in the `.dmg` (P-10). §7.3. **[Decided]** §14 C-4. |
 | Diff | `similar` | Line diff and word diff. |
 | Watch | `notify` (FSEvents) + own debouncer | §8. |
-| Search | `ignore`, `grep-searcher`, `grep-regex`, `grep-matcher` | §10. |
+| Search | Own engine: `sprig-document` `decode` and `find::Matcher` (`regex`), `globset` for the include and exclude globs; the file list is the `FileIndex` (`ignore`) | §8.4. No `grep-*` crates: the search must give the same text and matches as the editor and the find bar (owner, #105). |
 | Quick Open match | Own substring matcher (`sprig-search`) | T-6, #55: no fuzzy match, so no `nucleo-matcher` (MPL-2.0). |
 | Encoding | `encoding_rs`, `chardetng` | Detect non-UTF-8 files for read-only view (F-10). |
 | Images | `image` (PNG, JPEG, GIF, WebP decoders, pure Rust), `ureq` =3.6.0 with `native-tls-no-default` | Remote images (M-5), §9.1, #59. `ureq`: small, no async runtime. TLS from macOS (Security framework) with the system trust store; no root certificates of its own (the `webpki-roots` data is CDLA-Permissive-2.0, not on the list). Exact pin: the link-local check uses its `unversioned` resolver API. |
@@ -959,6 +959,99 @@ The bar messages and the status bar "Unsaved changes" use the theme
 has the Lucide `save` icon. If
    the file comes back with the same bytes, the mark goes away.
 
+### 8.4 Workspace search (S-1, S-2, P-6)
+
+M2-01 (#105). The engine is `sprig-search/src/workspace_search.rs` (no
+gpui). The panel (M2-02), open at a match (M2-03) and current results
+(M2-04) use it.
+
+Scope: one workspace, the one of the window where the search starts. No
+search across workspaces or windows in M2 (owner, 2026-12-07).
+
+Input (`SearchRequest`):
+
+- `files`: the `FileIndex` of the window (§8.1): the shown files only, the
+  same files as Quick Open, sorted by path. No second walk. While the index
+  is still being built, the panel waits for it (#105 Q3).
+- `open_texts`: the snapshot text of each open tab with unsaved changes,
+  by relative path. Such a file is searched from this text, not from the
+  disk, so the results agree with what the user sees (#105 Q1, C-1). Other
+  files are read from the disk.
+- `query`: `FindQuery` (text, match case, whole word, regex), plus include
+  and exclude globs.
+
+Text and matches: **[Decided] C-14.** Each file is decoded with `decode` (§5.3)
+and searched with `find::Matcher` (C-9), the code of the editor and the find
+bar. So the search sees the editor text (no BOM, `"\n"` endings, UTF-16 with
+a BOM and F-10 encodings decoded), and a query finds the same matches as
+in the find bar: literal mode escapes the query, Unicode case folding,
+whole word with the find bar rule, `^` and `$` per line, empty matches
+skipped, a regex with `\n` can match across lines. The `grep-*` crates of
+the first plan had other rules (owner decision on #105). A bad regex or
+glob gives `SearchError`, and no search starts.
+
+Files that are not searched: larger than `MAX_SEARCH_FILE_BYTES` (20 MB,
+checked with `stat` before the read, and the read stops after 20 MB + 1
+byte, for a file that grew after the `stat`), binary (`is_binary`: a NUL byte in
+the first 8,000 bytes, the F-3 rule of the editor), or not readable (removed
+after the index was made). They are counted in `SearchSummary`, not shown.
+
+Globs (`include`, `exclude`, separated by commas, `globset`): a comma
+inside `{}` or `[]` does not separate (`*.{md,txt}`). Relative to the
+root. A glob with no `/` matches at all depths (`**/` before it). A
+glob with a `/` (or a leading `/` or `./`) is anchored to the root. A glob
+that matches a folder matches all files in it (`/**` after it); a glob that
+ends with `/` matches folders only. `*` does not match `/`.
+
+Results (`SearchEvent`):
+
+- `File(FileMatches)`: one per file with a match: the relative path and the
+  lines with a match. A `LineMatch` has the line number (from 1), the
+  preview text (the line without its ending), and the match ranges as byte
+  offsets from the line start. These are offsets in the document text, not
+  in the file, so open at a match (M2-03) adds the line start offset and
+  gets the find bar range. A match across lines is in its first line; its
+  end is after the line end. A line longer than `MAX_PREVIEW_LINE_CHARS`
+  (300) has a cut preview: it starts `PREVIEW_CHARS_BEFORE_MATCH` (40)
+  chars before the first match (`text_start`, `cut_end`); `text_ranges`
+  gives the highlight ranges in the preview.
+- `Done(SearchSummary)`: the last event: files searched, files with
+  matches, matches, skipped binary and large files, unreadable files, and
+  `limit_reached`.
+
+Threads: up to `MAX_SEARCH_THREADS` (8) workers take the files in list
+order and search them in parallel. One emitter thread gives out the
+results in list order, so the list does not jump and tests are stable.
+The results that wait for a slow file stay small: a worker stays at most
+`MAX_FILES_AHEAD` (1,024) files ahead, and does not start a new file while
+20,000 matches wait (the next file of the emitter never waits). A worker
+keeps at most the matches that are still free under the limit (plus one).
+At `MAX_SEARCH_MATCHES` (20,000) the emitter cuts the last file at the
+limit, sets `limit_reached`, and stops the workers. Exactly 20,000 matches
+is a complete list. A panic in a worker (a bug) counts its file as
+unreadable, so no later file is lost.
+
+Stop: `SearchHandle::stop` (also on drop of the handle). When it returns,
+the sink gets no more events (no `Done` either), and the threads end after
+their current file. A new query drops the old handle.
+
+F-11: the search only reads files (`stat` and `read`). A test checks that
+bytes and mtime do not change.
+
+Measured (`benches/search.rs`, release, M-series Mac, 10,000 Markdown files
+of about 2 KB, 4 folders deep, warm page cache):
+
+| Query | First result | End |
+| --- | --- | --- |
+| A word in all files (10,000 matches) | 0.3 ms | 83–90 ms |
+| A common word (stops at 20,000 matches) | 0.2 ms | 9–16 ms |
+| No match | 80–85 ms (= end) | 80–85 ms |
+| Regex `meet\w+ \w+` (20,000) | 0.8 ms | 12 ms |
+| Whole word, match case (20,000) | 0.1 ms | 10 ms |
+
+P-6 asks for the first result under 100 ms: met. With no match, the end
+(the "no results" state) comes in under 100 ms too.
+
 ## 9. Rendering
 
 ### 9.1 Preview (E-1 to E-4, M-1 to M-6, M-10)
@@ -1470,7 +1563,7 @@ and 1.4–3.6 s (#74).
 
 - `criterion` benchmarks: parse 100 KB and 1 MB, block model build, token
   pass, diff of 1 MB with 1% changes, git status parse of 100,000 entries,
-  search in a 10,000-file fixture.
+  search in a 10,000-file fixture (`sprig-search/benches/search.rs`, §8.4).
 - `tracing` spans with timing on key paths (open, parse, save, status).
   In dev builds, export to Instruments with signposts.
 - Typing latency (P-2): a dev-only overlay that logs key event time to
@@ -1956,6 +2049,7 @@ These choices were accepted on 2026-12-03.
 | C-11 | How do screenshot tests capture pixels (§13.5)? | (a) offscreen through gpui: `HeadlessAppContext` + Metal headless renderer; (b) real window, `Window::render_to_image`; (c) real window, CoreGraphics / `screencapture` / ScreenCaptureKit | (a), from spike S-07: real Metal and CoreText pixels, same as a real window, deterministic, no window server and no TCC permission. (b) works but needs a GUI session. (c) gives NULL or blank images without Screen Recording permission. Checked on GitHub-hosted `macos-15` and `macos-latest` runners: works, stable, dev-Mac goldens pass. |
 | C-12 | Cursor blink and idle CPU (P-8) | (a) gpui-component default: blink every 500 ms forever; (b) blink, stop 5 s after the last activity (`CursorBlink::with_idle_timeout`); (c) no blink (`CursorBlink::steady()`) | (b), from spike S-08: (a) draws 2 frames/s and uses 1.3–1.7% CPU when idle, also when the window is not active. (b) and (c) are 0.01% CPU, 0 frames/s. (b) keeps the blink that users expect while they work. Public API, no patch. |
 | C-13 | Quit guard (F-6) for Dock ▸ Quit, logout and restart | (a) add `applicationShouldTerminate:` to gpui's `GPUIApplicationDelegate` class at run time (objc2, `sprigphora/src/terminate.rs`); (b) guard only ⌘Q and the app menu, known limit | (a), owner choice on #48: gpui 0.3.15 has no cancellable quit hook (`on_app_quit` cannot cancel). The method answers `NSTerminateLater`, runs the guard, then `replyToApplicationShouldTerminate:`. If a newer gpui adds the method, ours is not added and a warning is logged: check F-6 again on each gpui update. |
+| C-14 | How does workspace search read and match files (S-1, #105)? | (a) `grep-searcher` + `grep-regex` line search, then `find::Matcher` on each found line; (b) `decode` (§5.3) and `find::Matcher` (C-9) on the whole text of each file, own worker threads | (b), owner decision on #105: the same text and matches as the editor and the find bar by design (whole-word rule, matches across lines, UTF-16 and F-10 encodings). (a) has other whole-word rules, no matches across lines, and searches F-10 files as bytes. (b) needs no new crate (`globset` comes with `ignore`); a file is at most 20 MB, so reading it whole is fine. P-6 met (§8.4). |
 
 ## 15. Seams for v1.1
 

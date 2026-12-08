@@ -9,12 +9,20 @@ repository.workspace = true
 
 [dependencies]
 sprig-workspace.workspace = true
+sprig-document.workspace = true
+globset.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+tempfile.workspace = true
 
 [[bench]]
 name = "quick_open"
+harness = false
+
+[[bench]]
+name = "search"
 harness = false
 
 [lints]
