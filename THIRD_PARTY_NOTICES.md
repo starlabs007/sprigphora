@@ -18,13 +18,13 @@ entry when the app takes in such a file, or adapts one from another project.
 
 ## Rust crates
 
-- MIT License (462)
-- Apache License 2.0 (31)
+- MIT License (463)
+- Apache License 2.0 (32)
 - Unicode License v3 (24)
 - BSD 3-Clause "New" or "Revised" License (7)
+- zlib License (3)
 - BSD Zero Clause License (2)
 - Mozilla Public License 2.0 (2)
-- zlib License (2)
 - BSD 2-Clause "Simplified" License (1)
 - Boost Software License 1.0 (1)
 - Creative Commons Zero v1.0 Universal (1)
@@ -485,6 +485,7 @@ Used by:
 
 Used by:
 
+- [imara-diff 0.2.0](https://github.com/pascalkuthe/imara-diff)
 - [insta 1.49.0](https://github.com/mitsuhiko/insta)
 - [similar 2.7.0](https://github.com/mitsuhiko/similar)
 
@@ -2828,6 +2829,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
+- [hashbrown 0.15.5](https://github.com/rust-lang/hashbrown)
 - [hashbrown 0.17.2](https://github.com/rust-lang/hashbrown)
 
 ```text
@@ -9015,6 +9017,7 @@ the following restrictions:
 
 Used by:
 
+- [foldhash 0.1.5](https://github.com/orlp/foldhash)
 - [foldhash 0.2.0](https://github.com/orlp/foldhash)
 
 ```text

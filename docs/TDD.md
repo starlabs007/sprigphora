@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.51 (git read backend §10, #121) |
+| Status | Draft v0.52 (line and word diff §9.5, #122) |
 | Date | 2026-12-08 |
 | Based on | `docs/PRD.md` v0.21 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -109,7 +109,7 @@ its action exists.
 | Markdown | `pulldown-cmark` | See §6. |
 | Markdown source grammar | `tree-sitter-md` 0.5 (block and inline grammars) | Source highlighting only, §7.2. MIT. |
 | Code highlight | gpui-component tree-sitter highlighter + our own grammar crates (`tree-sitter-haskell`, `-r`, `-objc`, `-dart`, `-powershell`, `-xml`, `-nix`, `-dockerfile-updated`, `-ini`, `-scss`, `-erlang`, `-elm`) | Spike S-05: bundled grammars give 30 working languages; with ours, 46 (M-8 needs 40). All MIT or Apache-2.0. About +8.7 MB in the `.dmg` (P-10). §7.3. **[Decided]** §14 C-4. |
-| Diff | `similar` | Line diff and word diff. |
+| Diff | `imara-diff` (histogram) | Line diff and word diff, §9.5. About 6 times faster than `similar` on 5 MB (#122). |
 | Watch | `notify` (FSEvents) + own debouncer | §8. |
 | Search | Own engine: `sprig-document` `decode` and `find::Matcher` (`regex`), `globset` for the include and exclude globs; the file list is the `FileIndex` (`ignore`) | §8.4. No `grep-*` crates: the search must give the same text and matches as the editor and the find bar (owner, #105). |
 | Quick Open match | Own substring matcher (`sprig-search`) | T-6, #55: no fuzzy match, so no `nucleo-matcher` (MPL-2.0). |
@@ -1499,10 +1499,43 @@ git write. Refresh rules:
 
 - Get both sides as text (§10.3), compute the diff in `sprig-diff` on the
   background executor.
-- Side by side (G-7): two columns, aligned rows. Where one side has no
-  line, show an empty filler row. Word-level changes inside changed line
-  pairs are highlight runs.
-- Inline (G-8): one column with `-` and `+` rows.
+- `sprig-diff` (#122): `LineDiff::new(old, new)` diffs by lines with the
+  `imara-diff` histogram algorithm and the git indent heuristic (where an
+  added or removed block could start one line up or down). A line includes
+  its line ending in the compare, as in git; callers decode both sides
+  with `sprig_document::decode`, so all line endings are `"\n"`. The result
+  is a list of hunks (old line range → new line range).
+- Changed pairs: in a hunk, old line `i` pairs with new line `i`; the lines
+  left over on the longer side have no pair.
+- Word diff of a changed pair (`diff_words`, `WordDiffs`): tokens are the
+  parts between Unicode word boundaries (UAX #29, `unicode-segmentation`):
+  words (`can't`, `foo_bar`, `1.5` are one word each), runs of spaces, and
+  each other char alone. Each CJK ideograph is its own token, so a change
+  in text with no spaces does not mark the whole sentence (owner, #122).
+  Myers algorithm on the tokens. Two changes with only white space between
+  them make one range. No word diff when a line has
+  `WORD_DIFF_MAX_LINE_CHARS` (2,000) chars or more, or when a side is over
+  `large_files.plain_source_mb`: line colors only.
+- Cost (release, `cargo bench -p sprig-diff --bench diff`, Markdown-like
+  text, one change in 20 lines):
+
+  | Step | 1 MB | 5 MB |
+  | --- | --- | --- |
+  | Line diff | 2.7 ms | 17 ms |
+  | Side-by-side rows | 0.02 ms | 0.3 ms |
+  | Word diffs (all pairs) | 2.1 ms | 11 ms |
+  | Diff view (line diff, rows, word diffs) | 4.8 ms | 28 ms |
+
+  On the same text `similar` took 7.6 ms (1 MB) and 106 ms (5 MB) for the
+  line diff (Myers; patience 11 and 130 ms). On text with no blank lines
+  and many lines that repeat, the histogram diff took 160 ms on 5 MB
+  (`similar` Myers 68 ms). Both run on the background executor, so the
+UI thread does not wait.
+- Side by side (G-7): two columns, aligned rows (`LineDiff::side_by_side`:
+  equal, changed pair, removed with a filler right, added with a filler
+  left). Word-level changes inside changed line pairs are highlight runs.
+- Inline (G-8): one column with `-` and `+` rows (`LineDiff::inline`: the
+  removed lines of a hunk, then its added lines).
 - Rows have one fixed height (no soft wrap in the diff view), so the view
   uses gpui `uniform_list` and stays fast on big files (P-4).
 - Targets in v1.0: working tree vs. index, index vs. HEAD, working tree vs.
@@ -1518,7 +1551,8 @@ After a debounce (300 ms) from a change, diff the buffer snapshot against
 the index blob (or HEAD if the file is not in the index) on the background
 executor. The result is a list of line ranges with `Added`, `Modified`,
 `Deleted` (a replaced block is `Modified`; `Deleted` is an empty range at
-the line below the removed lines). Drop a result whose snapshot is older
+the line below the removed lines): `LineDiff::gutter_marks` in `sprig-diff`
+(§9.5); `Lines::byte_range` gives their byte ranges. Drop a result whose snapshot is older
 than the buffer.
 
 Drawing:

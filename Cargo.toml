@@ -129,6 +129,13 @@ ignore = "0.4.35"
 # `ignore` uses, so no new crate.
 globset = "0.4.22"
 
+# Line and word diff (G-4, G-7, G-8, TDD §9.5, #122): histogram
+# algorithm, about 6 times faster than `similar` on 5 MB.
+imara-diff = "0.2.0"
+# Word tokens of the word diff: Unicode word boundaries (UAX #29, #122).
+# Same version as gpui uses (through `convert_case`).
+unicode-segmentation = "1.13.3"
+
 # Tests and benchmarks (TDD §13.1, §11.5).
 # Golden images of the screenshot tests (TDD §13.5): PNG only. Same
 # version as gpui uses.
