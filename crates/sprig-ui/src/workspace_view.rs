@@ -1584,6 +1584,7 @@ impl WorkspaceView {
         let theme = cx.theme();
         let switch = h_flex()
             .id("sidebar-switch")
+            .debug_selector(|| "sidebar-switch".into())
             .h(px(layout::SIDEBAR_SWITCH_HEIGHT))
             .px(px(layout::BAR_PADDING_X))
             .gap(px(layout::BAR_GAP))
