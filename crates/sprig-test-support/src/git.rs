@@ -7,10 +7,21 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-use sprig_git::{BlobRev, GitBackend, GitError, RepoId, RepoInfo, RepoStatus};
+use sprig_git::{BlobRev, BranchStatus, GitBackend, GitError, Head, RepoId, RepoInfo, RepoStatus};
 
 /// The git folder of a fake repository, below its root.
 const GIT_DIR: &str = ".git";
+
+/// The branch of a new fake repository: a repository on a branch, as after
+/// `git init` with the usual default branch name.
+pub const FAKE_BRANCH: &str = "main";
+
+/// The subcommand name in the errors of the fake.
+const STATUS_COMMAND: &str = "status";
+
+/// The exit status text of the fake errors: the status of a fatal git
+/// error.
+const FATAL_EXIT_STATUS: &str = "exit status: 128";
 
 #[derive(Default)]
 struct FakeRepo {
@@ -40,11 +51,23 @@ impl FakeGitBackend {
         Self::default()
     }
 
-    /// Add a repository with its work tree at `root`: clean status, no
-    /// blobs.
+    /// Add a repository with its work tree at `root`: on branch
+    /// [`FAKE_BRANCH`] with no commit and no changes, no blobs.
     pub fn add_repo(&self, root: impl Into<PathBuf>) -> RepoId {
         let id = RepoId::new(root);
-        self.lock().repos.entry(id.clone()).or_default();
+        self.lock()
+            .repos
+            .entry(id.clone())
+            .or_insert_with(|| FakeRepo {
+                status: RepoStatus {
+                    branch: BranchStatus {
+                        head: Head::Branch(FAKE_BRANCH.into()),
+                        ..BranchStatus::default()
+                    },
+                    entries: Vec::new(),
+                },
+                blobs: HashMap::new(),
+            });
         id
     }
 
@@ -109,8 +132,15 @@ impl FakeGitBackend {
 
 impl GitBackend for FakeGitBackend {
     /// The repository with the deepest root that holds `path`, as git finds
-    /// the nearest `.git`.
+    /// the nearest `.git`. A relative path is an error, as in the real
+    /// backend.
     fn discover(&self, path: &Path) -> Result<Option<RepoInfo>, GitError> {
+        if !path.is_absolute() {
+            return Err(GitError::Path {
+                path: path.to_path_buf(),
+                reason: sprig_git::NOT_ABSOLUTE,
+            });
+        }
         let state = self.lock();
         let found = state
             .repos
@@ -128,8 +158,8 @@ impl GitBackend for FakeGitBackend {
         state.status_calls += 1;
         if let Some(stderr) = state.fail_next_status.take() {
             return Err(GitError::Failed {
-                command: "status",
-                status: "exit status: 128".into(),
+                command: STATUS_COMMAND,
+                status: FATAL_EXIT_STATUS.into(),
                 stderr,
             });
         }
@@ -138,26 +168,46 @@ impl GitBackend for FakeGitBackend {
             .get(repo)
             .map(|fake| fake.status.clone())
             .ok_or_else(|| GitError::Failed {
-                command: "status",
-                status: "exit status: 128".into(),
+                command: STATUS_COMMAND,
+                status: FATAL_EXIT_STATUS.into(),
                 stderr: format!("fatal: not a git repository: {}", repo.root().display()),
             })
     }
 
-    fn blob(&self, repo: &RepoId, rev: BlobRev, path: &Path) -> Result<Option<Vec<u8>>, GitError> {
+    fn blob(
+        &self,
+        repo: &RepoId,
+        rev: BlobRev,
+        path: &Path,
+        max_bytes: u64,
+    ) -> Result<Option<Vec<u8>>, GitError> {
         let mut state = self.lock();
         state.blob_calls += 1;
-        Ok(state
+        let Some(bytes) = state
             .repos
             .get(repo)
             .and_then(|fake| fake.blobs.get(&(rev, path.to_path_buf())))
-            .cloned())
+        else {
+            return Ok(None);
+        };
+        let size = bytes.len() as u64;
+        if size > max_bytes {
+            return Err(GitError::TooLarge {
+                path: path.to_path_buf(),
+                size,
+                max_bytes,
+            });
+        }
+        Ok(Some(bytes.clone()))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use sprig_git::{BranchStatus, EntryKind, Head, StatusEntry};
+    use sprig_git::{EntryKind, StatusEntry};
+
+    /// No size limit for blob reads.
+    const NO_LIMIT: u64 = u64::MAX;
 
     use super::*;
 
@@ -171,6 +221,7 @@ mod tests {
         assert_eq!(found("/w/vendor/lib/x/y.md"), Some(inner.clone()));
         assert_eq!(found("/w/vendor/library.md"), Some(outer));
         assert_eq!(found("/elsewhere"), None);
+        assert!(git.discover(Path::new("w/a.md")).is_err());
         git.remove_repo(&inner);
         assert_eq!(
             found("/w/vendor/lib/x/y.md").unwrap().root(),
@@ -182,6 +233,9 @@ mod tests {
     fn status_and_blobs_are_what_the_test_set() {
         let git = FakeGitBackend::new();
         let repo = git.add_repo("/w");
+        let new = git.status(&repo).unwrap();
+        assert_eq!(new.branch.head, Head::Branch(FAKE_BRANCH.into()));
+        assert_eq!((new.branch.oid, new.entries.len()), (None, 0));
         let status = RepoStatus {
             branch: BranchStatus {
                 oid: None,
@@ -198,12 +252,16 @@ mod tests {
 
         git.set_blob(&repo, BlobRev::Head, "a.md", Some(b"head"));
         git.set_blob(&repo, BlobRev::Index, "a.md", Some(b"index"));
-        let blob = |rev| git.blob(&repo, rev, Path::new("a.md")).unwrap();
+        let blob = |rev| git.blob(&repo, rev, Path::new("a.md"), NO_LIMIT).unwrap();
         assert_eq!(blob(BlobRev::Head).as_deref(), Some(&b"head"[..]));
         assert_eq!(blob(BlobRev::Index).as_deref(), Some(&b"index"[..]));
         git.set_blob(&repo, BlobRev::Index, "a.md", None);
         assert_eq!(blob(BlobRev::Index), None);
-        assert_eq!((git.status_calls(), git.blob_calls()), (1, 3));
+        assert!(matches!(
+            git.blob(&repo, BlobRev::Head, Path::new("a.md"), 3),
+            Err(GitError::TooLarge { size: 4, .. })
+        ));
+        assert_eq!((git.status_calls(), git.blob_calls()), (2, 4));
 
         git.fail_next_status("fatal: index file corrupt");
         assert!(git.status(&repo).is_err());

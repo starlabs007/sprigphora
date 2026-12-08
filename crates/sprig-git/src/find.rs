@@ -5,13 +5,17 @@
 //! Command Line Tools are installed: without them it opens the Apple
 //! install dialog.
 
+use crate::command::LOCALE_ENV;
+
 use std::{
-    fmt, io,
+    fmt,
+    fs::File,
+    io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc,
+    sync::atomic::{AtomicU64, Ordering},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The oldest git that the parser supports (R-5). Older: git features off.
@@ -24,6 +28,17 @@ pub const MIN_GIT_VERSION: GitVersion = GitVersion {
 /// How long the login shell may take to print the git path. A slow shell
 /// profile must not hold the git features back for long (TDD §10.2).
 pub const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How often the app checks whether the login shell has ended: short
+/// against the timeout, and a few checks for a fast shell.
+const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// Shells of the C shell family, by file name: they do not take the
+/// arguments of the login shell step (TDD §10.2).
+const C_SHELLS: &[&str] = &["csh", "tcsh"];
+
+/// The name start of the login shell output file in the temp folder.
+const SHELL_OUTPUT_PREFIX: &str = "sprigphora-git-path-";
 
 /// The script that the login shell runs: the path of `git` on the user's
 /// `PATH`.
@@ -102,7 +117,7 @@ impl GitExe {
     pub fn probe(path: &Path) -> Result<Self, ProbeError> {
         let output = Command::new(path)
             .arg("--version")
-            .env("LC_ALL", "C")
+            .env(LOCALE_ENV.0, LOCALE_ENV.1)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
@@ -270,51 +285,90 @@ pub fn find_git(options: &FindOptions) -> Result<GitExe, GitUnavailable> {
     }
 }
 
-/// The git path that the login shell prints, if it prints one before the
+/// The git path that the login shell prints, if the shell ends before the
 /// timeout. Profile scripts may print other lines; the last absolute path
 /// counts (an alias definition is not a path).
+///
+/// The shell writes to a temp file, not a pipe: a background job that the
+/// profile starts keeps a pipe open after the shell ends, so the read would
+/// wait for the timeout and lose the path.
 fn shell_git(shell: &Path, timeout: Duration) -> Option<PathBuf> {
+    let name = shell.file_name().and_then(|name| name.to_str());
+    if name.is_some_and(|name| C_SHELLS.contains(&name)) {
+        // `-l` must be the only flag of tcsh, and csh has no `command -v`.
+        tracing::info!(shell = %shell.display(), "C shell: login shell step skipped");
+        return None;
+    }
+    let output = ShellOutput::create()
+        .inspect_err(|err| tracing::info!(%err, "no temp file for the login shell"))
+        .ok()?;
     let mut child = Command::new(shell)
         .args(["-l", "-c", SHELL_SCRIPT])
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(output.file.try_clone().ok()?)
         .stderr(Stdio::null())
         .spawn()
         .inspect_err(
             |err| tracing::info!(shell = %shell.display(), %err, "login shell did not start"),
         )
         .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let (sender, receiver) = mpsc::channel();
-    // The read ends when the shell closes its stdout (when it ends).
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = io::Read::read_to_end(&mut stdout, &mut bytes).map(|_| bytes);
-        let _ = sender.send(result);
-    });
-    let output = receiver.recv_timeout(timeout);
-    // Stop a shell that is too slow; a shell that ended is only reaped.
-    let _ = child.kill();
-    let _ = child.wait();
-    let bytes = match output {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(err)) => {
-            tracing::info!(%err, "login shell output not read");
-            return None;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => thread::sleep(SHELL_POLL_INTERVAL),
+            Ok(None) => {
+                tracing::info!(
+                    timeout_ms = timeout.as_millis(),
+                    "login shell too slow: skipped"
+                );
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Err(err) => {
+                tracing::info!(%err, "login shell wait failed");
+                let _ = child.kill();
+                return None;
+            }
         }
-        Err(_) => {
-            tracing::info!(
-                timeout_ms = timeout.as_millis(),
-                "login shell too slow: skipped"
-            );
-            return None;
-        }
-    };
+    }
+    let bytes = std::fs::read(&output.path)
+        .inspect_err(|err| tracing::info!(%err, "login shell output not read"))
+        .ok()?;
     String::from_utf8_lossy(&bytes)
         .lines()
         .map(str::trim)
         .rfind(|line| line.starts_with('/'))
         .map(PathBuf::from)
+}
+
+/// The temp file of the login shell output. Dropping it deletes the file.
+struct ShellOutput {
+    path: PathBuf,
+    file: File,
+}
+
+impl ShellOutput {
+    /// A new file in the temp folder, with a name that no other process or
+    /// call uses (process id and a counter).
+    fn create() -> io::Result<Self> {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            "{SHELL_OUTPUT_PREFIX}{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(name);
+        let file = File::options().write(true).create_new(true).open(&path)?;
+        Ok(Self { path, file })
+    }
+}
+
+impl Drop for ShellOutput {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 /// Whether `xcode-select -p` succeeds: the Command Line Tools (or Xcode)

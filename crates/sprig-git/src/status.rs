@@ -8,11 +8,11 @@ use std::{ffi::OsString, os::unix::ffi::OsStringExt, path::PathBuf};
 
 use crate::{
     AheadBehind, BranchStatus, Change, Conflict, EntryKind, GitError, Head, RepoStatus,
-    StatusEntry, SubmoduleState, Upstream,
+    StatusEntry, SubmoduleState, Upstream, command::STATUS,
 };
 
 /// The subcommand name in errors.
-const COMMAND: &str = "status";
+const COMMAND: &str = STATUS;
 
 /// Fields of a `1` record: type, XY, sub, 3 modes, 2 hashes, path.
 const ORDINARY_FIELDS: usize = 9;
@@ -61,7 +61,7 @@ pub fn parse_status(output: &[u8]) -> Result<RepoStatus, GitError> {
             b'2' => {
                 let fields = fields::<RENAMED_FIELDS>(record)?;
                 let (index, worktree) = changes(fields[1])?;
-                let score = score(fields[8], index)?;
+                let score = score(fields[8], index, worktree)?;
                 let from = records
                     .next()
                     .filter(|from| !from.is_empty())
@@ -222,15 +222,20 @@ fn flag(letter: u8, set: u8, field: &[u8]) -> Result<bool, GitError> {
 }
 
 /// The `X<score>` field of a `2` record. Its letter must agree with the
-/// index change.
-fn score(field: &[u8], index: Change) -> Result<u8, GitError> {
+/// side that has the rename: the index (a staged rename), else the work
+/// tree (`.R`: a rename of a file added with `git add -N`, git 2.18+).
+fn score(field: &[u8], index: Change, worktree: Change) -> Result<u8, GitError> {
     let (letter, number) = field
         .split_first()
         .ok_or_else(|| error(field, "empty score"))?;
-    let expected = match index {
+    let side = match index {
+        Change::Renamed | Change::Copied => index,
+        _ => worktree,
+    };
+    let expected = match side {
         Change::Renamed => RENAME_LETTER,
         Change::Copied => COPY_LETTER,
-        _ => return Err(error(field, "a rename record with no rename in the index")),
+        _ => return Err(error(field, "a rename record with no rename or copy")),
     };
     if *letter != expected {
         return Err(error(field, "score letter does not match the change"));
@@ -380,6 +385,23 @@ mod tests {
         );
     }
 
+    /// A rename in the work tree: `mv old.md new.md && git add -N new.md`.
+    #[test]
+    fn work_tree_rename() {
+        let out = format!("2 .R N... 100644 100644 100644 {HASH} {HASH} R100 new.md\0old.md\0");
+        let status = parse_status(out.as_bytes()).unwrap();
+        assert_eq!(
+            status.entries[0].kind,
+            EntryKind::Renamed {
+                index: Change::Unmodified,
+                worktree: Change::Renamed,
+                from: "old.md".into(),
+                score: 100,
+                submodule: None,
+            }
+        );
+    }
+
     #[test]
     fn unmerged_untracked_ignored_and_submodule() {
         let out = format!(
@@ -437,6 +459,7 @@ mod tests {
             "2 R. N... 100644 100644 100644 h h R50 new.md\0".into(),
             "2 M. N... 100644 100644 100644 h h R50 new.md\0old.md\0".into(),
             "2 R. N... 100644 100644 100644 h h C50 new.md\0old.md\0".into(),
+            "2 .R N... 100644 100644 100644 h h C50 new.md\0old.md\0".into(),
             "u ZZ N... 1 1 1 1 h h h p\0".into(),
             "# branch.ab 1 2\0".into(),
             "?\0".into(),

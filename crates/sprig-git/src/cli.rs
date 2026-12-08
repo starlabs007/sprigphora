@@ -9,20 +9,20 @@ use std::{
 };
 
 use crate::{
-    BlobRev, GitBackend, GitError, GitExe, RepoId, RepoInfo, RepoStatus,
-    blob::{CatFile, object_name},
-    command::{read_command, run},
+    BlobRev, GitBackend, GitError, GitExe, NOT_ABSOLUTE, RepoId, RepoInfo, RepoStatus,
+    blob::{Answer, CatFile, object_name},
+    command::{CAT_FILE, REV_PARSE, STATUS, read_command, run},
     status::parse_status,
 };
 
 /// The discovery command (TDD §10.4): the work tree root, then the git
 /// folder, one per line.
-const DISCOVER_ARGS: &[&str] = &["rev-parse", "--show-toplevel", "--absolute-git-dir"];
+const DISCOVER_ARGS: &[&str] = &[REV_PARSE, "--show-toplevel", "--absolute-git-dir"];
 
 /// The status command (TDD §10.3). `--untracked-files=all` lists each file
 /// in an untracked folder, so the tree can mark each one.
 const STATUS_ARGS: &[&str] = &[
-    "status",
+    STATUS,
     "--porcelain=v2",
     "--branch",
     "-z",
@@ -40,8 +40,8 @@ const CAT_FILE_ATTEMPTS: usize = 2;
 
 /// The command that gives the index file of a repository, relative to the
 /// root or absolute (submodules and linked work trees have it in their git
-/// folder; `GIT_INDEX_FILE` can move it).
-const INDEX_PATH_ARGS: &[&str] = &["rev-parse", "--git-path", "index"];
+/// folder).
+const INDEX_PATH_ARGS: &[&str] = &[REV_PARSE, "--git-path", "index"];
 
 /// The blob reader of one repository.
 #[derive(Default)]
@@ -94,7 +94,7 @@ impl CliGitBackend {
     }
 
     fn discover_folder(&self, folder: &Path) -> Result<Option<RepoInfo>, GitError> {
-        let name = "rev-parse";
+        let name = REV_PARSE;
         let stdout = match run(name, read_command(&self.git.path, folder, DISCOVER_ARGS)) {
             Ok(stdout) => stdout,
             Err(GitError::Failed { stderr, .. })
@@ -130,7 +130,7 @@ impl CliGitBackend {
     }
 
     fn index_file(&self, repo: &RepoId) -> Result<PathBuf, GitError> {
-        let name = "rev-parse";
+        let name = REV_PARSE;
         let stdout = run(
             name,
             read_command(&self.git.path, repo.root(), INDEX_PATH_ARGS),
@@ -148,6 +148,13 @@ impl CliGitBackend {
 
 impl GitBackend for CliGitBackend {
     fn discover(&self, path: &Path) -> Result<Option<RepoInfo>, GitError> {
+        // A relative path would be read against the folder of the app.
+        if !path.is_absolute() {
+            return Err(GitError::Path {
+                path: path.to_path_buf(),
+                reason: NOT_ABSOLUTE,
+            });
+        }
         // A file (or a path that is gone): ask about its folder.
         let folder = if path.is_dir() {
             path
@@ -164,13 +171,19 @@ impl GitBackend for CliGitBackend {
 
     fn status(&self, repo: &RepoId) -> Result<RepoStatus, GitError> {
         let stdout = run(
-            "status",
+            STATUS,
             read_command(&self.git.path, repo.root(), STATUS_ARGS),
         )?;
         parse_status(&stdout)
     }
 
-    fn blob(&self, repo: &RepoId, rev: BlobRev, path: &Path) -> Result<Option<Vec<u8>>, GitError> {
+    fn blob(
+        &self,
+        repo: &RepoId,
+        rev: BlobRev,
+        path: &Path,
+        max_bytes: u64,
+    ) -> Result<Option<Vec<u8>>, GitError> {
         let name = object_name(rev, path)?;
         let slot = self.blob_reader(repo);
         let mut reader = lock(&slot);
@@ -193,14 +206,22 @@ impl GitBackend for CliGitBackend {
                 empty => empty.insert(
                     CatFile::start(&self.git.path, repo.root(), &index_file).map_err(|source| {
                         GitError::Io {
-                            command: "cat-file",
+                            command: CAT_FILE,
                             source,
                         }
                     })?,
                 ),
             };
-            match process.read(&name) {
-                Ok(content) => return Ok(content),
+            match process.read(&name, max_bytes) {
+                Ok(Answer::Content(content)) => return Ok(Some(content)),
+                Ok(Answer::NotAFile) => return Ok(None),
+                Ok(Answer::TooLarge(size)) => {
+                    return Err(GitError::TooLarge {
+                        path: path.to_path_buf(),
+                        size,
+                        max_bytes,
+                    });
+                }
                 Err(err) => {
                     tracing::info!(repo = %repo.root().display(), %err, "cat-file stopped: restart");
                     reader.process = None;
@@ -209,7 +230,7 @@ impl GitBackend for CliGitBackend {
             }
         }
         Err(GitError::Io {
-            command: "cat-file",
+            command: CAT_FILE,
             source: last_error.expect("at least one attempt"),
         })
     }
@@ -231,6 +252,10 @@ mod tests {
     use std::process::Command;
 
     use super::*;
+    use crate::REPO_LOCAL_ENV;
+
+    /// No size limit for blob reads.
+    const NO_LIMIT: u64 = u64::MAX;
 
     /// A repository with `a.md` committed, made by the git on `PATH`.
     fn repo_with_a_file() -> (tempfile::TempDir, RepoId) {
@@ -251,12 +276,11 @@ mod tests {
                 "one",
             ],
         ] {
-            let status = Command::new("git")
-                .arg("-C")
-                .arg(&root)
-                .args(args)
-                .status()
-                .unwrap();
+            let mut command = Command::new("git");
+            for name in REPO_LOCAL_ENV {
+                command.env_remove(name);
+            }
+            let status = command.arg("-C").arg(&root).args(args).status().unwrap();
             assert!(status.success(), "git {args:?}");
         }
         (dir, RepoId::new(root))
@@ -266,7 +290,10 @@ mod tests {
     fn blob_restarts_cat_file_after_it_stopped() {
         let (_dir, repo) = repo_with_a_file();
         let git = CliGitBackend::new(GitExe::probe(Path::new("git")).unwrap());
-        let read = || git.blob(&repo, BlobRev::Head, Path::new("a.md")).unwrap();
+        let read = || {
+            git.blob(&repo, BlobRev::Head, Path::new("a.md"), NO_LIMIT)
+                .unwrap()
+        };
         assert_eq!(read().as_deref(), Some(&b"a"[..]));
 
         let slot = git.blob_reader(&repo);

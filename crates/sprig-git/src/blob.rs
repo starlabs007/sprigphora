@@ -13,7 +13,10 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Stdio},
 };
 
-use crate::{BlobRev, GitError, command::read_command};
+use crate::{
+    BlobRev, GitError,
+    command::{CAT_FILE, read_command},
+};
 
 /// The object name prefix of a file in `HEAD`.
 const HEAD_PREFIX: &[u8] = b"HEAD:";
@@ -92,7 +95,7 @@ impl CatFile {
     /// the repository (`git rev-parse --git-path index`).
     pub(crate) fn start(git: &Path, root: &Path, index_file: &Path) -> io::Result<Self> {
         let index = IndexStamp::of(index_file);
-        let mut child = read_command(git, root, ["cat-file", "--batch"])
+        let mut child = read_command(git, root, [CAT_FILE, "--batch"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -123,10 +126,10 @@ impl CatFile {
         IndexStamp::of(index_file) == self.index
     }
 
-    /// The content of the object `name`. `None` if there is no such object
-    /// or it is not a file (a folder or a submodule). An error leaves the
+    /// The answer for the object `name`. A file over `max_bytes` is read
+    /// and dropped, so the process stays in step. An error leaves the
     /// process in an unknown state: drop it and start a new one.
-    pub(crate) fn read(&mut self, name: &[u8]) -> io::Result<Option<Vec<u8>>> {
+    pub(crate) fn read(&mut self, name: &[u8], max_bytes: u64) -> io::Result<Answer> {
         self.stdin.write_all(name)?;
         self.stdin.write_all(b"\n")?;
         self.stdin.flush()?;
@@ -140,7 +143,7 @@ impl CatFile {
             ));
         };
         if header.ends_with(MISSING) || header.ends_with(AMBIGUOUS) {
-            return Ok(None);
+            return Ok(Answer::NotAFile);
         }
         let (kind, size) = parse_header(header).ok_or_else(|| {
             io::Error::new(
@@ -148,8 +151,19 @@ impl CatFile {
                 format!("cat-file header {:?}", String::from_utf8_lossy(header)),
             )
         })?;
-        let mut content = vec![0; size];
-        self.stdout.read_exact(&mut content)?;
+        let answer = if kind != BLOB_TYPE {
+            self.skip(size)?;
+            Answer::NotAFile
+        } else if size > max_bytes {
+            self.skip(size)?;
+            Answer::TooLarge(size)
+        } else {
+            let len = usize::try_from(size)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "blob size"))?;
+            let mut content = vec![0; len];
+            self.stdout.read_exact(&mut content)?;
+            Answer::Content(content)
+        };
         let mut end = [0; 1];
         self.stdout.read_exact(&mut end)?;
         if end != *b"\n" {
@@ -158,12 +172,36 @@ impl CatFile {
                 "cat-file content does not end with a line break",
             ));
         }
-        Ok((kind == BLOB_TYPE).then_some(content))
+        Ok(answer)
+    }
+
+    /// Read and drop `size` bytes of content.
+    fn skip(&mut self, size: u64) -> io::Result<()> {
+        let skipped = io::copy(&mut self.stdout.by_ref().take(size), &mut io::sink())?;
+        if skipped == size {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "cat-file ended in the content",
+            ))
+        }
     }
 }
 
+/// What `cat-file` gave for one name.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// The bytes of the file.
+    Content(Vec<u8>),
+    /// No object, or not a file (a folder or a submodule).
+    NotAFile,
+    /// A file larger than the limit: its size in bytes.
+    TooLarge(u64),
+}
+
 /// `<oid> <type> <size>` → type and size.
-fn parse_header(header: &[u8]) -> Option<(&[u8], usize)> {
+fn parse_header(header: &[u8]) -> Option<(&[u8], u64)> {
     let mut fields = header.rsplitn(3, |&byte| byte == b' ');
     let size = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
     let kind = fields.next()?;

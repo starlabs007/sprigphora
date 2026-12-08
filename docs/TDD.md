@@ -1556,9 +1556,15 @@ line diff took 100–130 ms on the background executor.
 pub trait GitBackend: Send + Sync {
     fn discover(&self, path: &Path) -> Result<Option<RepoInfo>, GitError>;
     fn status(&self, repo: &RepoId) -> Result<RepoStatus, GitError>;
-    fn blob(&self, repo: &RepoId, rev: BlobRev, path: &Path) -> Result<Option<Vec<u8>>, GitError>;
+    fn blob(&self, repo: &RepoId, rev: BlobRev, path: &Path, max_bytes: u64)
+        -> Result<Option<Vec<u8>>, GitError>;
 }
 ```
+
+`blob` gives `GitError::TooLarge` for a file over `max_bytes`; the caller
+sets the limit (for example from the large-file settings, §11.4), so a
+large committed file is not read into memory. `discover` takes absolute
+paths only (a relative path would be read against the folder of the app).
 
 The methods are sync (#121 Q1): each one blocks until git answers, so the
 caller runs it on the gpui background executor, as `sprig-search` does. No
@@ -1585,9 +1591,12 @@ profiling shows a need (PRD §5).
 
 - macOS GUI apps get a short `PATH`. At startup, on the background
   executor, run the login shell once (`$SHELL -l -c 'command -v git'`) with
-  a 2 s timeout (`LOGIN_SHELL_TIMEOUT`). The last output line that is an
-  absolute path counts (profile scripts can print other lines; an alias is
-  not a path). Then also try `/opt/homebrew/bin/git`, `/usr/local/bin/git`.
+  a 2 s timeout (`LOGIN_SHELL_TIMEOUT`). The shell writes to a temp file,
+  not a pipe, and the app waits for the shell process to end: a background
+  job that the profile starts would keep a pipe open. The last output line
+  that is an absolute path counts (profile scripts can print other lines;
+  an alias is not a path). csh and tcsh are skipped (log line): tcsh takes
+  `-l` only as its only flag, and csh has no `command -v`. Then also try `/opt/homebrew/bin/git`, `/usr/local/bin/git`.
 - For `/usr/bin/git` (also when the login shell gives it): first run
   `xcode-select -p`. If it fails, the Command Line Tools are not installed;
   do not run `/usr/bin/git` (it opens the Apple install dialog).
@@ -1609,13 +1618,20 @@ profiling shows a need (PRD §5).
   `-c core.quotepath=false`, env `LC_ALL=C`, `GIT_TERMINAL_PROMPT=0`.
   Read commands also set `GIT_OPTIONAL_LOCKS=0`, so status does not fight
   with the user's terminal for `index.lock`.
+- Remove the variables that choose a repository, an index or an object
+  store, or pass config from a parent git (`REPO_LOCAL_ENV`: `git rev-parse
+  --local-env-vars` of git 2.30 to 2.56, for example `GIT_DIR`,
+  `GIT_INDEX_FILE`, `GIT_CONFIG_PARAMETERS`). git sets them for hooks and
+  aliases; if the app starts from one, they would win over `-C <repo>`.
 - Inherit the rest of the environment. macOS gives GUI apps
   `SSH_AUTH_SOCK`, so the SSH agent works. HTTPS uses the user's
   credential helper (G-18). There are no interactive prompts in v1.0; an
   auth error shows the git message and a hint.
 - Status: `git status --porcelain=v2 --branch -z --untracked-files=all`.
   The parser reads branch, upstream, ahead/behind, and entries (ordinary,
-  renamed, unmerged, untracked, ignored). (G-2, G-3)
+  renamed, unmerged, untracked, ignored). (G-2, G-3) A rename can be in
+  the index (`R.`) or in the work tree (`.R`: a file added with
+  `git add -N`, git 2.18+). Unknown header lines are skipped.
 - Blobs: one long-lived `git cat-file --batch` process per repository for
   `HEAD:path` and `:0:path` (index, stage 0; `:0:` so that a path like
   `1:x` is not read as a stage). This is much faster than one process per

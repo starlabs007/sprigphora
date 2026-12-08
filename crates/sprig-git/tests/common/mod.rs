@@ -12,7 +12,7 @@ use std::{
     sync::OnceLock,
 };
 
-use sprig_git::{CliGitBackend, GitExe, RepoId};
+use sprig_git::{CliGitBackend, GitExe, REPO_LOCAL_ENV, RepoId};
 use tempfile::TempDir;
 
 /// The fixed author, committer and time of all test commits, so that
@@ -191,6 +191,11 @@ where
     S: AsRef<OsStr>,
 {
     let mut command = Command::new(git_exe().path);
+    // As the backend: a git hook that runs the tests must not choose the
+    // repository.
+    for name in REPO_LOCAL_ENV {
+        command.env_remove(name);
+    }
     command
         .arg("-C")
         .arg(dir)

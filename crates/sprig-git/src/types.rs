@@ -105,10 +105,12 @@ pub enum EntryKind {
         /// Set when the entry is a submodule.
         submodule: Option<SubmoduleState>,
     },
-    /// A renamed or copied file (line type `2`).
+    /// A renamed or copied file (line type `2`). One side is
+    /// [`Change::Renamed`] or [`Change::Copied`]: the index for a staged
+    /// rename, else the work tree (a rename of a file added with
+    /// `git add -N`).
     Renamed {
-        /// The change in the index: [`Change::Renamed`] or
-        /// [`Change::Copied`].
+        /// The change in the index, against `HEAD`.
         index: Change,
         /// The change in the work tree, against the index.
         worktree: Change,

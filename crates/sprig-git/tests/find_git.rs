@@ -208,6 +208,44 @@ fn a_slow_login_shell_is_stopped_at_the_timeout() {
     );
 }
 
+/// A profile that starts a background job, which keeps the output open
+/// after the shell ends: the path still counts, with no wait for the
+/// timeout.
+#[test]
+fn a_background_job_of_the_profile_does_not_hide_the_path() {
+    let _serial = lock();
+    let fakes = Fakes::new();
+    let from_shell = fakes.git("shell-path/git", "2.45.0");
+    let shell = fakes.script(
+        "shell",
+        &format!("sleep {SLOW_SHELL_SECS} &\necho '{}'", from_shell.display()),
+    );
+    let mut options = fakes.options();
+    options.shell = Some(shell);
+    options.shell_timeout = Duration::from_secs(SLOW_SHELL_SECS.into());
+    let start = Instant::now();
+    assert_eq!(find_git(&options).unwrap().path, from_shell);
+    assert!(
+        start.elapsed() < Duration::from_secs(SLOW_SHELL_SECS.into()),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+/// tcsh takes `-l` only as its only flag, and csh has no `command -v`.
+#[test]
+fn c_shells_are_skipped() {
+    let _serial = lock();
+    let fakes = Fakes::new();
+    let from_shell = fakes.git("shell-path/git", "2.45.0");
+    let known = fakes.git("known/git", "2.43.0");
+    let tcsh = fakes.script("bin/tcsh", &format!("echo '{}'", from_shell.display()));
+    let mut options = fakes.options();
+    options.shell = Some(tcsh);
+    options.known_paths = vec![known.clone()];
+    assert_eq!(find_git(&options).unwrap().path, known);
+}
+
 #[test]
 fn a_login_shell_that_does_not_start_is_skipped() {
     let _serial = lock();

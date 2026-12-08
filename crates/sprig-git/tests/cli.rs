@@ -11,6 +11,9 @@ use sprig_git::{
     StatusEntry, SubmoduleState, Upstream,
 };
 
+/// No size limit for blob reads.
+const NO_LIMIT: u64 = u64::MAX;
+
 fn ordinary(path: &str, index: Change, worktree: Change) -> StatusEntry {
     StatusEntry {
         path: path.into(),
@@ -45,6 +48,10 @@ fn discover_gives_the_root_and_the_git_folder() {
     assert_eq!(git.discover(&sandbox.path("plain")).unwrap(), None);
     assert_eq!(git.discover(&sandbox.path("w/.git")).unwrap(), None);
     assert_eq!(git.discover(&sandbox.path("w/.git/objects")).unwrap(), None);
+    assert!(matches!(
+        git.discover(Path::new("docs/a.md")),
+        Err(GitError::Path { .. })
+    ));
 }
 
 #[test]
@@ -191,6 +198,32 @@ fn status_of_staged_unstaged_renamed_and_untracked_files() {
     );
 }
 
+/// git 2.18 and later show a rename in the work tree for a file added with
+/// `git add -N` (intent to add).
+#[test]
+fn status_of_a_work_tree_rename() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.init("w");
+    repo.write("old.md", "same content for the rename\n")
+        .commit_all("one");
+    std::fs::rename(repo.root.join("old.md"), repo.root.join("new.md")).unwrap();
+    repo.git(["add", "-N", "new.md"]);
+    let status = backend().status(&repo.id()).unwrap();
+    assert_eq!(
+        status.entries,
+        [StatusEntry {
+            path: "new.md".into(),
+            kind: EntryKind::Renamed {
+                index: Change::Unmodified,
+                worktree: Change::Renamed,
+                from: "old.md".into(),
+                score: 100,
+                submodule: None,
+            },
+        }]
+    );
+}
+
 #[test]
 fn status_of_merge_conflicts() {
     let sandbox = Sandbox::new();
@@ -311,7 +344,10 @@ fn blobs_from_head_and_the_index() {
     let sandbox = Sandbox::new();
     let repo = sandbox.init("w");
     let git = backend();
-    let blob = |rev, path: &str| git.blob(&repo.id(), rev, Path::new(path)).unwrap();
+    let blob = |rev, path: &str| {
+        git.blob(&repo.id(), rev, Path::new(path), NO_LIMIT)
+            .unwrap()
+    };
 
     // No commit yet: HEAD has no files.
     repo.write("a.md", "head\n").git(["add", "a.md"]);
@@ -359,7 +395,10 @@ fn blobs_follow_new_commits_and_index_changes() {
     let repo = sandbox.init("w");
     repo.write("a.md", "1\n").commit_all("one");
     let git = backend();
-    let blob = |rev| git.blob(&repo.id(), rev, Path::new("a.md")).unwrap();
+    let blob = |rev| {
+        git.blob(&repo.id(), rev, Path::new("a.md"), NO_LIMIT)
+            .unwrap()
+    };
     assert_eq!(blob(BlobRev::Index).as_deref(), Some(&b"1\n"[..]));
     assert_eq!(blob(BlobRev::Head).as_deref(), Some(&b"1\n"[..]));
 
@@ -392,11 +431,37 @@ fn blobs_of_a_submodule_use_its_own_index() {
     );
     let git = backend();
     let sub = git.discover(&outer.root.join("sub")).unwrap().unwrap().id;
-    let blob = || git.blob(&sub, BlobRev::Index, Path::new("lib.md")).unwrap();
+    let blob = || {
+        git.blob(&sub, BlobRev::Index, Path::new("lib.md"), NO_LIMIT)
+            .unwrap()
+    };
     assert_eq!(blob().as_deref(), Some(&b"1\n"[..]));
     std::fs::write(outer.root.join("sub/lib.md"), "2\n").unwrap();
     outer.git(["-C", "sub", "add", "lib.md"]);
     assert_eq!(blob().as_deref(), Some(&b"2\n"[..]));
+}
+
+/// A file over the limit is an error; the process stays in step, so the
+/// next read works.
+#[test]
+fn blob_over_the_limit_is_too_large() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.init("w");
+    repo.write("big.md", "0123456789")
+        .write("small.md", "ok")
+        .commit_all("one");
+    let git = backend();
+    let limit = 9;
+    match git.blob(&repo.id(), BlobRev::Head, Path::new("big.md"), limit) {
+        Err(GitError::TooLarge {
+            size, max_bytes, ..
+        }) => assert_eq!((size, max_bytes), (10, limit)),
+        other => panic!("{other:?}"),
+    }
+    let small = git.blob(&repo.id(), BlobRev::Head, Path::new("small.md"), limit);
+    assert_eq!(small.unwrap().as_deref(), Some(&b"ok"[..]));
+    let exact = git.blob(&repo.id(), BlobRev::Head, Path::new("big.md"), 10);
+    assert_eq!(exact.unwrap().as_deref(), Some(&b"0123456789"[..]));
 }
 
 #[test]
@@ -405,7 +470,7 @@ fn blob_paths_that_git_cannot_take_are_errors() {
     let repo = sandbox.init("w");
     let git = backend();
     for path in ["/abs.md", "../up.md", "a\nb.md"] {
-        let result = git.blob(&repo.id(), BlobRev::Head, Path::new(path));
+        let result = git.blob(&repo.id(), BlobRev::Head, Path::new(path), NO_LIMIT);
         assert!(matches!(result, Err(GitError::Path { .. })), "{path:?}");
     }
 }
@@ -426,7 +491,8 @@ fn blob_reads_from_many_threads() {
             scope.spawn(move || {
                 for n in 0..20 {
                     let n = (n + thread * 5) % 20;
-                    let blob = git.blob(id, BlobRev::Head, Path::new(&format!("f{n}.md")));
+                    let blob =
+                        git.blob(id, BlobRev::Head, Path::new(&format!("f{n}.md")), NO_LIMIT);
                     assert_eq!(blob.unwrap(), Some(format!("{n}\n").into_bytes()));
                 }
             });
@@ -441,7 +507,7 @@ fn forget_stops_the_process_and_a_later_blob_starts_one() {
     repo.write("a.md", "a").commit_all("one");
     let git = backend();
     let read = || {
-        git.blob(&repo.id(), BlobRev::Head, Path::new("a.md"))
+        git.blob(&repo.id(), BlobRev::Head, Path::new("a.md"), NO_LIMIT)
             .unwrap()
     };
     assert_eq!(read().as_deref(), Some(&b"a"[..]));
