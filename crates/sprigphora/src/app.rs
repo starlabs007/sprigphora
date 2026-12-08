@@ -577,6 +577,9 @@ fn open_recent(path: PathBuf, folder: bool, cx: &mut App) {
 /// parent folder opens first as a workspace, by the rule of Open Folder
 /// (see [`open_folder`], W-1), so the file opens in that window (#89).
 /// Else see [`open_file`].
+///
+/// A file directly in the disk root opens only as a tab: the root as a
+/// workspace would make the tree and Quick Open walk the whole disk.
 fn open_file_by_setting(
     path: PathBuf,
     target: Option<AnyWindowHandle>,
@@ -585,11 +588,17 @@ fn open_file_by_setting(
 ) -> Option<AnyWindowHandle> {
     if outside == OpenOutsideWorkspace::ParentFolder
         && workspace_holder(&path, &live_workspaces(cx), cx).is_none()
-        && let Some(parent) = path.parent()
+        && let Some(parent) = parent_workspace(&path)
     {
         open_folder(parent.to_path_buf(), target, cx);
     }
     open_file(path, target, cx)
+}
+
+/// The folder that `parent_folder` opens for the file at `path`: its parent,
+/// but not the disk root (see [`open_file_by_setting`]).
+pub(crate) fn parent_workspace(path: &Path) -> Option<&Path> {
+    path.parent().filter(|parent| parent.parent().is_some())
 }
 
 /// The window whose workspace holds `path`: the deepest root, if more than

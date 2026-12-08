@@ -1700,6 +1700,8 @@ translation is easy later (PRD §2.2).
   no open workspace holds, its parent folder first opens by the Open Folder
   rule (the window that has it, else a window with no folder and no tabs,
   else a new window; W-1), then the file opens there by the rule above. A
+  file directly in the disk root opens only as a tab (the root as a
+  workspace would walk the whole disk). A
   file in a subfolder of an open workspace stays in that workspace (#89
   Q2). The setting is read at each open (also Open Recent), so a change
   applies with no restart. `settings.json` and Default Settings always

@@ -23,7 +23,7 @@ use tempfile::TempDir;
 
 use crate::app::{
     AppPaths, DEFAULT_WINDOW_SIZE, init_with, live_workspaces, open_paths, open_workspace_window,
-    paths_from_urls,
+    parent_workspace, paths_from_urls,
 };
 
 /// A workspace folder and a folder outside it, each with one file.
@@ -254,6 +254,18 @@ fn parent_folder_keeps_a_file_of_a_workspace_in_it(cx: &mut TestAppContext) {
     assert_eq!(workspaces(cx).len(), 1);
     assert_eq!(root(&view, cx), Some(setup.root.clone()));
     assert_eq!(tabs(&view, cx), std::slice::from_ref(&setup.inside));
+}
+
+#[test]
+fn parent_folder_is_never_the_disk_root() {
+    let root = Path::new("/");
+    assert_eq!(parent_workspace(&root.join("a.md")), None);
+    assert_eq!(parent_workspace(root), None);
+    let folder = root.join("work");
+    assert_eq!(
+        parent_workspace(&folder.join("a.md")),
+        Some(folder.as_path())
+    );
 }
 
 #[gpui::test]
