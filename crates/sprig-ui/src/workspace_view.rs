@@ -37,7 +37,8 @@ use crate::{
     },
     assets::icons,
     document_view::{
-        DocumentEvent, DocumentView, OtherTabCheck, ViewMode, ViewState, loading_spinner,
+        DocumentEvent, DocumentView, MatchTarget, OtherTabCheck, ViewMode, ViewState,
+        loading_spinner,
     },
     file_tree::{FileTreeEvent, FileTreeView},
     find_bar::FindMemory,
@@ -405,8 +406,19 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            // Selecting the match is M2-03.
-            SearchPanelEvent::Open { path, .. } => self.open_file(path.clone(), None, cx),
+            SearchPanelEvent::Open {
+                path,
+                line,
+                range,
+                query,
+            } => {
+                let target = MatchTarget {
+                    line: *line,
+                    range: range.clone(),
+                    query: query.clone(),
+                };
+                self.open_at_match(path.clone(), target, cx);
+            }
             // The query is part of the session.
             SearchPanelEvent::SessionChanged => cx.notify(),
         }
@@ -616,9 +628,18 @@ impl WorkspaceView {
     /// file opens in a new tab after the active tab (T-1). The file loads
     /// on the background executor; it is only read (F-11).
     pub fn open_file(&mut self, path: PathBuf, anchor: Option<String>, cx: &mut Context<Self>) {
-        let Some((id, new)) = self.update_state(cx, |state| state.open_file(path.clone())) else {
-            return;
-        };
+        self.open_tab(path, anchor, cx);
+    }
+
+    /// [`Self::open_file`]; the tab of the file, if there is a workspace
+    /// state.
+    fn open_tab(
+        &mut self,
+        path: PathBuf,
+        anchor: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<TabId> {
+        let (id, new) = self.update_state(cx, |state| state.open_file(path.clone()))?;
         RecentItems::add_file(&path, cx);
         if new {
             let document = self.make_document(id, cx);
@@ -630,6 +651,25 @@ impl WorkspaceView {
             preview.update(cx, |preview, cx| preview.scroll_to_anchor(&anchor, cx));
         }
         self.tab_changed(false, cx);
+        Some(id)
+    }
+
+    /// Open the file at `path` as [`Self::open_file`] does, and go to the
+    /// search result `target` in it (S-4). The tab keeps its mode. The find
+    /// bars get the query (#107 Q2), so ⌘G goes to the next match. The
+    /// focus goes to the tab: its editor if it shows, else its preview
+    /// (#107 Q1).
+    pub fn open_at_match(&mut self, path: PathBuf, target: MatchTarget, cx: &mut Context<Self>) {
+        *self.find_memory.borrow_mut() = target.query.clone();
+        let Some(document) = self
+            .open_tab(path, None, cx)
+            .and_then(|id| self.documents.get(&id).cloned())
+        else {
+            return;
+        };
+        document.update(cx, |document, cx| document.go_to_match(target, cx));
+        self.focus_active = true;
+        cx.notify();
     }
 
     /// Make the document of a new tab.

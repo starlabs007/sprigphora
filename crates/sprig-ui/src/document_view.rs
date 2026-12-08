@@ -9,6 +9,7 @@
 //! Save button.
 
 use std::{
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
@@ -37,7 +38,8 @@ use gpui_kit::assets::IconName;
 use ropey::{LineType, Rope};
 use sprig_document::{
     DiskChange, DiskState, Document, LineEnding, ReadOnlyReason, SaveJob, SaveOutcome, Saved,
-    disk_change, find::Matcher,
+    disk_change,
+    find::{FindQuery, Matcher},
 };
 use sprig_settings::{DefaultMode, LargeFileSettings};
 
@@ -93,6 +95,10 @@ pub const PARSE_DEBOUNCE: Duration = Duration::from_millis(100);
 /// scroll events of the other pane are not synced back, so the two panes
 /// do not drive each other in a loop.
 pub const SCROLL_DRIVER_HOLD: Duration = Duration::from_millis(150);
+
+/// Open at match (S-4): the lines of text that show above the match line
+/// at the top of the editor, so the match is not on the top edge.
+pub const MATCH_CONTEXT_LINES: f64 = 3.;
 
 /// Vertical split default (E-2): the editor has half of the width.
 pub const DEFAULT_VERTICAL_EDITOR_FRACTION: f32 = 0.5;
@@ -214,6 +220,19 @@ pub struct EditorView {
     pub selection: (usize, usize),
     /// The vertical scroll offset, in points (0 or less).
     pub scroll_y: f64,
+}
+
+/// Where a search result opens a document (S-4, TDD §8.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchTarget {
+    /// The line number, from 1.
+    pub line: usize,
+    /// The match, as byte offsets from the line start in the document text.
+    pub range: Range<usize>,
+    /// The query that found the match. If it does not find the same match
+    /// in the text now (the line changed), the cursor goes to the line
+    /// start and no text is selected.
+    pub query: FindQuery,
 }
 
 /// Asks the window if another tab shows the file at a path (Save As): `Some`
@@ -456,6 +475,8 @@ pub struct DocumentView {
     disk_recheck: bool,
     /// The cursor and place to keep in a reload.
     pending_reload: Option<ReloadPlace>,
+    /// A search result to go to when the file that loads shows (S-4).
+    pending_match: Option<MatchTarget>,
     /// The find bar above the editor, while it is open (E-8).
     find_bar: Option<Entity<FindBar>>,
     /// The last query and options of the window's find bars (#51 Q3).
@@ -542,6 +563,7 @@ impl DocumentView {
             disk_recheck: false,
             reload_prompt: None,
             pending_reload: None,
+            pending_match: None,
             find_bar: None,
             find_memory: FindMemory::default(),
             find_bar_subscription: None,
@@ -1112,6 +1134,65 @@ impl DocumentView {
         cx.notify();
     }
 
+    /// Go to a search result (S-4): select the match and scroll each pane
+    /// that shows to it. The mode does not change. In Read mode only the
+    /// preview scrolls; the editor gets the selection, and shows it when
+    /// the mode changes. A file that loads goes to the match when it shows.
+    pub fn go_to_match(&mut self, target: MatchTarget, cx: &mut Context<Self>) {
+        if self.load_task.is_some() || self.loaded.is_some() || self.document.is_none() {
+            self.pending_match = Some(target);
+        } else {
+            self.place_at_match(target, cx);
+        }
+    }
+
+    /// Select the match of `target` in the text, or put the cursor at the
+    /// start of its line if the text there is not a match now, and give the
+    /// panes the match line as their place. Never selects text that is not
+    /// a match.
+    fn place_at_match(&mut self, target: MatchTarget, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let text = document.text();
+        let last_line = text.len_lines(LineType::LF_CR).saturating_sub(1);
+        let line = target.line.saturating_sub(1).min(last_line);
+        let line_start = text.line_to_byte_idx(line, LineType::LF_CR);
+        // From the line start: `^`, `\b` and whole word see the same text
+        // before the match as in the full text (a line break or nothing).
+        let rest = text.slice(line_start..).to_string();
+        let found = Matcher::new(&target.query)
+            .ok()
+            .flatten()
+            .is_some_and(|matcher| matcher.is_match_at(&rest, &target.range));
+        let selection = if found {
+            line_start + target.range.start..line_start + target.range.end
+        } else {
+            line_start..line_start
+        };
+        match &self.editor {
+            // The editor has the text: select in it now.
+            Some(editor) if self.pending_text.is_none() => {
+                editor.update(cx, |editor, cx| editor.set_selected_range(selection, cx));
+            }
+            // The editor gets the selection with the text. The place below
+            // scrolls it.
+            _ => {
+                self.pending_editor_view = Some(EditorView {
+                    selection: (selection.start, selection.end),
+                    scroll_y: 0.,
+                });
+            }
+        }
+        let line = line as f64;
+        self.pending_place = Some(Place {
+            editor: Some((line - MATCH_CONTEXT_LINES).max(0.)),
+            preview: Some(line),
+        });
+        self.remembered = Remembered::default();
+        cx.notify();
+    }
+
     /// Focus the editor if it shows, else the preview (a tab became
     /// active).
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -1134,6 +1215,7 @@ impl DocumentView {
         if self.path() != Some(path.as_path()) {
             self.disk_notice = None;
             self.pending_reload = None;
+            self.pending_match = None;
         }
         let version = self.version;
         self.parse_task = None;
@@ -1303,6 +1385,9 @@ impl DocumentView {
             self.pending_place = Some(kept.place);
         }
         self.remembered = Remembered::default();
+        if let Some(target) = self.pending_match.take() {
+            self.place_at_match(target, cx);
+        }
         if !parsed && !self.kind.source_only() {
             // The load skipped the preview parse (#74): the word count and
             // the preview get it now, on the background executor.

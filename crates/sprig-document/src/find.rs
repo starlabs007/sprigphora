@@ -110,6 +110,24 @@ impl Matcher {
             .filter(move |range| !self.whole_word || is_whole_word(text, range))
     }
 
+    /// Whether `range` of `text` is a match: the match that starts there
+    /// ends at `range.end`. Open at match (S-4) uses it to see if a search
+    /// result is still in the text. A match that an earlier match overlaps
+    /// is not one of [`Matcher::find_all`], but this returns `true` for it.
+    pub fn is_match_at(&self, text: &str, range: &Range<usize>) -> bool {
+        if range.is_empty()
+            || range.end > text.len()
+            || !text.is_char_boundary(range.start)
+            || !text.is_char_boundary(range.end)
+        {
+            return false;
+        }
+        self.re
+            .find_at(text, range.start)
+            .is_some_and(|found| found.range() == *range)
+            && (!self.whole_word || is_whole_word(text, range))
+    }
+
     /// The text that replaces the match at `range` of `text`. In regex mode,
     /// `$1` and `${name}` get the text of their group; else `replacement` is
     /// used as it is.
@@ -329,6 +347,34 @@ mod tests {
             "$1 $1"
         );
         assert_eq!(matcher.replace_all_edit(text, &[], "b"), None);
+    }
+
+    #[test]
+    fn is_match_at_checks_the_range_and_the_options() {
+        let text = "cat concat\nCat café";
+        let matcher = Matcher::new(&query("cat")).unwrap().unwrap();
+        assert!(matcher.is_match_at(text, &(0..3)));
+        assert!(matcher.is_match_at(text, &(7..10)));
+        assert!(matcher.is_match_at(text, &(11..14)));
+        assert!(!matcher.is_match_at(text, &(1..4)), "not a match");
+        assert!(!matcher.is_match_at(text, &(0..2)), "the match is longer");
+        assert!(!matcher.is_match_at(text, &(0..0)), "empty");
+        assert!(!matcher.is_match_at(text, &(18..21)), "after the end");
+        assert!(!matcher.is_match_at(text, &(18..19)), "not a char boundary");
+        let word = FindQuery {
+            whole_word: true,
+            ..query("cat")
+        };
+        let word = Matcher::new(&word).unwrap().unwrap();
+        assert!(word.is_match_at(text, &(0..3)));
+        assert!(!word.is_match_at(text, &(7..10)), "inside a word");
+        let anchored = FindQuery {
+            regex: true,
+            ..query("^cat")
+        };
+        let anchored = Matcher::new(&anchored).unwrap().unwrap();
+        assert!(anchored.is_match_at(text, &(11..14)), "line start");
+        assert!(!anchored.is_match_at(text, &(7..10)));
     }
 
     #[test]

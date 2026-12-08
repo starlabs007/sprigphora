@@ -32,7 +32,7 @@ pub mod zoom;
 
 pub use assets::SprigAssets;
 pub use document_view::{
-    DiskNotice, DocumentEvent, DocumentView, SplitLayout, ViewMode, ViewState,
+    DiskNotice, DocumentEvent, DocumentView, MatchTarget, SplitLayout, ViewMode, ViewState,
 };
 pub use file_tree::{FileTreeEvent, FileTreeView};
 pub use find_bar::{FindBar, FindBarEvent, FindMemory, FindOption};
