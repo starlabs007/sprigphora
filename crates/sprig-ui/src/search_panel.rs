@@ -278,6 +278,17 @@ struct SearchTiming {
 
 impl EventEmitter<SearchPanelEvent> for SearchPanel {}
 
+impl SearchPanel {
+    /// Whether a part of the panel has the focus: a field or the result
+    /// list. The list check reads the last frame.
+    pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        [&self.query_input, &self.include_input, &self.exclude_input]
+            .iter()
+            .any(|input| input.focus_handle(cx).is_focused(window))
+            || self.list_focus.contains_focused(window, cx)
+    }
+}
+
 impl Focusable for SearchPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.query_input.focus_handle(cx)

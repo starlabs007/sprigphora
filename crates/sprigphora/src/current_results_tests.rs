@@ -174,11 +174,7 @@ fn a_hidden_panel_does_no_work_and_updates_when_it_shows(cx: &mut TestAppContext
     assert!(!cx.read(|cx| panel.read(cx).is_busy()));
     assert_eq!(flow.results(cx), alpha_results());
 
-    // The hidden query field had the focus, so a second ⌘B reaches no
-    // view in the test window: show the sidebar as the menu does.
-    flow.view
-        .update(cx, |view, cx| view.set_sidebar_visible(true, cx));
-    flow.draw(cx);
+    flow.keys("cmd-b", cx);
     assert!(cx.read(|cx| panel.read(cx).is_visible()));
     flow.wait(cx);
     let mut expected = alpha_results();

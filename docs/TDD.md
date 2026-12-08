@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.48 (M2 close-out: P-6, P-8, flow 8, #109) |
+| Status | Draft v0.49 (focus leaves a hidden sidebar §8.4, #115) |
 | Date | 2026-12-08 |
 | Based on | `docs/PRD.md` v0.21 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1089,6 +1089,11 @@ the left sidebar (`SidebarPanel::Search`, the switch button "Search").
   in regex mode), unless it is one whole match of the query: the ⌘F rule
   (§7.1). The editor binds ⌘⇧F to its own Replace, which it does not
   handle, so the key reaches the window.
+- ⌘B (View ▸ Toggle Sidebar) hides the sidebar. A hidden element gets no
+  keys, so when a field or list of the sidebar (Search panel or file
+  tree) has the focus, the focus goes to the active tab, else to the
+  window (#115), in the same frame rule as a tab that is not active any
+  more. A second ⌘B then shows the sidebar again.
 - Fields: the query with the options Case, Whole word and Regex in it
   (Lucide icons, the name in the tooltip and the VoiceOver label), and the
   include and exclude fields behind the "…" toggle (#106 Q2). Hidden
