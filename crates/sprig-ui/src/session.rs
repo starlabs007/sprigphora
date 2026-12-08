@@ -5,10 +5,30 @@ use std::path::PathBuf;
 
 use gpui::{ListOffset, WindowBounds, px};
 use sprig_workspace::{
-    EditorSession, FrameState, PreviewTop, SessionMode, SessionSplit, TabSession, WindowFrame,
+    EditorSession, FrameState, PreviewTop, SessionMode, SessionPanel, SessionSplit, TabSession,
+    WindowFrame,
 };
 
-use crate::document_view::{EditorView, SplitLayout, ViewMode, ViewState};
+use crate::{
+    document_view::{EditorView, SplitLayout, ViewMode, ViewState},
+    workspace_view::SidebarPanel,
+};
+
+impl From<SidebarPanel> for SessionPanel {
+    fn from(panel: SidebarPanel) -> Self {
+        match panel {
+            SidebarPanel::Files => SessionPanel::Files,
+        }
+    }
+}
+
+impl From<SessionPanel> for SidebarPanel {
+    fn from(panel: SessionPanel) -> Self {
+        match panel {
+            SessionPanel::Files => SidebarPanel::Files,
+        }
+    }
+}
 
 impl From<ViewMode> for SessionMode {
     fn from(mode: ViewMode) -> Self {

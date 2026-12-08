@@ -13,6 +13,11 @@
 //! the disk is read on the background executor, and only loaded folders
 //! change. Expansion and selection stay (they are kept by node id).
 //!
+//! The session keeps the expanded folders, the selection and the top row
+//! (#88, TDD §12.3). [`FileTreeView::restore`] reads the saved folders in
+//! one task on the background executor and adds them to the tree on the UI
+//! thread, parents first.
+//!
 //! The tree never writes to disk (F-11).
 
 use std::{
@@ -34,8 +39,9 @@ use gpui_component::{
     v_flex,
 };
 use sprig_workspace::{
-    FsEvent, IgnoredFiles, NodeId, Row, TreeChange, Workspace, filter_files, read_folder,
-    resolve_tree_changes, walk_files,
+    FsEvent, IgnoredFiles, MAX_RESTORED_FOLDERS, NodeId, RestoredFolder, Row, TreeChange,
+    TreeSession, Workspace, filter_files, read_folder, read_restored_folders, resolve_tree_changes,
+    walk_files,
 };
 
 use crate::{
@@ -63,6 +69,18 @@ struct Filter {
     stale: bool,
     /// A match for this query runs now.
     matching: bool,
+}
+
+/// A restore of the tree state that reads its folders now (#88).
+struct Restore {
+    /// The state to restore. The session keeps it while the read runs.
+    session: TreeSession,
+    /// The full paths of the folders that the restore reads.
+    paths: HashSet<PathBuf>,
+    /// Folders of `paths` that a watch event changed during the read:
+    /// read again when the restore is applied.
+    stale: HashSet<PathBuf>,
+    _task: Task<()>,
 }
 
 /// The file tree view of one workspace.
@@ -93,6 +111,7 @@ pub struct FileTreeView {
     /// Folders whose running read can miss a watch event: read again
     /// when it ends.
     stale_reads: HashSet<NodeId>,
+    restore: Option<Restore>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -130,6 +149,7 @@ impl FileTreeView {
             pending_batches: VecDeque::new(),
             batch_task: None,
             stale_reads: HashSet::new(),
+            restore: None,
             _subscriptions: subscriptions,
         };
         let root = this.workspace.read(cx).tree().root();
@@ -194,10 +214,140 @@ impl FileTreeView {
         self.rebuild_rows(cx);
     }
 
+    /// Select the row of `id` and scroll it into view, if it shows.
+    pub fn select(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        if let Some(ix) = self.row_of(Some(id)) {
+            self.select_row(ix, cx);
+        }
+    }
+
     /// Collapse a folder.
     pub fn collapse(&mut self, id: NodeId, cx: &mut Context<Self>) {
         if self.expanded.remove(&id) {
             self.rebuild_rows(cx);
+        }
+    }
+
+    /// The state of the tree for the session (#88): the expanded folders,
+    /// the selected row and the top row. While a restore reads its folders,
+    /// the state that it restores. The filter is not kept (#88 Q2): while
+    /// it shows, the top row is not known.
+    pub fn session(&self, cx: &App) -> TreeSession {
+        if let Some(restore) = &self.restore {
+            return restore.session.clone();
+        }
+        let tree = self.workspace.read(cx).tree();
+        let top = self
+            .filter
+            .is_none()
+            .then(|| self.rows.get(self.top_row_ix()))
+            .flatten()
+            .and_then(|row| tree.relative_path(row.id));
+        TreeSession {
+            expanded: tree.expanded_paths(|id| self.expanded.contains(&id), MAX_RESTORED_FOLDERS),
+            selected: self.selected.and_then(|id| tree.relative_path(id)),
+            top,
+        }
+    }
+
+    /// The index of the row at the top of the list.
+    fn top_row_ix(&self) -> usize {
+        let state = self.scroll.0.borrow();
+        if let Some(deferred) = &state.deferred_scroll_to_item
+            && matches!(deferred.strategy, ScrollStrategy::Top)
+        {
+            return deferred.item_index;
+        }
+        // Each row has this height (`render_row`).
+        let scrolled = -state.base_handle.offset().y.as_f32();
+        (scrolled.max(0.) / layout::TREE_ROW_HEIGHT).floor() as usize
+    }
+
+    /// Restore the state of the session (#88): one task on the background
+    /// executor reads the saved folders, parents first; then the UI thread
+    /// adds them to the tree, and selects and scrolls. Folders that are
+    /// gone, became files, cannot be read or are never shown are skipped.
+    pub fn restore(&mut self, session: TreeSession, cx: &mut Context<Self>) {
+        let session = session.checked();
+        if session == TreeSession::default() {
+            return;
+        }
+        let root = self.workspace.read(cx).root().to_path_buf();
+        let paths = std::iter::once(root.clone())
+            .chain(
+                session
+                    .expanded
+                    .iter()
+                    .flat_map(|path| path.ancestors().map(|p| root.join(p))),
+            )
+            .collect();
+        let read = cx.background_spawn({
+            let expanded = session.expanded.clone();
+            async move { read_restored_folders(&root, &expanded) }
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let folders = read.await;
+            let _ = this.update(cx, |this, cx| this.finish_restore(folders, cx));
+        });
+        self.restore = Some(Restore {
+            session,
+            paths,
+            stale: HashSet::new(),
+            _task: task,
+        });
+    }
+
+    /// Whether a restore reads its folders now.
+    pub fn is_restoring(&self) -> bool {
+        self.restore.is_some()
+    }
+
+    fn finish_restore(&mut self, folders: Vec<RestoredFolder>, cx: &mut Context<Self>) {
+        let Some(restore) = self.restore.take() else {
+            return;
+        };
+        let expanded = self.workspace.update(cx, |ws, cx| {
+            let expanded = ws.tree_mut().apply_restored(folders);
+            cx.notify();
+            expanded
+        });
+        self.expanded.extend(expanded);
+        // A watch event came during the read: read those folders again.
+        for path in restore.stale {
+            let tree = self.workspace.read(cx).tree();
+            if let Some(id) = tree
+                .find(&path)
+                .filter(|&id| tree.node(id).is_some_and(|n| n.children().is_some()))
+            {
+                self.read(id, path, true, cx).detach();
+            }
+        }
+        self.rebuild_rows(cx);
+        let TreeSession { selected, top, .. } = restore.session;
+        // A selection that the user made meanwhile stays.
+        if self.selected.is_none()
+            && let Some(ix) = selected.and_then(|path| self.nearest_row(&path, cx))
+        {
+            self.selected = self.rows.get(ix).map(|row| row.id);
+            self.selected_ix = ix;
+        }
+        if let Some(ix) = top.and_then(|path| self.nearest_row(&path, cx)) {
+            // Strict: a row that shows already must still go to the top.
+            self.scroll.scroll_to_item_strict(ix, ScrollStrategy::Top);
+        }
+        cx.notify();
+    }
+
+    /// The row of `path` (relative to the root), or else of its nearest
+    /// parent that shows as a row.
+    fn nearest_row(&self, path: &Path, cx: &App) -> Option<usize> {
+        let tree = self.workspace.read(cx).tree();
+        let mut id = tree.nearest(path)?;
+        loop {
+            if let Some(ix) = self.row_of(Some(id)) {
+                return Some(ix);
+            }
+            id = tree.node(id)?.parent().filter(|&p| p != tree.root())?;
         }
     }
 
@@ -240,6 +390,10 @@ impl FileTreeView {
             .collect();
         let mut loaded = tree.loaded_folders();
         loaded.extend(reading.keys().cloned());
+        // The folders of a restore count as loaded too (#88).
+        if let Some(restore) = &self.restore {
+            loaded.extend(restore.paths.iter().cloned());
+        }
         let root = tree.root_path().to_path_buf();
         let resolve =
             cx.background_spawn(async move { resolve_tree_changes(&batch, &root, &loaded) });
@@ -276,6 +430,11 @@ impl FileTreeView {
             for path in paths {
                 if let Some(&id) = reading.get(*path) {
                     self.stale_reads.insert(id);
+                }
+                if let Some(restore) = self.restore.as_mut()
+                    && restore.paths.contains(*path)
+                {
+                    restore.stale.insert(path.to_path_buf());
                 }
             }
         }
@@ -746,6 +905,8 @@ impl Render for FileTreeView {
                     .track_focus(&self.focus_handle)
                     .flex_1()
                     .min_h_0()
+                    // The top row is part of the session (#88).
+                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                     .map(|area| match self.filter_status() {
                         Some(status) => area.child(
                             div()

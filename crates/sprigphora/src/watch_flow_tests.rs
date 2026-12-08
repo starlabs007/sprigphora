@@ -16,7 +16,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_test_support::FakeWatcher;
 use sprig_ui::{DiskNotice, DocumentView, FileWatcher, WorkspaceView, strings};
-use sprig_workspace::{FsEvent, Recursion};
+use sprig_workspace::{FsEvent, Recursion, TreeSession};
 use tempfile::TempDir;
 
 use crate::app::{AppPaths, init_with, open_folders, open_workspace_window};
@@ -577,4 +577,33 @@ fn file_created_during_an_expand_shows(cx: &mut TestAppContext) {
     });
     flow.draw(cx);
     assert!(flow.tree_rows(cx).contains(&PathBuf::from("docs/y.md")));
+}
+
+/// A file created while a tree restore reads its folders shows: the
+/// folder is read again when the restore is applied (#88).
+#[gpui::test]
+fn file_created_during_a_tree_restore_shows(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let tree = cx.read(|cx| flow.view.read(cx).file_tree().cloned().unwrap());
+    tree.update(cx, |tree, cx| {
+        tree.restore(
+            TreeSession {
+                expanded: vec![PathBuf::from("docs")],
+                ..TreeSession::default()
+            },
+            cx,
+        )
+    });
+    // The restore read runs, but its result is not set yet.
+    while cx.dispatcher.tick(true) {}
+    assert!(tree.read_with(cx, |tree, _| tree.is_restoring()));
+    fs::write(flow.root.join("docs/y.md"), "y").unwrap();
+    tree.update(cx, |tree, cx| {
+        tree.apply_batch(vec![FsEvent::Created(flow.root.join("docs/y.md"))], cx)
+    });
+    flow.draw(cx);
+    assert!(!tree.read_with(cx, |tree, _| tree.is_restoring()));
+    let rows = flow.tree_rows(cx);
+    assert!(rows.contains(&PathBuf::from("docs/a.md")), "{rows:?}");
+    assert!(rows.contains(&PathBuf::from("docs/y.md")), "{rows:?}");
 }

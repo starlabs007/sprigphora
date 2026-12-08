@@ -118,6 +118,70 @@ pub fn read_folder(path: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// A folder that a restore read (#88): its path below the workspace folder,
+/// its listing, and whether it was expanded. Folders that are only the
+/// parents of an expanded folder are read too, with `expanded: false`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RestoredFolder {
+    /// The path below the workspace folder; empty for the root.
+    pub path: PathBuf,
+    /// The listing, as [`read_folder`] gives it.
+    pub entries: Vec<Entry>,
+    /// Whether the folder was expanded.
+    pub expanded: bool,
+}
+
+/// Read the folders of a restored tree (#88): the root, each folder of
+/// `expanded` (paths below `root`) and their parents, parents first. This
+/// does blocking file I/O: call it on a background thread.
+///
+/// A folder is read only if its parent's listing has a folder of that name.
+/// So a folder that was deleted, that became a file or that is never shown
+/// (`.git`) is skipped, with all folders below it. A folder that cannot be
+/// read is skipped too (log only), as a failed expand.
+pub fn read_restored_folders(root: &Path, expanded: &[PathBuf]) -> Vec<RestoredFolder> {
+    let wanted: HashSet<&Path> = expanded.iter().map(PathBuf::as_path).collect();
+    // All folders to read: each expanded folder and its parents.
+    let mut paths: Vec<&Path> = vec![Path::new("")];
+    let mut seen: HashSet<&Path> = paths.iter().copied().collect();
+    for path in expanded {
+        let mut ancestors: Vec<&Path> = path.ancestors().filter(|p| seen.insert(p)).collect();
+        ancestors.reverse();
+        paths.extend(ancestors);
+    }
+    // Parents first: by depth, and the order of the list in each depth.
+    paths.sort_by_key(|p| p.components().count());
+
+    let mut listings: HashMap<&Path, Vec<Entry>> = HashMap::new();
+    let mut folders = Vec::new();
+    for path in paths {
+        if let Some((parent, name)) = path.parent().zip(path.file_name()) {
+            let is_listed_folder = listings.get(parent).is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|e| e.kind == NodeKind::Folder && e.name == name)
+            });
+            if !is_listed_folder {
+                continue;
+            }
+        }
+        match read_folder(&root.join(path)) {
+            Ok(entries) => {
+                listings.insert(path, entries.clone());
+                folders.push(RestoredFolder {
+                    path: path.to_path_buf(),
+                    entries,
+                    expanded: wanted.contains(path),
+                });
+            }
+            Err(err) => {
+                tracing::debug!(path = %path.display(), "cannot read a restored folder: {err}");
+            }
+        }
+    }
+    folders
+}
+
 /// The kind of the item at `path`. Links are followed, so a link to a
 /// folder is a folder. A broken link is a file.
 pub fn kind_of(path: &Path) -> NodeKind {
@@ -291,6 +355,72 @@ impl FileTree {
         let entries = read_folder(&path)?;
         self.set_children(id, entries);
         Ok(())
+    }
+
+    /// Set the listings of a restore (#88), from [`read_restored_folders`],
+    /// parents first. A folder that is not in the tree (any more) is
+    /// skipped. Returns the ids of the folders that were expanded.
+    pub fn apply_restored(&mut self, folders: Vec<RestoredFolder>) -> Vec<NodeId> {
+        let mut expanded = Vec::new();
+        for folder in folders {
+            let Some(id) = self
+                .find(&folder.path)
+                .filter(|&id| self.node(id).is_some_and(Node::is_folder))
+            else {
+                continue;
+            };
+            self.set_children(id, folder.entries);
+            if folder.expanded && id != ROOT {
+                expanded.push(id);
+            }
+        }
+        expanded
+    }
+
+    /// The paths below the root of the loaded folders for which
+    /// `is_expanded` is true, by depth and then in tree order, at most
+    /// `max` (#88). Expanded folders inside a collapsed folder count too:
+    /// they show again when it expands.
+    pub fn expanded_paths(&self, is_expanded: impl Fn(NodeId) -> bool, max: usize) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        let mut queue = std::collections::VecDeque::from([(ROOT, PathBuf::new())]);
+        while let Some((id, path)) = queue.pop_front() {
+            let Some(children) = self.node(id).and_then(|n| n.children.as_ref()) else {
+                continue;
+            };
+            for &child in children {
+                let Some(node) = self.node(child).filter(|n| n.is_folder()) else {
+                    continue;
+                };
+                if is_expanded(child) {
+                    if paths.len() == max {
+                        return paths;
+                    }
+                    let child_path = path.join(&node.name);
+                    paths.push(child_path.clone());
+                    queue.push_back((child, child_path));
+                } else if node.children.is_some() {
+                    queue.push_back((child, path.join(&node.name)));
+                }
+            }
+        }
+        paths
+    }
+
+    /// The node at `path` (relative to the root), or else its nearest
+    /// parent in the loaded tree. `None` if no part of the path is there.
+    pub fn nearest(&self, path: &Path) -> Option<NodeId> {
+        let mut id = ROOT;
+        for component in path.components() {
+            let Component::Normal(name) = component else {
+                break;
+            };
+            match self.child_named(id, name) {
+                Some(child) => id = child,
+                None => break,
+            }
+        }
+        (id != ROOT).then_some(id)
     }
 
     /// The visible rows: the children of the root, and the children of each
