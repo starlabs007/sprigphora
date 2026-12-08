@@ -17,6 +17,8 @@ mod focus_guard_tests;
 #[cfg(test)]
 mod format_flow_tests;
 #[cfg(test)]
+mod git_panel_tests;
+#[cfg(test)]
 mod git_status_tests;
 #[cfg(test)]
 mod guard_flow_tests;

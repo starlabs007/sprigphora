@@ -19,6 +19,7 @@ impl From<SidebarPanel> for SessionPanel {
         match panel {
             SidebarPanel::Files => SessionPanel::Files,
             SidebarPanel::Search => SessionPanel::Search,
+            SidebarPanel::Git => SessionPanel::Git,
         }
     }
 }
@@ -28,6 +29,7 @@ impl From<SessionPanel> for SidebarPanel {
         match panel {
             SessionPanel::Files => SidebarPanel::Files,
             SessionPanel::Search => SidebarPanel::Search,
+            SessionPanel::Git => SidebarPanel::Git,
         }
     }
 }

@@ -24,7 +24,7 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{App, AppContext as _, Context, EventEmitter, Global, Task};
+use gpui::{App, AppContext as _, Context, EventEmitter, Global, SharedString, Task};
 use sprig_git::{
     BranchStatus, Change, CliGitBackend, EntryKind, FindOptions, GitBackend, GitError, Head,
     RepoId, RepoInfo, RepoStatus, find_git,
@@ -98,7 +98,9 @@ impl Badge {
         }
     }
 
-    fn of_change(change: Change) -> Option<Self> {
+    /// The badge of one side (index or work tree) of an entry. `None` for
+    /// no change.
+    pub fn of_change(change: Change) -> Option<Self> {
         match change {
             Change::Unmodified => None,
             Change::Modified | Change::TypeChanged => Some(Self::Modified),
@@ -193,6 +195,152 @@ impl RepoMarks {
     }
 }
 
+/// A group of the Git panel (G-2, #124): the kind of change that a row
+/// shows. The order of the variants is the order in the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum GitGroup {
+    /// Files with a merge conflict.
+    Conflicts,
+    /// Changes in the index, against `HEAD`.
+    Staged,
+    /// Changes in the work tree, against the index.
+    Changes,
+    /// Files that git does not track.
+    Untracked,
+}
+
+impl GitGroup {
+    /// All groups, in the order of the panel.
+    pub const ALL: [GitGroup; 4] = [
+        GitGroup::Conflicts,
+        GitGroup::Staged,
+        GitGroup::Changes,
+        GitGroup::Untracked,
+    ];
+
+    /// The title of the group in the panel.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Conflicts => strings::GIT_GROUP_CONFLICTS,
+            Self::Staged => strings::GIT_GROUP_STAGED,
+            Self::Changes => strings::GIT_GROUP_CHANGES,
+            Self::Untracked => strings::GIT_GROUP_UNTRACKED,
+        }
+    }
+}
+
+/// A file row of the Git panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelEntry {
+    /// The path, relative to the repository root.
+    pub path: PathBuf,
+    /// The file name.
+    pub name: SharedString,
+    /// The folder path, relative to the repository root (empty at the
+    /// root).
+    pub folder: SharedString,
+    /// The badge of the change of this group.
+    pub badge: Badge,
+}
+
+impl PanelEntry {
+    fn new(path: &Path, badge: Badge) -> Self {
+        let name = path
+            .file_name()
+            .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy());
+        let folder = path
+            .parent()
+            .map(|folder| folder.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Self {
+            path: path.to_path_buf(),
+            name: name.into_owned().into(),
+            folder: folder.into(),
+            badge,
+        }
+    }
+}
+
+/// The changed files of one repository, in the groups of the Git panel
+/// (#124). Made on the background executor with the marks, so the panel
+/// only lists indexes on the UI thread (P-7).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RepoGroups {
+    /// The groups that have files, in [`GitGroup::ALL`] order. In each
+    /// group the files are in the order of the status (path order).
+    pub groups: Vec<(GitGroup, Vec<PanelEntry>)>,
+}
+
+impl RepoGroups {
+    /// The groups of `status` of the repository at `root`. A file with
+    /// changes in the index and in the work tree is in both groups (as in
+    /// `git status`). Entries at one of `nested` (the roots of nested
+    /// repositories, which have their own section) are left out.
+    pub fn new(root: &Path, status: &RepoStatus, nested: &[PathBuf]) -> Self {
+        let mut by_group: BTreeMap<GitGroup, Vec<PanelEntry>> = BTreeMap::new();
+        for entry in &status.entries {
+            if nested.contains(&root.join(&entry.path)) {
+                continue;
+            }
+            let mut add = |group: GitGroup, badge: Badge| {
+                by_group
+                    .entry(group)
+                    .or_default()
+                    .push(PanelEntry::new(&entry.path, badge));
+            };
+            match &entry.kind {
+                EntryKind::Unmerged { .. } => add(GitGroup::Conflicts, Badge::Conflict),
+                EntryKind::Ordinary {
+                    index, worktree, ..
+                }
+                | EntryKind::Renamed {
+                    index, worktree, ..
+                } => {
+                    if let Some(badge) = Badge::of_change(*index) {
+                        add(GitGroup::Staged, badge);
+                    }
+                    if let Some(badge) = Badge::of_change(*worktree) {
+                        add(GitGroup::Changes, badge);
+                    }
+                }
+                EntryKind::Untracked => add(GitGroup::Untracked, Badge::Untracked),
+                EntryKind::Ignored => {}
+            }
+        }
+        Self {
+            groups: by_group.into_iter().collect(),
+        }
+    }
+
+    /// Whether no group has a file.
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
+}
+
+/// A repository as the Git panel shows it.
+#[derive(Clone, Debug)]
+pub struct PanelRepo {
+    /// The repository.
+    pub id: RepoId,
+    /// The branch name, or the short commit id of a detached `HEAD`.
+    /// `None` until the first status arrives.
+    pub branch: Option<SharedString>,
+    /// The changed files. `None` until the first status arrives, and
+    /// after a status that failed.
+    pub groups: Option<Arc<RepoGroups>>,
+    /// The last status failed: there is no status to wait for.
+    pub failed: bool,
+}
+
+/// Why git features are off: the app found no usable git (TDD §10.2). The
+/// Git panel shows it (#121 Q3). Not set while the app looks for git, or
+/// when it found one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitOff(pub SharedString);
+
+impl Global for GitOff {}
+
 /// Events of the store.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitStoreEvent {
@@ -205,6 +353,7 @@ pub enum GitStoreEvent {
 struct StatusUpdate {
     status: Arc<RepoStatus>,
     marks: Arc<RepoMarks>,
+    groups: Arc<RepoGroups>,
     nested: Arc<Vec<PathBuf>>,
 }
 
@@ -216,7 +365,12 @@ struct Repo {
     /// The repository of an open file outside the workspace.
     outside: bool,
     status: Option<Arc<RepoStatus>>,
+    /// The last status job failed (for example a corrupt index): the
+    /// repository has no status, but its state is known.
+    failed: bool,
     marks: Arc<RepoMarks>,
+    /// The changed files in the groups of the Git panel.
+    groups: Arc<RepoGroups>,
     /// The nested repository roots that `marks` left out.
     nested: Arc<Vec<PathBuf>>,
     job: Option<Task<()>>,
@@ -231,7 +385,9 @@ impl Repo {
             in_workspace: false,
             outside: false,
             status: None,
+            failed: false,
             marks: Arc::default(),
+            groups: Arc::default(),
             nested: Arc::default(),
             job: None,
             dirty: false,
@@ -400,6 +556,30 @@ impl GitStore {
         self.repos.keys().cloned().collect()
     }
 
+    /// The repositories for the Git panel: the ones of the workspace
+    /// first, then the ones of open files outside it; each part by root.
+    pub fn panel_repos(&self) -> Vec<PanelRepo> {
+        let mut repos: Vec<&Repo> = self.repos.values().collect();
+        repos.sort_by_key(|repo| !repo.in_workspace);
+        repos
+            .into_iter()
+            .map(|repo| PanelRepo {
+                id: repo.info.id.clone(),
+                branch: repo
+                    .status
+                    .as_ref()
+                    .map(|status| branch_name_text(&status.branch).into()),
+                groups: repo.status.as_ref().map(|_| repo.groups.clone()),
+                failed: repo.failed,
+            })
+            .collect()
+    }
+
+    /// Whether the store looks for the repositories of the workspace now.
+    pub fn is_discovering(&self) -> bool {
+        self.discover_task.is_some()
+    }
+
     /// The git folders of the repositories that are not below the
     /// workspace folder: the window watches them, so that a commit or a
     /// branch switch refreshes (for example a workspace that is a folder
@@ -563,6 +743,9 @@ impl GitStore {
             let _ = this.update(cx, |this, cx| {
                 this.discover_task = None;
                 this.set_workspace_repos(found, cx);
+                // The Git panel shows "No git repository" only when the
+                // search ends, also when it found nothing (#137 review).
+                cx.notify();
             });
         }));
     }
@@ -702,9 +885,11 @@ impl GitStore {
                     return Ok(None);
                 }
                 let marks = RepoMarks::new(id.root(), &status, &stop, &nested);
+                let groups = RepoGroups::new(id.root(), &status, &nested);
                 Ok::<_, GitError>(Some(StatusUpdate {
                     status: Arc::new(status),
                     marks: Arc::new(marks),
+                    groups: Arc::new(groups),
                     nested: Arc::new(nested),
                 }))
             }
@@ -729,15 +914,19 @@ impl GitStore {
             // P-8: an equal status draws nothing.
             Ok(None) => {}
             Ok(Some(update)) => {
+                repo.failed = false;
                 repo.status = Some(update.status);
                 repo.marks = update.marks;
+                repo.groups = update.groups;
                 repo.nested = update.nested;
                 cx.notify();
             }
             Err(err) => {
                 log_error(id.root(), &err);
-                if repo.status.take().is_some() {
+                let was_failed = std::mem::replace(&mut repo.failed, true);
+                if repo.status.take().is_some() || !was_failed {
                     repo.marks = Arc::default();
+                    repo.groups = Arc::default();
                     cx.notify();
                 }
             }
@@ -773,10 +962,14 @@ fn find_system_git(setting: Option<PathBuf>, cx: &mut App) {
         cx.update(|cx| match found {
             Ok(exe) => {
                 tracing::info!(path = %exe.path.display(), version = %exe.version, "git");
+                if cx.has_global::<GitOff>() {
+                    cx.remove_global::<GitOff>();
+                }
                 cx.set_global(Git(Arc::new(CliGitBackend::new(exe))));
             }
             Err(reason) => {
                 tracing::warn!("git features are off: {reason}");
+                cx.set_global(GitOff(reason.to_string().into()));
                 if cx.has_global::<Git>() {
                     cx.remove_global::<Git>();
                 }

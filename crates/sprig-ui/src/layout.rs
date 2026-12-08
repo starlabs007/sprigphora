@@ -94,6 +94,11 @@ pub const TREE_ICON_SIZE: f32 = 12.;
 /// Size of the git dot of a folder with changes below it (#123 Q1).
 pub const TREE_GIT_DOT_SIZE: f32 = 6.;
 
+/// Width of the git badge column at the right of a file tree or Git panel
+/// row. The letter (or the folder dot) is centered in it, so letters of
+/// different widths (`M`, `!`) line up on one center line.
+pub const GIT_BADGE_WIDTH: f32 = 16.;
+
 /// Quick Open (T-6): width of the panel. It shrinks in a narrow window.
 pub const QUICK_OPEN_WIDTH: f32 = 560.;
 
@@ -124,6 +129,19 @@ pub const SEARCH_PADDING: f32 = 6.;
 
 /// Search panel: space between the option buttons in the query field.
 pub const SEARCH_OPTION_GAP: f32 = 2.;
+
+/// Git panel (M3-04): height of one row. The same as a file tree row, so
+/// the panels look alike.
+pub const GIT_ROW_HEIGHT: f32 = TREE_ROW_HEIGHT;
+
+/// Git panel: indent of a group title under its repository title.
+pub const GIT_GROUP_INDENT: f32 = TREE_INDENT;
+
+/// Git panel: indent of a file row under its group title.
+pub const GIT_FILE_INDENT: f32 = 2. * TREE_INDENT;
+
+/// Git panel: space around a message (no repository, git off).
+pub const GIT_MESSAGE_PADDING: f32 = 8.;
 
 /// Number of split panes side by side in the widest view mode (E-2).
 pub const MAX_PANES_SIDE_BY_SIDE: f32 = 2.;

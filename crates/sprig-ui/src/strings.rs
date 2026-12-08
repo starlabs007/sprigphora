@@ -113,6 +113,8 @@ pub const MENU_SEARCH_WORKSPACE: &str = "Search Workspace…";
 
 /// View menu: Toggle Sidebar.
 pub const MENU_TOGGLE_SIDEBAR: &str = "Toggle Sidebar";
+/// View menu: show the Git panel (⌃⇧G, G-2).
+pub const MENU_SHOW_GIT_PANEL: &str = "Git";
 /// View menu: Cycle View Mode.
 pub const MENU_CYCLE_VIEW_MODE: &str = "Cycle View Mode";
 /// View menu: Swap the editor and the preview in a split (E-2c).
@@ -156,6 +158,8 @@ pub const DROP_TIP: &str = "Or drop a folder or files on this window.";
 pub const PANEL_FILES: &str = "Files";
 /// Sidebar panel switch: the Search panel (S-1, M2-02).
 pub const PANEL_SEARCH: &str = "Search";
+/// Sidebar panel switch: the Git panel (G-2, M3-04).
+pub const PANEL_GIT: &str = "Git";
 
 /// File tree: hint text in the empty filter field.
 pub const FILTER_PLACEHOLDER: &str = "Filter files";
@@ -659,6 +663,28 @@ pub const GIT_BADGE_RENAMED: &str = "R";
 pub const GIT_BADGE_UNTRACKED: &str = "U";
 /// Tree badge of a file with a merge conflict.
 pub const GIT_BADGE_CONFLICT: &str = "!";
+/// Git panel (#124): the group of files with a merge conflict.
+pub const GIT_GROUP_CONFLICTS: &str = "Merge Conflicts";
+/// Git panel: the group of changes in the index.
+pub const GIT_GROUP_STAGED: &str = "Staged Changes";
+/// Git panel: the group of changes in the work tree.
+pub const GIT_GROUP_CHANGES: &str = "Changes";
+/// Git panel: the group of files that git does not track.
+pub const GIT_GROUP_UNTRACKED: &str = "Untracked";
+/// Git panel: a repository with no changed files.
+pub const GIT_NO_CHANGES: &str = "No changes";
+/// Git panel: the window has no git repository.
+pub const GIT_NO_REPOSITORY: &str = "No git repository.";
+/// Git panel: the app looks for git at start-up (TDD §10.2).
+pub const GIT_LOOKING: &str = "Looking for git…";
+/// Git panel: the title above the reason why git features are off.
+pub const GIT_OFF: &str = "Git features are off.";
+/// Git panel: the button that opens the settings (`git.path`).
+pub const GIT_OPEN_SETTINGS: &str = "Open Settings";
+/// Git panel: the row button that opens the file, not its diff.
+pub const GIT_OPEN_FILE: &str = "Open File";
+/// Git panel: the VoiceOver label of the list.
+pub const GIT_LIST_LABEL: &str = "Changed files";
 /// The branch text of a detached `HEAD` with no commit id (git gave none).
 pub const GIT_DETACHED: &str = "HEAD";
 

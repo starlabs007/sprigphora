@@ -32,6 +32,8 @@ icon_assets!(
         Save,
         // Branch in the status bar (G-3, #123).
         GitBranch,
+        // Open File button of a Git panel row (G-2, #124).
+        FileText,
     ]
 );
 
@@ -100,9 +102,11 @@ pub mod icons {
     pub const SEARCH_FILTERS: IconName = IconName::Ellipsis;
     /// Branch in the status bar (G-3, #123).
     pub const GIT_BRANCH: IconName = IconName::GitBranch;
+    /// Open File button of a Git panel row (G-2, #124).
+    pub const GIT_OPEN_FILE: IconName = IconName::FileText;
 
     /// All of them, for the test.
-    pub const ALL: [IconName; 29] = [
+    pub const ALL: [IconName; 30] = [
         ALERT_NOTE,
         ALERT_TIP,
         ALERT_IMPORTANT,
@@ -132,6 +136,7 @@ pub mod icons {
         SAVE,
         SEARCH_FILTERS,
         GIT_BRANCH,
+        GIT_OPEN_FILE,
     ];
 }
 

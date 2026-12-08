@@ -93,6 +93,10 @@ pub struct WindowSession {
     /// (an empty panel).
     #[serde(deserialize_with = "or_default")]
     pub search: SearchSession,
+    /// The scroll place of the Git panel (#124). A value of the wrong type
+    /// gives the default (the top of the list).
+    #[serde(deserialize_with = "or_default")]
+    pub git: GitSession,
 }
 
 /// A panel of the left sidebar. A name that this version does not know (a
@@ -102,6 +106,8 @@ pub struct WindowSession {
 pub enum SessionPanel {
     /// Workspace search (M2-02).
     Search,
+    /// The Git panel (M3-04).
+    Git,
     /// The file tree. Last: serde wants the `other` variant at the end.
     #[default]
     #[serde(other)]
@@ -135,6 +141,45 @@ pub struct SearchSession {
     /// The include and exclude fields show (#106 Q2).
     #[serde(deserialize_with = "or_default")]
     pub filters_shown: bool,
+}
+
+/// The Git panel of a window (#124): the row at the top of the list. The
+/// rows come from the git status, so a row is named by its repository,
+/// group and file, not by its number. A field of the wrong type is empty.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GitSession {
+    /// The top row. `None`: the top of the list.
+    #[serde(deserialize_with = "or_default")]
+    pub top: Option<GitRowSession>,
+}
+
+/// A row of the Git panel.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitRowSession {
+    /// The root of the repository of the row (its section).
+    pub repo: PathBuf,
+    /// The group of the row. `None`: the section title of the repository.
+    #[serde(default)]
+    pub group: Option<SessionGitGroup>,
+    /// The file of the row, relative to the repository root. `None`: the
+    /// title of the group.
+    #[serde(default)]
+    pub path: Option<PathBuf>,
+}
+
+/// A group of the Git panel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionGitGroup {
+    /// Merge conflicts.
+    Conflicts,
+    /// Staged changes.
+    Staged,
+    /// Changes in the work tree.
+    Changes,
+    /// Untracked files.
+    Untracked,
 }
 
 /// The state of a file tree (#88, TDD §12.3). All paths are relative to
@@ -579,6 +624,13 @@ mod tests {
                     exclude: "target/".into(),
                     filters_shown: true,
                 },
+                git: GitSession {
+                    top: Some(GitRowSession {
+                        repo: PathBuf::from("/tmp/work"),
+                        group: Some(SessionGitGroup::Staged),
+                        path: None,
+                    }),
+                },
             }],
             active_window: Some(0),
             recent: RecentLists {
@@ -712,7 +764,7 @@ mod tests {
     #[test]
     fn bad_tree_entries_are_skipped() {
         let text = r#"{"version": 1, "windows": [{
-            "sidebar_panel": "git",
+            "sidebar_panel": "outline",
             "tree": {"expanded": ["a", 5, "/abs", "../up", "", "a/./b", "a", "c/d"],
                      "selected": 3, "top": ".."}}]}"#;
         let window = &parse_session(text).unwrap().windows[0];
@@ -798,6 +850,36 @@ mod tests {
         let window = &parse_session(text).unwrap().windows[0];
         assert_eq!(window.search, SearchSession::default());
         assert_eq!(window.zoom_percent, Some(90));
+    }
+
+    #[test]
+    fn the_git_panel_and_its_top_row_round_trip() {
+        let text = r#"{"version": 1, "windows": [{"root": "/w", "sidebar_panel": "git",
+            "git": {"top": {"repo": "/w", "group": "changes", "path": "docs/a.md"}}}]}"#;
+        let window = &parse_session(text).unwrap().windows[0];
+        assert_eq!(window.sidebar_panel, SessionPanel::Git);
+        let top = GitRowSession {
+            repo: PathBuf::from("/w"),
+            group: Some(SessionGitGroup::Changes),
+            path: Some(PathBuf::from("docs/a.md")),
+        };
+        assert_eq!(window.git.top, Some(top));
+        let again = parse_session(&session_text(&parse_session(text).unwrap())).unwrap();
+        assert_eq!(again.windows[0].git, window.git);
+    }
+
+    #[test]
+    fn a_git_top_row_of_the_wrong_type_is_the_top_of_the_list() {
+        let text = r#"{"version": 1, "windows": [{"root": "/w", "zoom_percent": 90,
+            "git": {"top": {"repo": "/w", "group": "other"}}}]}"#;
+        let window = &parse_session(text).unwrap().windows[0];
+        assert_eq!(window.git, GitSession::default());
+        assert_eq!(window.zoom_percent, Some(90));
+        let text = r#"{"version": 1, "windows": [{"root": "/w", "git": 3}]}"#;
+        assert_eq!(
+            parse_session(text).unwrap().windows[0].git,
+            GitSession::default()
+        );
     }
 
     #[test]

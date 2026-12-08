@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.54 (git status review fixes §9.4, #135) |
+| Status | Draft v0.55 (Git panel §9.4, session §12.3, #124) |
 | Date | 2026-12-08 |
 | Based on | `docs/PRD.md` v0.22 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1491,8 +1491,8 @@ and the status bar read from it.
 - **Backend:** the app finds git at start-up on the background executor
   (§10.2) and sets the `Git` global (a `CliGitBackend`); again when
   `git.path` changes. No usable git: no global, git features off, the
-  reason in the log (the Git panel shows it, #121 Q3). Tests set
-  `FakeGitBackend`.
+  reason in the log and in the `GitOff` global (the Git panel shows it,
+  #121 Q3). Tests set `FakeGitBackend`.
 - **Repositories (G-1):** the repository of the workspace folder (its root
   can be above the folder), the nested repositories and submodules below
   it, and the repository of each open file outside the workspace (dropped
@@ -1531,7 +1531,10 @@ and the status bar read from it.
   repository root outside it). An equal status (and equal nested roots)
   changes nothing and draws nothing (P-8). The UI thread only swaps the new
   values in; a frame looks up only the rows that it draws.
-- **Badges (#123 Q1, Q2):** a letter at the right of the tree row
+- **Badges (#123 Q1, Q2):** a letter at the right of the tree row,
+  centered in a column of `GIT_BADGE_WIDTH` (16 pt) so that letters and
+  folder dots line up (the Git panel uses the same column for its badges
+  and group counts)
   (`M` modified or type changed, `A` added, `D` deleted, `R` renamed or
   copied, `U` untracked, `!` conflict) and the file name in the same
   `git.*` theme color. Order: conflict, then the work-tree change, then the
@@ -1550,6 +1553,37 @@ and the status bar read from it.
   detached `HEAD` shows the short commit id (7 hex digits). The title bar
   has no branch (PRD G-3 changed in #123: the same text twice, and a
   workspace folder that is not in a repository had none).
+- **Git panel (G-2, #124):** `GitPanel` (`sprig-ui/src/git_panel.rs`),
+  the third sidebar panel ("Git", ⌃⇧G, View ▸ Git; ⌘⇧G stays Find
+  Previous, Q4). ⌃⇧G shows the sidebar and the panel and focuses its
+  list. One section per repository (folder name and branch name):
+  workspace repositories first, then the ones of open files outside it,
+  each part by root. With more than `GIT_PANEL_EXPANDED_REPOS` (5)
+  repositories the sections collapse (Q3): a new section while there are
+  more, and all sections when the count goes above 5, but not a section
+  that the user collapsed or expanded. A section keeps its state when a
+  new git backend finds the repositories again (#137 review). Groups Merge Conflicts,
+  Staged Changes, Changes, Untracked, with a count; empty groups are
+  hidden, a repository with no changes shows "No changes". A file with
+  changes in the index and in the work tree is in both groups, each with
+  the badge of its side. The entry of a nested repository is left out.
+  Flat list per group (Q2): file name in the badge color, folder path
+  (dim), badge letter at the right; `uniform_list`. The groups
+  (`RepoGroups`) are made on the background executor with the marks, so
+  the UI thread only lists row indexes. A new status updates the list in
+  place; the selected row stays selected while it is in the list, else
+  the selection keeps its place. Keys as in the Search panel: ↑ ↓, ← to
+  the section title then collapse, → expand, ⏎ opens. A click or ⏎ on a
+  file row asks for the diff of that file and group
+  (`GitPanelEvent::OpenDiff`, Q1); until M3-06 the window opens the file.
+  The row button (Lucide `file-text`, on hover and on the selected row)
+  opens the file. A deleted file opens nothing until the diff view.
+  Messages in place of the list: "Looking for git…" while the app looks
+  for git, the `GitOff` reason with an Open Settings button, "No git
+  repository." (the store notifies when its search for repositories
+  ends, also with none found). A repository whose status failed shows
+  only its title. The panel lives as long as the window. No stage, unstage
+  or commit (M4).
 - **F-11:** git runs with `GIT_OPTIONAL_LOCKS=0` (§10.3), so a status does
   not write the index, also when a file's time changed but its content did
   not (a plain `git status` writes the index then). Test:
@@ -2113,7 +2147,8 @@ pub struct TokenStyle {
 - File tree state (#88): the expanded folders, the selected row and the
   top row, as paths relative to the workspace folder (§8.1). The sidebar
   panel is saved too (`files` now), so M2 and M3 need no format change
-  (#88 Q3); a panel name that this version does not know gives Files. An
+  (#88 Q3); a panel name that this version does not know gives Files.
+  M3 adds `git` and the optional `git` scroll place (#124). An
   entry of the tree state that is not valid is skipped; the other entries
   restore. A tree or panel value of the wrong JSON type gives its default,
   not the default session. Files of an older session have no tree state: the tree starts
@@ -2124,6 +2159,14 @@ pub struct TokenStyle {
   Search panel first shows after the restore. A field of the wrong type
   is empty or off; the other fields stay. An older file has an empty
   panel.
+- Git panel (#124): the panel name `git`, and `git.top`: the row at the
+  top of the list (repository root, group, file path relative to the
+  root; no group: the section title; no path: the group title). Not the
+  rows: they come with the status. When the status of that repository
+  arrives and the row is in the list, it scrolls to the top; when every
+  repository has its status (or its status failed) and the row is gone,
+  the list stays at the top. While git is off the place is kept. A value of the wrong type is the top of the list. An older file
+  has no `git` (the top of the list).
 - Closed windows: when a workspace window closes (not on quit), its
   state (frame as last seen, sidebar, zoom, scroll sync, file tree, tabs) is kept
   for its folder, at most one per folder and 10 in all. When the folder

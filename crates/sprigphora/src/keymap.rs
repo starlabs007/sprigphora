@@ -13,11 +13,11 @@ use sprig_ui::{
         FocusSearchField, FocusSearchResults, Hide, HideOthers, InsertLink, Minimize, NewFile,
         NextTab, OpenFile, OpenFolder, OpenSelected, OpenSettings, PreviousTab, QuickOpen, Quit,
         RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace,
-        SelectNext, SelectPrevious, SetHeading, SwapSplitSides, ToggleBold, ToggleBulletList,
-        ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote,
-        ToggleSidebar, ToggleTaskList, ZoomIn, ZoomOut,
+        SelectNext, SelectPrevious, SetHeading, ShowGitPanel, SwapSplitSides, ToggleBold,
+        ToggleBulletList, ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList,
+        ToggleQuote, ToggleSidebar, ToggleTaskList, ZoomIn, ZoomOut,
     },
-    file_tree, find_bar, quick_open, search_panel,
+    file_tree, find_bar, git_panel, quick_open, search_panel,
 };
 
 /// Bind the default keys.
@@ -111,6 +111,14 @@ pub fn bind_default_keys(cx: &mut App) {
             FocusSearchField,
             Some(search_panel::RESULTS_KEY_CONTEXT),
         ),
+        // Git panel (G-2, M3-04). ⌘⇧G is Find Previous, as in macOS apps
+        // (#124 Q4).
+        KeyBinding::new("ctrl-shift-g", ShowGitPanel, None),
+        KeyBinding::new("up", SelectPrevious, Some(git_panel::KEY_CONTEXT)),
+        KeyBinding::new("down", SelectNext, Some(git_panel::KEY_CONTEXT)),
+        KeyBinding::new("left", CollapseSelected, Some(git_panel::KEY_CONTEXT)),
+        KeyBinding::new("right", ExpandSelected, Some(git_panel::KEY_CONTEXT)),
+        KeyBinding::new("enter", OpenSelected, Some(git_panel::KEY_CONTEXT)),
     ]);
     // Format (E-10, #52 Q1). ⌘B is Toggle Sidebar and ⌘1–⌘9 are tabs, so
     // bold and headings use other keys. macOS can report a shifted key as

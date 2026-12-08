@@ -17,10 +17,10 @@ use sprig_ui::{
         FindNext, FindPrevious, Hide, HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFile,
         OpenFolder, OpenRecentFile, OpenRecentWorkspace, OpenSettings, PreviousTab, QuickOpen,
         Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs,
-        SearchWorkspace, SetHeading, ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides,
-        ToggleBold, ToggleBulletList, ToggleFullScreen, ToggleInlineCode, ToggleItalic,
-        ToggleNumberedList, ToggleQuote, ToggleScrollSync, ToggleSidebar, ToggleTaskList, Zoom,
-        ZoomIn, ZoomOut,
+        SearchWorkspace, SetHeading, ShowAll, ShowDefaultSettings, ShowGitPanel, ShowHelp,
+        SwapSplitSides, ToggleBold, ToggleBulletList, ToggleFullScreen, ToggleInlineCode,
+        ToggleItalic, ToggleNumberedList, ToggleQuote, ToggleScrollSync, ToggleSidebar,
+        ToggleTaskList, Zoom, ZoomIn, ZoomOut,
     },
     strings,
 };
@@ -104,6 +104,7 @@ pub fn set_menus(cx: &mut App) {
         ]),
         Menu::new(strings::MENU_VIEW).items([
             MenuItem::action(strings::MENU_TOGGLE_SIDEBAR, ToggleSidebar),
+            MenuItem::action(strings::MENU_SHOW_GIT_PANEL, ShowGitPanel),
             MenuItem::action(strings::MENU_CYCLE_VIEW_MODE, CycleViewMode),
             MenuItem::action(strings::MENU_SWAP_SPLIT_SIDES, SwapSplitSides),
             MenuItem::action(strings::MENU_REFRESH_PREVIEW, RefreshPreview),
