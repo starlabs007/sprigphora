@@ -336,6 +336,53 @@ fn a_one_line_selection_fills_the_field(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_selection_replaces_a_restored_query_before_it_runs(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    // A restored query does not run until the panel shows (#106 Q3).
+    flow.update_panel(cx, |panel, window, cx| {
+        let session = SearchSession {
+            query: "guide".into(),
+            ..SearchSession::default()
+        };
+        panel.restore(session, window, cx);
+    });
+    let path = flow.root.join("notes.md");
+    flow.view
+        .update(cx, |view, cx| view.open_file(path, None, cx));
+    flow.draw(cx);
+    let document = cx
+        .read(|cx| flow.view.read(cx).document().cloned())
+        .unwrap();
+    document.update_in(
+        &mut VisualTestContext::from_window(flow.handle, cx),
+        |document, window, cx| document.set_mode(ViewMode::Source, window, cx),
+    );
+    flow.draw(cx);
+    let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+    // "alphabet" (line 3).
+    editor.update_in(
+        &mut VisualTestContext::from_window(flow.handle, cx),
+        |editor, window, cx| {
+            editor.set_selected_range(20..28, cx);
+            editor.focus(window, cx);
+        },
+    );
+    flow.draw(cx);
+    let panel = flow.panel(cx);
+    assert_eq!(cx.read(|cx| panel.read(cx).searches_started()), 0);
+
+    flow.keys("cmd-shift-f", cx);
+    flow.settle(cx);
+    assert_eq!(flow.query_text(cx), "alphabet");
+    assert_eq!(flow.results(cx), [result("notes.md", &[3])]);
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).searches_started()),
+        1,
+        "the restored query did not run first"
+    );
+}
+
+#[gpui::test]
 fn a_selection_with_regex_characters_is_escaped(cx: &mut TestAppContext) {
     let flow = open(cx);
     let path = flow.root.join("docs/guide.md");

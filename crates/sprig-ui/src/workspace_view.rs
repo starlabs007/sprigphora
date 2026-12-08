@@ -429,14 +429,14 @@ impl WorkspaceView {
             .as_ref()
             .and_then(|document| document.read(cx).selected_line_text(window, cx))
             .filter(|text| !panel.read(cx).matches_whole(text));
+        // The selection goes in first: it replaces a restored query that
+        // has not run yet, so that query does not run when the panel shows.
+        if let Some(text) = &selection {
+            panel.update(cx, |panel, cx| panel.set_literal_query(text, window, cx));
+        }
         self.sidebar_visible = true;
         self.show_sidebar_panel(SidebarPanel::Search, cx);
-        panel.update(cx, |panel, cx| {
-            if let Some(text) = &selection {
-                panel.set_literal_query(text, window, cx);
-            }
-            panel.focus_query(window, cx);
-        });
+        panel.update(cx, |panel, cx| panel.focus_query(window, cx));
     }
 
     /// Show `panel` in the sidebar. The Search panel runs a restored query

@@ -190,6 +190,8 @@ pub struct SearchPanel {
     /// A restored query that has not run yet: it runs when the panel shows
     /// (#106 Q3).
     stale: bool,
+    /// The searches that started (the engine ran), for tests.
+    searches_started: u64,
     list_focus: FocusHandle,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -246,6 +248,7 @@ impl SearchPanel {
             stream_task: None,
             debounce_task: None,
             stale: false,
+            searches_started: 0,
             list_focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -287,6 +290,11 @@ impl SearchPanel {
     pub fn is_busy(&self) -> bool {
         self.debounce_task.is_some()
             || matches!(self.status, SearchStatus::Running | SearchStatus::Waiting)
+    }
+
+    /// How many searches started (the engine ran) since the panel was made.
+    pub fn searches_started(&self) -> u64 {
+        self.searches_started
     }
 
     /// The paths (relative to the root) of the files with results, in order.
@@ -556,6 +564,7 @@ impl SearchPanel {
                 };
             }
             Ok(handle) => {
+                self.searches_started += 1;
                 self.status = SearchStatus::Running;
                 self.handle = Some(handle);
                 self.stream_task = Some(cx.spawn(async move |this, cx| {
