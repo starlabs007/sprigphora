@@ -2,7 +2,7 @@
 //! 10): quit → start gives the same windows, tabs, modes, split layouts,
 //! cursors and scroll; a deleted file is skipped with a notice; restore
 //! writes no document file (F-11); File ▸ Open Recent and the empty Quick
-//! Open list.
+//! Open list; the file tree state (#88).
 
 use std::{
     fs,
@@ -13,11 +13,12 @@ use std::{
 use gpui::{Modifiers, TestAppContext, VisualTestContext, px};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity, WindowBounds};
+use sprig_ui::FileTreeView;
 use sprig_ui::{
     DocumentView, RecentItems, ViewMode, ViewState, WorkspaceView, Zoom,
     actions::{ClearRecentItems, OpenRecentFile, OpenRecentWorkspace, QuickOpen},
 };
-use sprig_workspace::read_session;
+use sprig_workspace::{TreeSession, read_session};
 use tempfile::TempDir;
 
 use crate::{
@@ -603,4 +604,157 @@ fn the_last_active_window_is_saved_when_the_app_is_not_in_front(cx: &mut TestApp
     assert_eq!(cx.update(|cx| cx.active_window()), None);
     let saved = cx.update(session::capture);
     assert_eq!(saved.active_window, Some(1));
+}
+
+/// A workspace with many folders, so that the tree can scroll (#88):
+/// `f000/` to `f079/`, each with `x.md`, and `f005/inner/y.md`.
+fn tree_setup() -> Setup {
+    let mut files: Vec<(String, &str)> = (0..80)
+        .map(|n| (format!("f{n:03}/x.md"), "# X\n"))
+        .collect();
+    files.push(("f005/inner/y.md".to_owned(), "# Y\n"));
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    setup(&files)
+}
+
+fn file_tree(view: &Entity<WorkspaceView>, cx: &TestAppContext) -> Entity<FileTreeView> {
+    cx.read(|cx| view.read(cx).file_tree().cloned())
+        .expect("a folder is open")
+}
+
+fn tree_session(view: &Entity<WorkspaceView>, cx: &TestAppContext) -> TreeSession {
+    let tree = file_tree(view, cx);
+    cx.read(|cx| tree.read(cx).session(cx))
+}
+
+/// Expand `folders` in this order and select `select`, all relative paths.
+fn set_up_tree(
+    view: &Entity<WorkspaceView>,
+    folders: &[&str],
+    select: &str,
+    cx: &mut TestAppContext,
+) {
+    let tree = file_tree(view, cx);
+    let find = |path: &str, cx: &TestAppContext| {
+        cx.read(|cx| {
+            let model = tree.read(cx).workspace().read(cx).tree();
+            model.find(Path::new(path)).expect("the path is loaded")
+        })
+    };
+    for folder in folders {
+        let id = find(folder, cx);
+        tree.update(cx, |tree, cx| tree.expand(id, cx));
+        draw_all(cx);
+    }
+    let id = find(select, cx);
+    tree.update(cx, |tree, cx| tree.select(id, cx));
+    draw_all(cx);
+}
+
+/// The window of `root` in a first app, with the tree set up: three
+/// folders expanded and a file far down selected, so the list scrolled.
+fn first_tree_session(setup: &Setup, cx: &mut TestAppContext) -> TreeSession {
+    start(setup, cx);
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    draw_all(cx);
+    let (_, view) = only_window(cx);
+    set_up_tree(&view, &["f005", "f005/inner", "f060"], "f060/x.md", cx);
+    let state = tree_session(&view, cx);
+    // The set-up took effect, so the comparison after the restore means
+    // something.
+    assert_eq!(
+        state.expanded,
+        ["f005", "f060", "f005/inner"].map(PathBuf::from),
+        "by depth, then tree order"
+    );
+    assert_eq!(state.selected, Some(PathBuf::from("f060/x.md")));
+    assert!(
+        state
+            .top
+            .as_ref()
+            .is_some_and(|top| top != Path::new("f000")),
+        "the list scrolled: {:?}",
+        state.top
+    );
+    state
+}
+
+#[gpui::test]
+fn quit_and_start_restore_the_file_tree(cx: &mut TestAppContext) {
+    let setup = tree_setup();
+    let state = first_tree_session(&setup, cx);
+    cx.quit();
+    let saved = read_session(&setup.session).unwrap().unwrap();
+    assert_eq!(saved.windows[0].tree, state);
+
+    let mut cx = cx.new_app();
+    start(&setup, &mut cx);
+    let (_, view) = only_window(&cx);
+    let tree = file_tree(&view, &cx);
+    assert!(!cx.read(|cx| tree.read(cx).is_restoring()));
+    assert_eq!(tree_session(&view, &cx), state);
+}
+
+#[gpui::test]
+fn a_closed_workspace_opens_again_with_its_tree(cx: &mut TestAppContext) {
+    let setup = tree_setup();
+    let state = first_tree_session(&setup, cx);
+    let (handle, _) = only_window(cx);
+    cx.update(|cx| handle.update(cx, |_, window, _| window.activate_window()))
+        .unwrap();
+    keys(handle, "cmd-shift-w", cx);
+    assert!(windows(cx).is_empty(), "the window closed");
+
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    draw_all(cx);
+    let (_, view) = only_window(cx);
+    assert_eq!(tree_session(&view, cx), state);
+}
+
+#[gpui::test]
+fn a_tree_restore_skips_folders_that_are_gone_or_became_files(cx: &mut TestAppContext) {
+    let setup = tree_setup();
+    start(&setup, cx);
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    draw_all(cx);
+    let (_, view) = only_window(cx);
+    set_up_tree(
+        &view,
+        &["f005", "f005/inner", "f010", "f020"],
+        "f005/inner/y.md",
+        cx,
+    );
+    cx.quit();
+    // `f005` (with `inner` and the selected file) is deleted; `f010`
+    // becomes a file.
+    fs::remove_dir_all(setup.root.join("f005")).unwrap();
+    fs::remove_dir_all(setup.root.join("f010")).unwrap();
+    fs::write(setup.root.join("f010"), "now a file").unwrap();
+
+    let mut cx = cx.new_app();
+    start(&setup, &mut cx);
+    let (_, view) = only_window(&cx);
+    let state = tree_session(&view, &cx);
+    assert_eq!(state.expanded, [PathBuf::from("f020")]);
+    // The selected file and all its parents are gone: no selection.
+    assert_eq!(state.selected, None);
+}
+
+#[gpui::test]
+fn a_gone_selection_selects_its_nearest_parent(cx: &mut TestAppContext) {
+    let setup = tree_setup();
+    start(&setup, cx);
+    cx.update(|cx| open_folders(vec![setup.root.clone()], cx));
+    draw_all(cx);
+    let (_, view) = only_window(cx);
+    set_up_tree(&view, &["f005", "f005/inner"], "f005/inner/y.md", cx);
+    cx.quit();
+    fs::remove_dir_all(setup.root.join("f005/inner")).unwrap();
+
+    let mut cx = cx.new_app();
+    start(&setup, &mut cx);
+    let (_, view) = only_window(&cx);
+    let state = tree_session(&view, &cx);
+    assert_eq!(state.expanded, [PathBuf::from("f005")]);
+    assert_eq!(state.selected, Some(PathBuf::from("f005")));
 }

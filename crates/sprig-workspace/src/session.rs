@@ -24,6 +24,11 @@ pub const MAX_RECENT_WORKSPACES: usize = 10;
 /// The most recent files that File ▸ Open Recent shows (#56 Q1).
 pub const MAX_RECENT_FILES: usize = 10;
 
+/// The most expanded folders of a file tree that the session keeps (#88
+/// Q1). The restore reads each one at start, so the limit keeps the start
+/// fast (P-1).
+pub const MAX_RESTORED_FOLDERS: usize = 500;
+
 /// The extension of the temporary file of an atomic write, added to the
 /// file name of the session file.
 const TEMP_EXTENSION: &str = "tmp";
@@ -75,6 +80,85 @@ pub struct WindowSession {
     pub tabs: Vec<TabSession>,
     /// The index in `tabs` of the active tab.
     pub active_tab: Option<usize>,
+    /// The panel that the sidebar shows (#88 Q3).
+    pub sidebar_panel: SessionPanel,
+    /// The state of the file tree (#88).
+    pub tree: TreeSession,
+}
+
+/// A panel of the left sidebar. A name that this version does not know (a
+/// file of a later version) gives [`SessionPanel::Files`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionPanel {
+    /// The file tree.
+    #[default]
+    #[serde(other)]
+    Files,
+}
+
+/// The state of a file tree (#88, TDD §12.3). All paths are relative to
+/// the workspace folder. The tree filter is not kept (#88 Q2).
+///
+/// An entry that is not valid (not a text, not a relative path below the
+/// folder) is skipped when the file is read; the other entries stay.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TreeSession {
+    /// The expanded folders, by depth and then in tree order, at most
+    /// [`MAX_RESTORED_FOLDERS`].
+    #[serde(deserialize_with = "lenient_paths")]
+    pub expanded: Vec<PathBuf>,
+    /// The selected row.
+    #[serde(deserialize_with = "lenient_path")]
+    pub selected: Option<PathBuf>,
+    /// The top row of the scroll place. A path, not a row number: files
+    /// can be added or removed before the next start.
+    #[serde(deserialize_with = "lenient_path")]
+    pub top: Option<PathBuf>,
+}
+
+impl TreeSession {
+    /// The state without entries that are not valid relative paths, with
+    /// no folder twice, and with at most [`MAX_RESTORED_FOLDERS`] folders.
+    pub fn checked(mut self) -> Self {
+        // `a/./b` is `a/b`: one spelling, so that a folder is there once.
+        let clean = |path: PathBuf| is_tree_path(&path).then(|| path.components().collect());
+        let mut seen = std::collections::HashSet::new();
+        self.expanded = std::mem::take(&mut self.expanded)
+            .into_iter()
+            .filter_map(clean)
+            .filter(|path: &PathBuf| seen.insert(path.clone()))
+            .take(MAX_RESTORED_FOLDERS)
+            .collect();
+        self.selected = self.selected.and_then(clean);
+        self.top = self.top.and_then(clean);
+        self
+    }
+}
+
+/// Whether `path` is a path below a workspace folder: not empty, and only
+/// names (no root, no `.` or `..`).
+pub fn is_tree_path(path: &Path) -> bool {
+    path.components().next().is_some()
+        && path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// A list of paths in which an entry that is not a text is skipped.
+fn lenient_paths<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
+    let values = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(values
+        .into_iter()
+        .filter_map(|v| v.as_str().map(PathBuf::from))
+        .collect())
+}
+
+/// A path that is `None` if it is not a text.
+fn lenient_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value.as_str().map(PathBuf::from))
 }
 
 /// The position and size of a window, in points, and its state.
@@ -422,6 +506,12 @@ mod tests {
                     },
                 ],
                 active_tab: Some(1),
+                sidebar_panel: SessionPanel::Files,
+                tree: TreeSession {
+                    expanded: vec![PathBuf::from("docs"), PathBuf::from("docs/api")],
+                    selected: Some(PathBuf::from("docs/api/a.md")),
+                    top: Some(PathBuf::from("docs")),
+                },
             }],
             active_window: Some(0),
             recent: RecentLists {
@@ -550,6 +640,45 @@ mod tests {
             closed.remember(window(&format!("/w{n}"), 100));
         }
         assert_eq!(closed.windows().len(), MAX_RECENT_WORKSPACES);
+    }
+
+    #[test]
+    fn bad_tree_entries_are_skipped() {
+        let text = r#"{"version": 1, "windows": [{
+            "sidebar_panel": "git",
+            "tree": {"expanded": ["a", 5, "/abs", "../up", "", "a/./b", "a", "c/d"],
+                     "selected": 3, "top": ".."}}]}"#;
+        let window = &parse_session(text).unwrap().windows[0];
+        assert_eq!(window.sidebar_panel, SessionPanel::Files);
+        assert_eq!(window.tree.selected, None);
+        let tree = window.tree.clone().checked();
+        assert_eq!(
+            tree.expanded,
+            ["a", "a/b", "c/d"].map(PathBuf::from).to_vec(),
+            "`a/./b` is read as `a/b`; the second `a` goes"
+        );
+        assert_eq!(tree.top, None);
+    }
+
+    #[test]
+    fn the_folder_list_is_held_to_the_limit() {
+        let tree = TreeSession {
+            expanded: (0..MAX_RESTORED_FOLDERS + 10)
+                .map(|n| PathBuf::from(format!("f{n}")))
+                .collect(),
+            ..TreeSession::default()
+        }
+        .checked();
+        assert_eq!(tree.expanded.len(), MAX_RESTORED_FOLDERS);
+        assert_eq!(tree.expanded[0], PathBuf::from("f0"));
+    }
+
+    #[test]
+    fn a_window_of_an_older_file_has_no_tree_state() {
+        let text = r#"{"version": 1, "windows": [{"root": "/w"}]}"#;
+        let window = &parse_session(text).unwrap().windows[0];
+        assert_eq!(window.tree, TreeSession::default());
+        assert_eq!(window.sidebar_panel, SessionPanel::Files);
     }
 
     #[test]

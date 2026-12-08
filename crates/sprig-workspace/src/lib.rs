@@ -7,7 +7,8 @@
 //! M0 (issue #24) has the workspace, the lazy file tree with its update API
 //! and the file walk for the tree filter. M1-09 (issue #54) adds the
 //! watcher; M1-10 (issue #55) the file index for Quick Open and the
-//! visibility classes; M1-11 (issue #56) the session file.
+//! visibility classes; M1-11 (issue #56) the session file; M1-23 (issue #88)
+//! the file tree state in it.
 
 #![forbid(unsafe_code)]
 
@@ -27,15 +28,18 @@ pub use index::{FileIndex, IGNORE_FILE_NAMES};
 pub use notify_watcher::NotifyWatcher;
 pub use session::{
     ClosedWorkspaces, EditorSession, FrameState, MAX_RECENT_FILES, MAX_RECENT_WORKSPACES,
-    PreviewTop, RecentLists, SESSION_VERSION, Session, SessionError, SessionMode, SessionSplit,
-    TabSession, WindowFrame, WindowSession, load_session, parse_session, read_session,
-    session_text, write_session_text,
+    MAX_RESTORED_FOLDERS, PreviewTop, RecentLists, SESSION_VERSION, Session, SessionError,
+    SessionMode, SessionPanel, SessionSplit, TabSession, TreeSession, WindowFrame, WindowSession,
+    is_tree_path, load_session, parse_session, read_session, session_text, write_session_text,
 };
 pub use sort::{compare_entries, natural_cmp};
 pub use tabs::{
     ClosedTabs, MAX_CLOSED_TABS, MAX_TAB_NUMBER, Tab, TabId, WorkspaceState, same_file, tab_details,
 };
-pub use tree::{Entry, FileTree, Node, NodeId, NodeKind, Row, kind_of, read_folder};
+pub use tree::{
+    Entry, FileTree, Node, NodeId, NodeKind, RestoredFolder, Row, kind_of, read_folder,
+    read_restored_folders,
+};
 pub use tree_update::{TreeChange, resolve_tree_changes};
 pub use visibility::{
     APPLE_DOUBLE_PREFIX, GIT_DIR_NAME, IgnoredFiles, NEVER_SHOWN_NAMES, is_never_shown,

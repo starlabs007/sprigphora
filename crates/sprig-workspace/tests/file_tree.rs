@@ -9,7 +9,8 @@ use std::{
 };
 
 use sprig_workspace::{
-    FileTree, IgnoredFiles, NodeId, NodeKind, Workspace, filter_files, read_folder, walk_files,
+    FileTree, IgnoredFiles, MAX_RESTORED_FOLDERS, NodeId, NodeKind, TreeSession, Workspace,
+    filter_files, read_folder, read_restored_folders, walk_files,
 };
 use tempfile::TempDir;
 
@@ -363,6 +364,134 @@ fn filter_matches_file_names_without_case() {
     // Names only, not folder names.
     assert!(found("docs").is_empty());
     assert!(found("").is_empty());
+}
+
+/// The expanded folders of `tree` (by `expanded`), as a restore of them
+/// into a new tree of the same folder gives them back.
+fn restore_into_new_tree(root: &Path, saved: &[PathBuf]) -> (FileTree, HashSet<NodeId>) {
+    let mut tree = FileTree::new(root.canonicalize().unwrap());
+    let folders = read_restored_folders(tree.root_path(), saved);
+    let expanded = tree.apply_restored(folders).into_iter().collect();
+    (tree, expanded)
+}
+
+#[test]
+fn the_expanded_folders_round_trip() {
+    let dir = fixture();
+    fs::create_dir_all(dir.path().join("Zeta/inner")).unwrap();
+    let mut ws = open(&dir);
+    let tree = ws.tree_mut();
+    tree.load_blocking(tree.root()).unwrap();
+    let mut expanded = HashSet::new();
+    for path in ["docs", "docs/sub", "Zeta", "Zeta/inner"] {
+        let id = tree.find(Path::new(path)).unwrap();
+        tree.load_blocking(id).unwrap();
+        expanded.insert(id);
+    }
+    // Docs collapsed: its expanded `sub` is kept, for the next expand.
+    expanded.remove(&tree.find(Path::new("docs")).unwrap());
+    let saved = tree.expanded_paths(|id| expanded.contains(&id), MAX_RESTORED_FOLDERS);
+    assert_eq!(
+        saved,
+        ["Zeta", "docs/sub", "Zeta/inner"].map(PathBuf::from),
+        "by depth, then tree order"
+    );
+    let before = rows(tree, &expanded);
+
+    let (restored, restored_expanded) = restore_into_new_tree(dir.path(), &saved);
+    assert_eq!(rows(&restored, &restored_expanded), before);
+    // `docs` is loaded (the parent of `sub`), but not expanded.
+    let docs = restored.find(Path::new("docs")).unwrap();
+    assert!(!restored_expanded.contains(&docs));
+    assert!(restored.node(docs).unwrap().children().is_some());
+
+    // The limit: the first folders only.
+    assert_eq!(
+        tree.expanded_paths(|id| expanded.contains(&id), 1),
+        [PathBuf::from("Zeta")]
+    );
+}
+
+#[test]
+fn a_restore_skips_folders_that_are_gone_or_became_files() {
+    let dir = fixture();
+    let root = dir.path();
+    fs::create_dir_all(root.join("was_folder")).unwrap();
+    let saved: Vec<PathBuf> = [
+        "docs",
+        "gone",
+        "gone/below",
+        "was_folder",
+        "notes.md",
+        ".git",
+        ".git/objects",
+        "docs/sub",
+    ]
+    .map(PathBuf::from)
+    .to_vec();
+    fs::remove_dir(root.join("was_folder")).unwrap();
+    fs::write(root.join("was_folder"), "now a file").unwrap();
+
+    let (tree, expanded) = restore_into_new_tree(root, &saved);
+    let mut paths: Vec<PathBuf> = expanded
+        .iter()
+        .map(|&id| tree.relative_path(id).unwrap())
+        .collect();
+    paths.sort();
+    assert_eq!(paths, ["docs", "docs/sub"].map(PathBuf::from));
+    assert_eq!(
+        tree.find(Path::new("was_folder"))
+            .map(|id| tree.node(id).unwrap().kind()),
+        Some(NodeKind::File)
+    );
+    assert_eq!(tree.find(Path::new(".git")), None);
+}
+
+#[test]
+fn a_restore_skips_a_folder_that_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = fixture();
+    let locked = dir.path().join("docs/sub");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let saved = ["docs", "docs/sub"].map(PathBuf::from);
+    let (tree, expanded) = restore_into_new_tree(dir.path(), &saved);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    let sub = tree.find(Path::new("docs/sub")).unwrap();
+    assert!(!expanded.contains(&sub), "stays collapsed");
+    assert!(tree.node(sub).unwrap().children().is_none(), "not loaded");
+    assert_eq!(expanded.len(), 1);
+}
+
+#[test]
+fn a_bad_tree_entry_is_skipped_and_the_rest_restores() {
+    let dir = fixture();
+    let session = TreeSession {
+        expanded: ["../outside", "/abs", "docs"].map(PathBuf::from).to_vec(),
+        ..TreeSession::default()
+    }
+    .checked();
+    let (tree, expanded) = restore_into_new_tree(dir.path(), &session.expanded);
+    assert_eq!(expanded.len(), 1);
+    assert_eq!(
+        tree.relative_path(*expanded.iter().next().unwrap()),
+        Some(PathBuf::from("docs"))
+    );
+}
+
+#[test]
+fn nearest_gives_the_node_or_its_nearest_parent() {
+    let dir = fixture();
+    let mut ws = open(&dir);
+    let tree = ws.tree_mut();
+    tree.load_blocking(tree.root()).unwrap();
+    let docs = tree.find(Path::new("docs")).unwrap();
+    tree.load_blocking(docs).unwrap();
+    assert_eq!(
+        tree.nearest(Path::new("docs/guide.md")),
+        tree.find(Path::new("docs/guide.md"))
+    );
+    assert_eq!(tree.nearest(Path::new("docs/gone/x.md")), Some(docs));
+    assert_eq!(tree.nearest(Path::new("gone/x.md")), None);
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.40 (final M1 scope §16, smoke checklist §13.7, folders: no Finder "Open With", F-11 UI-level test §13.3, #60) |
+| Status | Draft v0.41 (file tree state in the session §8.1, §12.3, #88) |
 | Date | 2026-12-07 |
 | Based on | `docs/PRD.md` v0.20 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -785,6 +785,35 @@ File index and Quick Open (T-6, M1-10, issue #55):
   query shows no files until M1-11 gives recent files (#55 Q2). All files
   show, not only Markdown; they open as from the tree (#55 Q3).
 
+Tree state in the session (M1-23, issue #88, §12.3):
+
+- Save: `FileTree::expanded_paths` gives the expanded folders as paths
+  relative to the root, by depth and then in tree order (a walk of the
+  loaded folders, breadth first), at most `MAX_RESTORED_FOLDERS` (500).
+  Expanded folders inside a collapsed folder count too: they show again
+  when it expands. Also the selected row and the top row, as relative
+  paths (not row numbers: files can change before the next start). The
+  top row is the scroll offset divided by `TREE_ROW_HEIGHT`. While the tree
+  filter shows, the top row is not saved, and the filter text never is
+  (#88 Q2).
+- Restore: `TreeSession::checked` drops entries that are not relative
+  paths below the root (`..`, absolute, empty, not a text), and duplicates.
+  One task on the background executor (`read_restored_folders`) reads the
+  root, each saved folder and its parents, parents first. A folder is read
+  only if its parent's listing has a folder of that name, so a folder that
+  was deleted, that became a file or that is never shown is skipped with
+  all folders below it; a folder that cannot be read is skipped (log
+  only) and stays collapsed. The UI thread then gives the listings to
+  `FileTree::apply_restored` (parents of an expanded folder are loaded,
+  not expanded), selects the row (or its nearest parent that shows; a
+  selection that the user made meanwhile stays) and scrolls the top row
+  to the top (`scroll_to_item_strict`).
+- Watch events during the read: the folders of the restore count as
+  loaded for the batch; a folder that a batch changes during the read is
+  read again after the restore is applied (as the stale-read check of an
+  expand, §8.3).
+- While the read runs, the session saves the state that it restores.
+
 v1.1 (W-2, W-3): a window holds `Vec<Workspace>`. Keep tab and pane state
 in a `WorkspaceState` struct now, so v1.1 only adds the list.
 
@@ -1341,6 +1370,8 @@ repos).
   first frame in 386–412 ms after a warm start, the same as no session
   (386–389 ms). The first start of a new binary took 817 ms (macOS
   checks the binary on its first run).
+- The file tree state (#88) restores after the first frame: its folders
+  are read on the background executor, at most `MAX_RESTORED_FOLDERS`.
 
 ### 11.3 Frame time (P-2, P-4, P-8)
 
@@ -1589,7 +1620,8 @@ pub struct TokenStyle {
   atomic write are in `sprig-workspace` (`session.rs`, no gpui).
 - Content: a format `version`; windows in the order they opened (frame
   and state: normal, maximized, full screen; workspace root; sidebar
-  shown; zoom; scroll sync), the active window, tabs with a file (path,
+  shown; sidebar panel; zoom; scroll sync; file tree state, §8.1), the
+  active window, tabs with a file (path,
   mode, last split mode, both split layouts, cursor or selection as byte
   offsets, editor scroll, preview top block and offset), the active tab,
   the recent lists (F-7), and the state of closed workspace windows (see
@@ -1617,8 +1649,15 @@ pub struct TokenStyle {
   click hides it. Restore never writes a document file (F-11). A start
   with a path (command line, M1-12) restores the session first, then
   opens the path (#56 Q3).
+- File tree state (#88): the expanded folders, the selected row and the
+  top row, as paths relative to the workspace folder (§8.1). The sidebar
+  panel is saved too (`files` now), so M2 and M3 need no format change
+  (#88 Q3); a panel name that this version does not know gives Files. An
+  entry of the tree state that is not valid is skipped; the other entries
+  restore. Files of an older session have no tree state: the tree starts
+  collapsed.
 - Closed windows: when a workspace window closes (not on quit), its
-  state (frame as last seen, sidebar, zoom, scroll sync, tabs) is kept
+  state (frame as last seen, sidebar, zoom, scroll sync, file tree, tabs) is kept
   for its folder, at most one per folder and 10 in all. When the folder
   opens again (Open Recent, Open Folder, a drop, the command line) in a
   new window, the window gets that frame and its tabs come back as on

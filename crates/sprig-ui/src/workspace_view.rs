@@ -312,6 +312,8 @@ impl WorkspaceView {
         });
         let file_tree = cx.new(|cx| FileTreeView::new(workspace.clone(), window, cx));
         cx.subscribe(&file_tree, Self::on_file_tree_event).detach();
+        // The tree state is part of the session (#88).
+        cx.observe(&file_tree, |_, _, cx| cx.notify()).detach();
         // The first walk runs on the background executor (TDD §8.1).
         let file_index = cx.new(|cx| FileIndexModel::new(root.clone(), cx));
         self.watches.watch_root(&root, cx);
@@ -1045,12 +1047,19 @@ impl WorkspaceView {
             scroll_sync: Some(self.scroll_sync),
             tabs,
             active_tab,
+            sidebar_panel: self.sidebar_panel.into(),
+            tree: self
+                .file_tree
+                .as_ref()
+                .map(|tree| tree.read(cx).session(cx))
+                .unwrap_or_default(),
         }
     }
 
     /// Restore the state of `session` in this new window (F-9, TDD §11.2):
-    /// sidebar, zoom and scroll sync now; the tabs after a check on the
-    /// background executor of which files exist. Missing files are skipped,
+    /// sidebar, zoom and scroll sync now; the file tree state (#88) and the
+    /// tabs after reads on the background executor (the tabs: a check of
+    /// which files exist). Missing files are skipped,
     /// and the status bar tells the user. The files load in parallel on
     /// the background executor; they are only read (F-11).
     pub fn restore_session(
@@ -1067,8 +1076,16 @@ impl WorkspaceView {
             self.set_scroll_sync(on, window, cx);
         }
         let WindowSession {
-            tabs, active_tab, ..
+            tabs,
+            active_tab,
+            sidebar_panel,
+            tree,
+            ..
         } = session;
+        self.sidebar_panel = sidebar_panel.into();
+        if let Some(file_tree) = &self.file_tree {
+            file_tree.update(cx, |file_tree, cx| file_tree.restore(tree, cx));
+        }
         if tabs.is_empty() {
             cx.notify();
             return;
