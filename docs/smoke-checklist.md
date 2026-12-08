@@ -2,8 +2,8 @@
 
 Checks that the automated tests cannot do (TDD §13.7): real FSEvents from
 other apps, Finder and Dock, real keyboards and system settings. Do the
-"M1" part at the end of M1 and before each release. Do the "Before
-release" part before each release.
+"M1" and "M2" parts at the end of their milestone and before each
+release. Do the "Before release" part before each release.
 
 ## How to run the checks
 
@@ -101,6 +101,21 @@ release" part before each release.
 | 8.6 | After 8.5, press ⌘G. | The next match in the same file is selected. |
 | 8.7 | With results in the list, change a file with matches in another editor and save it; then delete a file with matches in Finder. | Only the group of that file changes; the deleted file's group goes. The counts in the summary line follow. |
 | 8.8 | Hide the sidebar (⌘B), change a file with matches in another editor, then show the sidebar. | The results update when the panel shows. |
+| 8.9 | Open a real repo with a `.gitignore` that ignores `node_modules/`, after `npm install` (or another package install that fills `node_modules/`). Search a word that is also in `node_modules/`. | No result is in `node_modules/` or in another ignored folder. The first results show at once. |
+| 8.10 | Start a search for a common word in a repo with two branches that change many files. While the results come in, run `git checkout` of the other branch in Terminal. | The search ends or starts again with no error. After it ends, the results agree with the files of the new branch (check two files by hand). |
+
+### Keys on a real keyboard (M2)
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 8.11 | ⌘⇧F with the focus in the editor, in the file tree, and in the Search panel list. | The sidebar shows the Search panel and the query field has the focus with its text selected. |
+| 8.12 | Put the focus in the Search field and press ⌘B two times. | The first ⌘B hides the sidebar, the second shows it again. |
+
+### Accessibility (M2)
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 8.13 | With VoiceOver on, move to the Search panel: the query field, the Case, Whole word and Regex options, the "…" filter toggle, the include and exclude fields, and the result list. | VoiceOver reads a label for each. Write in the note whether it also reads the on or off state of the options (the code sets only the label). |
 
 ## Before release
 

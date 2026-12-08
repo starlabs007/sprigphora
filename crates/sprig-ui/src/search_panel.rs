@@ -30,7 +30,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -261,9 +261,19 @@ pub struct SearchPanel {
     stale: bool,
     /// The searches that started (the engine ran), for tests.
     searches_started: u64,
+    /// The timing of the running full search, for the "search first
+    /// result" and "search done" logs (P-6 spot check).
+    timing: Option<SearchTiming>,
     list_focus: FocusHandle,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+/// When a full search started, and whether its first result was logged
+/// (P-6 spot check, as the "file shows" log for P-3).
+struct SearchTiming {
+    start: Instant,
+    first_result_logged: bool,
 }
 
 impl EventEmitter<SearchPanelEvent> for SearchPanel {}
@@ -329,6 +339,7 @@ impl SearchPanel {
             debounce_task: None,
             stale: false,
             searches_started: 0,
+            timing: None,
             list_focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -830,6 +841,7 @@ impl SearchPanel {
     /// Stop the running search (and a pending start). Its results stay
     /// until the next search starts.
     fn stop(&mut self) {
+        self.timing = None;
         self.debounce_task = None;
         self.stream_task = None;
         self.handle = None;
@@ -893,6 +905,10 @@ impl SearchPanel {
                 self.searched = self.query.clone();
                 self.status = SearchStatus::Running;
                 self.handle = Some(handle);
+                self.timing = Some(SearchTiming {
+                    start: Instant::now(),
+                    first_result_logged: false,
+                });
                 self.stream_task = Some(Self::poll_inbox(inbox, Self::add_events, cx));
             }
         }
@@ -1362,8 +1378,39 @@ pub fn row_text(line: &LineMatch) -> (SharedString, Vec<Range<usize>>) {
     (shown.into(), ranges)
 }
 
+impl SearchPanel {
+    /// Log the time from the start of a full search to the frame that
+    /// shows its first result, and to the frame that shows its end (P-6
+    /// spot check). A search with no match logs only its end. A search
+    /// that stops before its end logs nothing more. The panel logs from
+    /// its render, so the times are right only while it shows.
+    fn log_search_time(&mut self, window: &mut Window) {
+        let Some(timing) = &mut self.timing else {
+            return;
+        };
+        let start = timing.start;
+        if !timing.first_result_logged && !self.files.is_empty() {
+            timing.first_result_logged = true;
+            window.on_next_frame(move |_, _| {
+                let ms = start.elapsed().as_millis();
+                tracing::info!(ms, "search first result");
+            });
+        }
+        if let SearchStatus::Done(summary) = &self.status {
+            let files = summary.files_searched;
+            let matches = summary.matches;
+            self.timing = None;
+            window.on_next_frame(move |_, _| {
+                let ms = start.elapsed().as_millis();
+                tracing::info!(ms, files, matches, "search done");
+            });
+        }
+    }
+}
+
 impl Render for SearchPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.log_search_time(window);
         v_flex()
             .id("search-panel")
             .debug_selector(|| "search-panel".into())

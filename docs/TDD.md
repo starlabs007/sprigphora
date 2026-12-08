@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.47 (current search results §8.4, #108) |
-| Date | 2026-12-07 |
-| Based on | `docs/PRD.md` v0.20 |
+| Status | Draft v0.48 (M2 close-out: P-6, P-8, flow 8, #109) |
+| Date | 2026-12-08 |
+| Based on | `docs/PRD.md` v0.21 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -965,8 +965,9 @@ M2-01 (#105). The engine is `sprig-search/src/workspace_search.rs` (no
 gpui). The panel (M2-02), open at a match (M2-03) and current results
 (M2-04) use it.
 
-Scope: one workspace, the one of the window where the search starts. No
-search across workspaces or windows in M2 (owner, 2026-12-07).
+Scope: one workspace, the one of the window where the search starts
+(PRD S-1). Search across workspaces is S-6, v1.1, with multiple
+workspaces (W-2): in v1.0 a window has one workspace (W-1).
 
 Input (`SearchRequest`):
 
@@ -1054,6 +1055,30 @@ of about 2 KB, 4 folders deep, warm page cache):
 
 P-6 asks for the first result under 100 ms: met. With no match, the end
 (the "no results" state) comes in under 100 ms too.
+
+In the app (M2-05, #109): the Search panel logs `search first result ms=`
+(from the start of a full search to the frame that shows its first
+result) and `search done ms= files= matches=` (to the frame that shows the
+end). A search with no match logs only its end. The panel logs from its
+render, so the times are right only while it shows. To run the check: a
+`session.json` (§12.3) with the workspace, `sidebar_panel: "search"` and
+the query, in a scratch `HOME`; the restored query runs at start-up. So
+the search runs while the app starts, and the times are on the high side.
+Release build, M-series Mac, 4 runs per query (the highest end is the
+first, cold run):
+
+| Workspace | Query | First result | End |
+| --- | --- | --- | --- |
+| Bench files (10,000, `make_workspace` of `benches/search.rs`) | A word in all files (10,000 matches) | 28–57 ms | 213–700 ms |
+| Bench files | `garden` (stops at 20,000) | 28–33 ms | 33–46 ms |
+| Bench files | No match | – | 207–224 ms |
+| `mdn/content` at `2aa4bedae1086065908914c08bc2bd4228144509` (16,475 files, `.gitignore`, `git clone --depth 1`) | `browser` (stops at 20,000, after 7,256 files) | 29–32 ms | 130–229 ms |
+| `mdn/content` | `WebAssembly` (5,702 matches) | 27–32 ms | 277–431 ms |
+| `mdn/content` | No match | – | 274–280 ms |
+
+P-6 met in the app. The first result includes one `SEARCH_RESULTS_INTERVAL`
+(16 ms) and a frame. The end is later than in the benchmark because the
+search runs while the app starts.
 
 Panel (M2-02, #106): `sprig-ui/src/search_panel.rs`, the Search panel of
 the left sidebar (`SidebarPanel::Search`, the switch button "Search").
@@ -1625,7 +1650,15 @@ repos).
   0.01%, 0 frames/s, in all cases (focused, unfocused, not active,
   hidden, minimized, blurred backdrop).
 - Our own code follows the same rule: no repeating timers, event-driven
-  file watcher, animations stop when done.
+  file watcher, animations stop when done. The Search panel takes results
+  every `SEARCH_RESULTS_INTERVAL` only while a search runs (§8.4).
+- Measured after a search ends (M2-05, #109): release build, `mdn/content`
+  (§8.4), 15 s after the start, then 60 s with `top -stats
+  cpu,idlew,power`, and the frames counted with a log line in the root
+  `render` (a local build only). No search, `WebAssembly` and `browser`:
+  0.0% CPU, power 0.0, 0 frames in the 60 s. Idle wakeups: 1 with no
+  search, 23–43 after a search (the M1 check had 28–42); they cause no
+  frame and no CPU use.
 - Closed risk: on macOS 13 gpui uses `CVDisplayLink`, which ticks while
   the window is visible (frames are skipped, but the app wakes each
   refresh). The minimum is macOS 14 (#60), where gpui uses
@@ -2060,8 +2093,13 @@ The corpus, property and edit locality tests are in
 them). The save flows (flow 2, no write without edit, the disk change
 alert, Save As) are in `crates/sprigphora/src/save_flow_tests.rs`.
 The UI-level test is in `crates/sprigphora/src/f11_e2e_tests.rs` (macOS
-job): flows 1–7 and 10 on a copy of the corpus; flows 8 and 9 join in M2
-and M3. It compares the full bytes of each corpus file, not a hash.
+job): flows 1–8 and 10 on a copy of the corpus; flow 9 joins in M3. Flow 8
+(#109): Quick Open activates the tab of a corpus file; a search for "Last
+line" streams in (running and no results before the panel takes them,
+then one match in each of the 7 "Round trip" files); the result in
+`bom-crlf.md` (BOM and CRLF) opens at its match in Split mode, the editor
+selects the match and the find bar has the query. It compares the full
+bytes of each corpus file, not a hash.
 
 ### 13.4 Git integration tests
 
@@ -2133,8 +2171,10 @@ Real FSEvents from other apps (Finder, VS Code, `git checkout`), Finder
 "Open With", drag and drop, command-line open, VoiceOver labels, Reduce
 motion and Increase contrast, push and pull with SSH and HTTPS remotes,
 first start on a Mac without Command Line Tools, typing latency (P-2) on an
-M1 and an Intel Mac. The steps, expected results and results are in
-`docs/smoke-checklist.md`.
+M1 and an Intel Mac. M2 adds search in a real repo with `node_modules/`, a
+`git checkout` during a search, ⌘⇧F and ⌘B on a real keyboard, and the
+VoiceOver labels of the Search panel. The steps, expected results and
+results are in `docs/smoke-checklist.md`.
 
 ### 13.8 CI (GitHub Actions)
 
@@ -2219,7 +2259,7 @@ These choices were accepted on 2026-12-03.
 | --- | --- |
 | M0 | Workspace setup, CI, `cargo-deny`. App shell, tree, Read and Split modes, settings, two themes. **Spikes:** C-2 highlight path (done, S-01), `Input` line-ending behavior (done, S-02, C-7), gutter hook (done, S-03, C-8), find/replace options (done, S-04, C-9), language count (done, S-05, C-4), autolinks (done, S-06, C-10), screenshot capture (done, S-07, C-11), idle CPU (done, S-08, C-12). |
 | M1 | Document load/save with F-11 tests, tabs, Quick Open, Source mode (E-1a), M-7 highlighting, code fences, highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), watcher and reload, unsaved-changes guard (F-6, C-13), settings tab and default view mode (K-1, K-2), large files (§11.4), session restore and recent items (F-7), open files (F-1) and the `.app` bundle (F-2), remote images in the preview (M-5, `sprig-images`). Close-out (#60): minimum macOS 14, F-11 UI-level test (§13.3), spot checks P-1, P-3, P-8 (start-up misses → #100, v1.0), manual smoke checklist (§13.7). |
-| M2 | Workspace search: engine (`sprig-search`, C-14), Search panel, open at match and current results (§8.4). |
+| M2 | Workspace search: engine (`sprig-search`, C-14), Search panel, open at match and current results (§8.4). Close-out (#109): F-11 flow 8 (§13.3), P-6 in the app (§8.4) and P-8 after a search (§11.3) met, manual smoke checklist M2 part (§13.7). |
 | M3 | `CliGitBackend` reads, status, badges, gutter, source diff views. |
 | M4 | Git writes, progress, errors. |
 | v1.0 | Benchmarks against §8.1, accessibility pass, manual checklist, tagged source release. |
