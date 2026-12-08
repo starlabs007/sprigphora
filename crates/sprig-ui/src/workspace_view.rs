@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
@@ -31,8 +32,8 @@ use crate::{
     actions::{
         ActivateTab, CloseTab, CycleViewMode, Find, FindAndReplace, FindNext, FindPrevious,
         NewFile, NextTab, OpenFolder, OpenPaths, OpenSettings, PreviousTab, QuickOpen,
-        RefreshPreview, ReopenClosedTab, ResetZoom, Save, SaveAs, SwapSplitSides, ToggleScrollSync,
-        ToggleSidebar, ZoomIn, ZoomOut,
+        RefreshPreview, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace, SwapSplitSides,
+        ToggleScrollSync, ToggleSidebar, ZoomIn, ZoomOut,
     },
     assets::icons,
     document_view::{
@@ -44,6 +45,7 @@ use crate::{
     preview::PreviewView,
     quick_open::{FileIndexModel, QuickOpenEvent, QuickOpenView},
     recent::RecentItems,
+    search_panel::{OpenTexts, SearchPanel, SearchPanelEvent},
     session,
     settings::{SettingsProblem, SettingsStore},
     strings,
@@ -70,22 +72,32 @@ pub struct LastActiveWorkspace(pub Option<gpui::AnyWindowHandle>);
 
 impl gpui::Global for LastActiveWorkspace {}
 
-/// The panels of the left sidebar. Git (M3) and Search (M2) come later;
-/// until then the switch shows only Files.
+/// The panels of the left sidebar. Git (M3) comes later.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum SidebarPanel {
     /// Workspace and file tree (W-4, M0-05).
     #[default]
     Files,
+    /// Workspace search (S-1 to S-3, M2-02).
+    Search,
 }
 
 impl SidebarPanel {
     /// All panels, in the order of the switch.
-    pub const ALL: [SidebarPanel; 1] = [SidebarPanel::Files];
+    pub const ALL: [SidebarPanel; 2] = [SidebarPanel::Files, SidebarPanel::Search];
 
     fn label(self) -> &'static str {
         match self {
             SidebarPanel::Files => strings::PANEL_FILES,
+            SidebarPanel::Search => strings::PANEL_SEARCH,
+        }
+    }
+
+    /// The id and debug selector of its button in the switch.
+    fn button_id(self) -> &'static str {
+        match self {
+            SidebarPanel::Files => "panel-files",
+            SidebarPanel::Search => "panel-search",
         }
     }
 }
@@ -161,9 +173,17 @@ pub struct WorkspaceView {
     file_index: Option<Entity<FileIndexModel>>,
     /// The Quick Open panel, while it shows.
     quick_open: Option<Entity<QuickOpenView>>,
+    /// The Search panel (M2-02), while a folder is open. It lives as long
+    /// as the window, so its query and results stay when another panel
+    /// shows.
+    search_panel: Option<Entity<SearchPanel>>,
     /// The document of each open tab. The tab order and the active tab are
     /// in the [`WorkspaceState`] of the workspace.
     documents: HashMap<TabId, Entity<DocumentView>>,
+    /// The documents again, for the Search panel: it reads the dirty tabs
+    /// while this view can be in an update, so it cannot read this view.
+    /// A closed tab's document is gone and does not upgrade.
+    shared_documents: Rc<RefCell<Vec<WeakEntity<DocumentView>>>>,
     /// The document of the active tab.
     active_document: Option<Entity<DocumentView>>,
     closed_tabs: ClosedTabs<ClosedTab>,
@@ -260,7 +280,9 @@ impl WorkspaceView {
             file_tree: None,
             file_index: None,
             quick_open: None,
+            search_panel: None,
             documents: HashMap::new(),
+            shared_documents: Rc::default(),
             active_document: None,
             closed_tabs: ClosedTabs::default(),
             find_memory: FindMemory::default(),
@@ -316,6 +338,12 @@ impl WorkspaceView {
         cx.observe(&file_tree, |_, _, cx| cx.notify()).detach();
         // The first walk runs on the background executor (TDD §8.1).
         let file_index = cx.new(|cx| FileIndexModel::new(root.clone(), cx));
+        let open_texts = self.open_texts(root.clone());
+        let search_panel =
+            cx.new(|cx| SearchPanel::new(root.clone(), file_index.clone(), open_texts, window, cx));
+        cx.subscribe(&search_panel, Self::on_search_panel_event)
+            .detach();
+        self.search_panel = Some(search_panel);
         self.watches.watch_root(&root, cx);
         self.file_index = Some(file_index);
         self.root = Some(root);
@@ -342,6 +370,91 @@ impl WorkspaceView {
     /// The Quick Open panel, while it shows.
     pub fn quick_open_panel(&self) -> Option<&Entity<QuickOpenView>> {
         self.quick_open.as_ref()
+    }
+
+    /// The Search panel, while a folder is open (also when another panel
+    /// shows).
+    pub fn search_panel(&self) -> Option<&Entity<SearchPanel>> {
+        self.search_panel.as_ref()
+    }
+
+    /// For the Search panel: the text of each tab with unsaved changes in
+    /// the workspace, by path relative to the root (#105 Q1).
+    fn open_texts(&self, root: PathBuf) -> OpenTexts {
+        let documents = self.shared_documents.clone();
+        Rc::new(move |cx| {
+            documents
+                .borrow()
+                .iter()
+                .filter_map(WeakEntity::upgrade)
+                .map(|document| document.read(cx))
+                .filter(|document| document.is_dirty())
+                .filter_map(|document| {
+                    let doc = document.document()?;
+                    let relative = doc.path()?.strip_prefix(&root).ok()?.to_path_buf();
+                    Some((relative, doc.text().to_string().into()))
+                })
+                .collect()
+        })
+    }
+
+    fn on_search_panel_event(
+        &mut self,
+        _: Entity<SearchPanel>,
+        event: &SearchPanelEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            // Selecting the match is M2-03.
+            SearchPanelEvent::Open { path, .. } => self.open_file(path.clone(), None, cx),
+            // The query is part of the session.
+            SearchPanelEvent::SessionChanged => cx.notify(),
+        }
+    }
+
+    /// ⌘⇧F: show the sidebar and the Search panel and focus its query
+    /// field. A one-line selection in the focused editor goes in the field
+    /// (the ⌘F rule, TDD §7.1).
+    fn search_workspace(
+        &mut self,
+        _: &SearchWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.search_panel.clone() else {
+            return;
+        };
+        let selection = self
+            .active_document
+            .as_ref()
+            .and_then(|document| document.read(cx).selected_line_text(window, cx))
+            .filter(|text| !panel.read(cx).matches_whole(text));
+        self.sidebar_visible = true;
+        self.show_sidebar_panel(SidebarPanel::Search, cx);
+        panel.update(cx, |panel, cx| {
+            if let Some(text) = &selection {
+                panel.set_literal_query(text, window, cx);
+            }
+            panel.focus_query(window, cx);
+        });
+    }
+
+    /// Show `panel` in the sidebar. The Search panel runs a restored query
+    /// when it first shows (#106 Q3).
+    pub fn show_sidebar_panel(&mut self, panel: SidebarPanel, cx: &mut Context<Self>) {
+        self.sidebar_panel = panel;
+        self.panel_shown(cx);
+        cx.notify();
+    }
+
+    /// The sidebar or its panel changed: tell the Search panel if it shows.
+    fn panel_shown(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar_visible
+            && self.sidebar_panel == SidebarPanel::Search
+            && let Some(panel) = &self.search_panel
+        {
+            panel.update(cx, |panel, cx| panel.shown(cx));
+        }
     }
 
     /// The document of the active tab, if a tab is open.
@@ -538,6 +651,10 @@ impl WorkspaceView {
         // and the status bar.
         cx.observe(&document, |_, _, cx| cx.notify()).detach();
         self.documents.insert(id, document.clone());
+        let mut shared = self.shared_documents.borrow_mut();
+        shared.retain(|document| document.upgrade().is_some());
+        shared.push(document.downgrade());
+        drop(shared);
         document
     }
 
@@ -1053,6 +1170,11 @@ impl WorkspaceView {
                 .as_ref()
                 .map(|tree| tree.read(cx).session(cx))
                 .unwrap_or_default(),
+            search: self
+                .search_panel
+                .as_ref()
+                .map(|panel| panel.read(cx).session())
+                .unwrap_or_default(),
         }
     }
 
@@ -1080,12 +1202,16 @@ impl WorkspaceView {
             active_tab,
             sidebar_panel,
             tree,
+            search,
             ..
         } = session;
-        self.sidebar_panel = sidebar_panel.into();
         if let Some(file_tree) = &self.file_tree {
             file_tree.update(cx, |file_tree, cx| file_tree.restore(tree, cx));
         }
+        if let Some(panel) = &self.search_panel {
+            panel.update(cx, |panel, cx| panel.restore(search, window, cx));
+        }
+        self.show_sidebar_panel(sidebar_panel.into(), cx);
         if tabs.is_empty() {
             cx.notify();
             return;
@@ -1215,12 +1341,12 @@ impl WorkspaceView {
     /// Show or hide the left sidebar.
     pub fn set_sidebar_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.sidebar_visible = visible;
+        self.panel_shown(cx);
         cx.notify();
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_visible = !self.sidebar_visible;
-        cx.notify();
+        self.set_sidebar_visible(!self.sidebar_visible, cx);
     }
 
     /// Folders and files dropped on the window (W-1, F-1). The app opens
@@ -1387,11 +1513,24 @@ impl WorkspaceView {
             .border_t_1()
             .border_color(theme.sidebar_border)
             .children(SidebarPanel::ALL.map(|panel| {
-                Button::new(SharedString::from(panel.label()))
-                    .ghost()
-                    .label(panel.label())
-                    .selected(panel == self.sidebar_panel)
+                let id = panel.button_id();
+                div().debug_selector(move || id.into()).child(
+                    Button::new(id)
+                        .ghost()
+                        .label(panel.label())
+                        .selected(panel == self.sidebar_panel)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.show_sidebar_panel(panel, cx)),
+                        ),
+                )
             }));
+        let content = match self.sidebar_panel {
+            SidebarPanel::Files => self.file_tree.clone().map(|tree| tree.into_any_element()),
+            SidebarPanel::Search => self
+                .search_panel
+                .clone()
+                .map(|panel| panel.into_any_element()),
+        };
         v_flex()
             .id("sidebar")
             .w(px(layout::SIDEBAR_WIDTH))
@@ -1406,7 +1545,7 @@ impl WorkspaceView {
                     .id("sidebar-panel")
                     .flex_1()
                     .min_h_0()
-                    .children(self.file_tree.clone()),
+                    .children(content),
             )
             .child(switch)
     }
@@ -1863,6 +2002,7 @@ impl Render for WorkspaceView {
             .when(self.root.is_some(), |this| {
                 this.on_action(cx.listener(Self::new_file))
                     .on_action(cx.listener(Self::quick_open))
+                    .on_action(cx.listener(Self::search_workspace))
             })
             .on_drop(cx.listener(Self::drop_paths))
             .on_drag_move::<ExternalPaths>(|event, window, cx| {

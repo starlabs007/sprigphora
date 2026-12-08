@@ -55,7 +55,7 @@ pub const MAX_HIGHLIGHTED_MATCHES: usize = 10_000;
 
 /// Opacity of the fill of all matches, on the theme warning color. A light
 /// fill, so that the text stays easy to read.
-const MATCH_FILL_OPACITY: f32 = 0.25;
+pub(crate) const MATCH_FILL_OPACITY: f32 = 0.25;
 
 /// Opacity of the fill of the current match: stronger than the others.
 const CURRENT_FILL_OPACITY: f32 = 0.55;

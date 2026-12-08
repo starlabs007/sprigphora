@@ -94,9 +94,11 @@ pub mod icons {
     pub const FIND_CLOSE: IconName = IconName::Close;
     /// Save button of the title bar (F-4, #54).
     pub const SAVE: IconName = IconName::Save;
+    /// Search panel: show or hide the include and exclude fields (#106 Q2).
+    pub const SEARCH_FILTERS: IconName = IconName::Ellipsis;
 
     /// All of them, for the test.
-    pub const ALL: [IconName; 27] = [
+    pub const ALL: [IconName; 28] = [
         ALERT_NOTE,
         ALERT_TIP,
         ALERT_IMPORTANT,
@@ -124,6 +126,7 @@ pub mod icons {
         REPLACE_ALL,
         FIND_CLOSE,
         SAVE,
+        SEARCH_FILTERS,
     ];
 }
 

@@ -106,6 +106,19 @@ pub const QUICK_OPEN_PADDING: f32 = 6.;
 /// Quick Open: corner radius of the panel.
 pub const QUICK_OPEN_CORNER_RADIUS: f32 = 8.;
 
+/// Search panel (M2-02): height of one result row. The same as a file
+/// tree row, so the two panels look alike.
+pub const SEARCH_ROW_HEIGHT: f32 = TREE_ROW_HEIGHT;
+
+/// Search panel: indent of a line row under its file row.
+pub const SEARCH_LINE_INDENT: f32 = 2. * TREE_INDENT;
+
+/// Search panel: space around the fields and between them.
+pub const SEARCH_PADDING: f32 = 6.;
+
+/// Search panel: space between the option buttons in the query field.
+pub const SEARCH_OPTION_GAP: f32 = 2.;
+
 /// Number of split panes side by side in the widest view mode (E-2).
 pub const MAX_PANES_SIDE_BY_SIDE: f32 = 2.;
 

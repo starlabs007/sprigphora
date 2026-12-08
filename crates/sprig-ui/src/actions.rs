@@ -91,6 +91,13 @@ sprig_actions!(
     FindPrevious,
     /// Close the find bar and focus the editor (Esc in the find bar).
     CloseFindBar,
+    /// Show the Search panel and focus its query field (⌘⇧F, S-1). The
+    /// sidebar shows if it is hidden. Enabled when a folder is open.
+    SearchWorkspace,
+    /// Search panel: move from the query field to the result list (↓).
+    FocusSearchResults,
+    /// Search panel: move from the result list to the query field (Esc).
+    FocusSearchField,
     /// Enter or exit full screen.
     ToggleFullScreen,
     /// Minimize the active window.
@@ -99,9 +106,11 @@ sprig_actions!(
     Zoom,
     /// Open the project page in the browser.
     ShowHelp,
-    /// File tree (W-4) and Quick Open (T-6): select the next row (↓).
+    /// File tree (W-4), Quick Open (T-6) and the Search panel: select the
+    /// next row (↓).
     SelectNext,
-    /// File tree and Quick Open: select the previous row (↑).
+    /// File tree, Quick Open and the Search panel: select the previous row
+    /// (↑).
     SelectPrevious,
     /// Show the Quick Open panel (⌘P, T-6): find a file of the workspace by
     /// its path and open it. Enabled when a folder is open.
@@ -109,11 +118,13 @@ sprig_actions!(
     /// Close the Quick Open panel and open no file (Esc).
     CloseQuickOpen,
     /// File tree: expand the selected folder, or go to its first child (→).
+    /// Search panel: expand the selected file.
     ExpandSelected,
     /// File tree: collapse the selected folder, or go to its parent (←).
+    /// Search panel: collapse the selected file, or go to its file row.
     CollapseSelected,
     /// File tree: open the selected file, or expand or collapse the
-    /// selected folder (⏎).
+    /// selected folder (⏎). Search panel: open the selected result.
     OpenSelected,
     /// Format (E-10): bold, `**`.
     ToggleBold,

@@ -7137,6 +7137,7 @@ dependencies = [
  "objc2 0.6.5",
  "ropey",
  "sprig-document",
+ "sprig-search",
  "sprig-settings",
  "sprig-test-support",
  "sprig-theme",

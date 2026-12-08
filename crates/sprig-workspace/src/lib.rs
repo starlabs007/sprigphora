@@ -28,9 +28,10 @@ pub use index::{FileIndex, IGNORE_FILE_NAMES};
 pub use notify_watcher::NotifyWatcher;
 pub use session::{
     ClosedWorkspaces, EditorSession, FrameState, MAX_RECENT_FILES, MAX_RECENT_WORKSPACES,
-    MAX_RESTORED_FOLDERS, PreviewTop, RecentLists, SESSION_VERSION, Session, SessionError,
-    SessionMode, SessionPanel, SessionSplit, TabSession, TreeSession, WindowFrame, WindowSession,
-    is_tree_path, load_session, parse_session, read_session, session_text, write_session_text,
+    MAX_RESTORED_FOLDERS, PreviewTop, RecentLists, SESSION_VERSION, SearchSession, Session,
+    SessionError, SessionMode, SessionPanel, SessionSplit, TabSession, TreeSession, WindowFrame,
+    WindowSession, is_tree_path, load_session, parse_session, read_session, session_text,
+    write_session_text,
 };
 pub use sort::{compare_entries, natural_cmp};
 pub use tabs::{

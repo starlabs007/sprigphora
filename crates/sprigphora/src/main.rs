@@ -29,6 +29,8 @@ mod preview_flow_tests;
 mod quick_open_flow_tests;
 #[cfg(test)]
 mod save_flow_tests;
+#[cfg(test)]
+mod search_flow_tests;
 mod session;
 #[cfg(test)]
 mod session_flow_tests;

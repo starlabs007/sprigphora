@@ -18,6 +18,7 @@ impl From<SidebarPanel> for SessionPanel {
     fn from(panel: SidebarPanel) -> Self {
         match panel {
             SidebarPanel::Files => SessionPanel::Files,
+            SidebarPanel::Search => SessionPanel::Search,
         }
     }
 }
@@ -26,6 +27,7 @@ impl From<SessionPanel> for SidebarPanel {
     fn from(panel: SessionPanel) -> Self {
         match panel {
             SessionPanel::Files => SidebarPanel::Files,
+            SessionPanel::Search => SidebarPanel::Search,
         }
     }
 }

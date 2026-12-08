@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.43 (workspace search engine §8.4, #105) |
+| Status | Draft v0.44 (Search panel §8.4, session §12.3, #106) |
 | Date | 2026-12-07 |
 | Based on | `docs/PRD.md` v0.20 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1052,6 +1052,56 @@ of about 2 KB, 4 folders deep, warm page cache):
 P-6 asks for the first result under 100 ms: met. With no match, the end
 (the "no results" state) comes in under 100 ms too.
 
+Panel (M2-02, #106): `sprig-ui/src/search_panel.rs`, the Search panel of
+the left sidebar (`SidebarPanel::Search`, the switch button "Search").
+
+- ⌘⇧F (Edit ▸ Find ▸ Search Workspace…, enabled with a folder): shows the
+  sidebar and the panel, focuses the query field and selects its text.
+  The one-line selection of the focused editor goes in the field (escaped
+  in regex mode), unless it is one whole match of the query: the ⌘F rule
+  (§7.1). The editor binds ⌘⇧F to its own Replace, which it does not
+  handle, so the key reaches the window.
+- Fields: the query with the options Case, Whole word and Regex in it
+  (Lucide icons, the name in the tooltip and the VoiceOver label), and the
+  include and exclude fields behind the "…" toggle (#106 Q2). Hidden
+  filters still apply; the summary line then says "File filters are on".
+- When the search starts (#106 Q1): a change in a field starts it after
+  `SEARCH_DEBOUNCE` (200 ms) with no key, and stops the old search at
+  once. ⏎ in a field, an option and ⌘⇧F with a selection start it at
+  once. A new search drops the old results. An empty query clears the
+  list. With no `FileIndex` yet, the panel waits ("Searching…") and starts
+  when the index is ready.
+- Dirty tabs: the panel gets their text from a list of the window's
+  documents that it can read while the workspace view is in an update
+  (`OpenTexts`), not from the view itself.
+- Streaming: the sink of the engine puts the events in an inbox (a
+  `Mutex<Vec>`); a UI task takes them every `SEARCH_RESULTS_INTERVAL`
+  (16 ms, one frame) and adds them in one list update. No search thread
+  wakes the UI thread (the gpui test scheduler does not allow a wake-up
+  from another thread), and 20,000 matches cost a few list updates, not
+  20,000.
+- List (`uniform_list`, rows of `SEARCH_ROW_HEIGHT` = the tree row): a
+  file row (chevron, name, folder in the muted color, match count) and
+  its line rows (line number, text). The text loses its leading white
+  space, and starts `ROW_CHARS_BEFORE_MATCH` (24) characters before the
+  first match, after "…", when the match is further in (the sidebar is
+  narrow). Marks: the theme `warning` color at the find bar fill opacity.
+  Rows join as the results come; the list does not scroll by itself.
+- Summary line: "Searching…", "N results in M files" or "No results",
+  the limit note, "N files skipped" (tooltip: binary, larger than 20 MB,
+  not readable). A bad regex or glob shows its error in the `warning`
+  color, and the old results go.
+- Keys: ↓ in the query field goes to the list (first row). In the list:
+  ↑ ↓ (no wrap), ← collapses a file or goes from a line to its file row,
+  → expands a file, ⏎ on a file collapses or expands it, ⏎ on a line
+  opens the file (M2-03 selects the match), Esc goes back to the field.
+  A click on a row does the same as ⏎.
+- The panel lives as long as the window: the query, options, filters and
+  results stay when the Files panel shows. A window that closes drops the
+  panel and so stops its search. The session keeps the query, options,
+  filters and the filter toggle, not the results (#106 Q3, §12.3).
+- F-11: the panel only reads (a test checks bytes and mtime).
+
 ## 9. Rendering
 
 ### 9.1 Preview (E-1 to E-4, M-1 to M-6, M-10)
@@ -1751,6 +1801,12 @@ pub struct TokenStyle {
   restore. A tree or panel value of the wrong JSON type gives its default,
   not the default session. Files of an older session have no tree state: the tree starts
   collapsed.
+- Search panel (#106 Q3): the panel name `search`, and `search`: the
+  query, the three options, the include and exclude globs and whether
+  the filter fields show. Not the results: the query runs again when the
+  Search panel first shows after the restore. A field of the wrong type
+  is empty or off; the other fields stay. An older file has an empty
+  panel.
 - Closed windows: when a workspace window closes (not on quit), its
   state (frame as last seen, sidebar, zoom, scroll sync, file tree, tabs) is kept
   for its folder, at most one per folder and 10 in all. When the folder
@@ -2070,7 +2126,7 @@ These choices were accepted on 2026-12-03.
 | --- | --- |
 | M0 | Workspace setup, CI, `cargo-deny`. App shell, tree, Read and Split modes, settings, two themes. **Spikes:** C-2 highlight path (done, S-01), `Input` line-ending behavior (done, S-02, C-7), gutter hook (done, S-03, C-8), find/replace options (done, S-04, C-9), language count (done, S-05, C-4), autolinks (done, S-06, C-10), screenshot capture (done, S-07, C-11), idle CPU (done, S-08, C-12). |
 | M1 | Document load/save with F-11 tests, tabs, Quick Open, Source mode (E-1a), M-7 highlighting, code fences, highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), watcher and reload, unsaved-changes guard (F-6, C-13), settings tab and default view mode (K-1, K-2), large files (§11.4), session restore and recent items (F-7), open files (F-1) and the `.app` bundle (F-2), remote images in the preview (M-5, `sprig-images`). Close-out (#60): minimum macOS 14, F-11 UI-level test (§13.3), spot checks P-1, P-3, P-8 (start-up misses → #100, v1.0), manual smoke checklist (§13.7). |
-| M2 | Workspace search. |
+| M2 | Workspace search: engine (`sprig-search`, C-14), Search panel (§8.4). |
 | M3 | `CliGitBackend` reads, status, badges, gutter, source diff views. |
 | M4 | Git writes, progress, errors. |
 | v1.0 | Benchmarks against §8.1, accessibility pass, manual checklist, tagged source release. |

@@ -9,14 +9,15 @@ use sprig_ui::{
     MAX_HEADING_LEVEL, MAX_TAB_NUMBER,
     actions::{
         ActivateTab, CloseFindBar, CloseQuickOpen, CloseTab, CloseWindow, CollapseSelected,
-        CycleViewMode, ExpandSelected, Find, FindAndReplace, FindNext, FindPrevious, Hide,
-        HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFile, OpenFolder, OpenSelected,
-        OpenSettings, PreviousTab, QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab,
-        ResetZoom, Save, SaveAs, SelectNext, SelectPrevious, SetHeading, SwapSplitSides,
-        ToggleBold, ToggleBulletList, ToggleFullScreen, ToggleInlineCode, ToggleItalic,
-        ToggleNumberedList, ToggleQuote, ToggleSidebar, ToggleTaskList, ZoomIn, ZoomOut,
+        CycleViewMode, ExpandSelected, Find, FindAndReplace, FindNext, FindPrevious,
+        FocusSearchField, FocusSearchResults, Hide, HideOthers, InsertLink, Minimize, NewFile,
+        NextTab, OpenFile, OpenFolder, OpenSelected, OpenSettings, PreviousTab, QuickOpen, Quit,
+        RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace,
+        SelectNext, SelectPrevious, SetHeading, SwapSplitSides, ToggleBold, ToggleBulletList,
+        ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote,
+        ToggleSidebar, ToggleTaskList, ZoomIn, ZoomOut,
     },
-    file_tree, find_bar, quick_open,
+    file_tree, find_bar, quick_open, search_panel,
 };
 
 /// Bind the default keys.
@@ -76,6 +77,40 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("escape", CloseQuickOpen, Some(quick_open::KEY_CONTEXT)),
         KeyBinding::new("up", SelectPrevious, Some(quick_open::FIELD_KEY_CONTEXT)),
         KeyBinding::new("down", SelectNext, Some(quick_open::FIELD_KEY_CONTEXT)),
+        // Search panel (S-1, M2-02). The editor binds ⌘⇧F to its own
+        // Replace, which it does not handle, so the key comes here.
+        KeyBinding::new("cmd-shift-f", SearchWorkspace, None),
+        KeyBinding::new(
+            "down",
+            FocusSearchResults,
+            Some(search_panel::FIELD_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "up",
+            SelectPrevious,
+            Some(search_panel::RESULTS_KEY_CONTEXT),
+        ),
+        KeyBinding::new("down", SelectNext, Some(search_panel::RESULTS_KEY_CONTEXT)),
+        KeyBinding::new(
+            "left",
+            CollapseSelected,
+            Some(search_panel::RESULTS_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "right",
+            ExpandSelected,
+            Some(search_panel::RESULTS_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "enter",
+            OpenSelected,
+            Some(search_panel::RESULTS_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "escape",
+            FocusSearchField,
+            Some(search_panel::RESULTS_KEY_CONTEXT),
+        ),
     ]);
     // Format (E-10, #52 Q1). ⌘B is Toggle Sidebar and ⌘1–⌘9 are tabs, so
     // bold and headings use other keys. macOS can report a shifted key as

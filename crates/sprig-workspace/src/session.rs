@@ -88,6 +88,11 @@ pub struct WindowSession {
     /// the default (a collapsed tree); the rest of the session restores.
     #[serde(deserialize_with = "or_default")]
     pub tree: TreeSession,
+    /// The query, options and filters of the Search panel (#106 Q3). The
+    /// results are not kept. A value of the wrong type gives the default
+    /// (an empty panel).
+    #[serde(deserialize_with = "or_default")]
+    pub search: SearchSession,
 }
 
 /// A panel of the left sidebar. A name that this version does not know (a
@@ -95,10 +100,41 @@ pub struct WindowSession {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionPanel {
-    /// The file tree.
+    /// Workspace search (M2-02).
+    Search,
+    /// The file tree. Last: serde wants the `other` variant at the end.
     #[default]
     #[serde(other)]
     Files,
+}
+
+/// The Search panel of a window (#106 Q3): what the user typed and turned
+/// on, not the results. A field of the wrong type is empty or off; the
+/// other fields stay.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchSession {
+    /// The query text.
+    #[serde(deserialize_with = "or_default")]
+    pub query: String,
+    /// Match case.
+    #[serde(deserialize_with = "or_default")]
+    pub case_sensitive: bool,
+    /// Match whole words only.
+    #[serde(deserialize_with = "or_default")]
+    pub whole_word: bool,
+    /// The query is a regular expression.
+    #[serde(deserialize_with = "or_default")]
+    pub regex: bool,
+    /// The include globs.
+    #[serde(deserialize_with = "or_default")]
+    pub include: String,
+    /// The exclude globs.
+    #[serde(deserialize_with = "or_default")]
+    pub exclude: String,
+    /// The include and exclude fields show (#106 Q2).
+    #[serde(deserialize_with = "or_default")]
+    pub filters_shown: bool,
 }
 
 /// The state of a file tree (#88, TDD §12.3). All paths are relative to
@@ -528,11 +564,20 @@ mod tests {
                     },
                 ],
                 active_tab: Some(1),
-                sidebar_panel: SessionPanel::Files,
+                sidebar_panel: SessionPanel::Search,
                 tree: TreeSession {
                     expanded: vec![PathBuf::from("docs"), PathBuf::from("docs/api")],
                     selected: Some(PathBuf::from("docs/api/a.md")),
                     top: Some(PathBuf::from("docs")),
+                },
+                search: SearchSession {
+                    query: "fn \\w+".into(),
+                    case_sensitive: true,
+                    whole_word: false,
+                    regex: true,
+                    include: "*.md".into(),
+                    exclude: "target/".into(),
+                    filters_shown: true,
                 },
             }],
             active_window: Some(0),
@@ -725,6 +770,34 @@ mod tests {
         let window = &parse_session(text).unwrap().windows[0];
         assert_eq!(window.tree, TreeSession::default());
         assert_eq!(window.sidebar_panel, SessionPanel::Files);
+    }
+
+    #[test]
+    fn a_window_of_an_older_file_has_an_empty_search_panel() {
+        let text = r#"{"version": 1, "windows": [{"root": "/w", "sidebar_panel": "search"}]}"#;
+        let window = &parse_session(text).unwrap().windows[0];
+        assert_eq!(window.sidebar_panel, SessionPanel::Search);
+        assert_eq!(window.search, SearchSession::default());
+    }
+
+    #[test]
+    fn a_search_field_of_the_wrong_type_is_empty_and_the_rest_stays() {
+        let text = r#"{"version": 1, "windows": [{"root": "/w", "search":
+            {"query": 5, "regex": true, "include": ["x"], "exclude": "target/"}}]}"#;
+        let search = &parse_session(text).unwrap().windows[0].search;
+        assert_eq!(
+            *search,
+            SearchSession {
+                regex: true,
+                exclude: "target/".into(),
+                ..SearchSession::default()
+            }
+        );
+        let text =
+            r#"{"version": 1, "windows": [{"root": "/w", "zoom_percent": 90, "search": "x"}]}"#;
+        let window = &parse_session(text).unwrap().windows[0];
+        assert_eq!(window.search, SearchSession::default());
+        assert_eq!(window.zoom_percent, Some(90));
     }
 
     #[test]
