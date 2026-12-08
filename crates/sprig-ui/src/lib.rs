@@ -48,7 +48,7 @@ pub use sprig_workspace::{MAX_CLOSED_TABS, MAX_TAB_NUMBER, TabId};
 pub use theme::ThemeStore;
 pub use watch::FileWatcher;
 pub use workspace_view::{
-    GuardResult, LastActiveWorkspace, MenuChecks, SidebarPanel, WorkspaceView,
+    GuardResult, LastActiveWorkspace, MenuChecks, SidebarPanel, StatusValues, WorkspaceView,
     external_drop_window, workspace_name,
 };
 pub use zoom::Zoom;

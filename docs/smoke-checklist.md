@@ -86,6 +86,7 @@ release. Do the "Before release" part before each release.
 | 6.3 | Open a file with a code block in Read mode. Put the pointer on the block. | The language label shows. The copy button shows on hover, and it puts the code on the clipboard. |
 | 6.4 | Open a 10 MB file. | The file opens in Source mode with the large-file notice. The loading indicator shows only for a load over 150 ms (a 10 MB file loads in about 90 ms on Apple silicon, so it can be too fast to see; a gpui test covers the indicator). |
 | 6.5 | Open a file with remote images (needs the internet). | Placeholders, then the images. |
+| 6.6 | With a file open, click other files in the tree that are not open yet: small ones, and one over 1 MB. Do it in Read mode and in Split mode. | The status bar changes once for each file, with no empty or partial frame before. No "0 words" shows for the large file. |
 
 ## M2
 

@@ -233,7 +233,35 @@ pub struct WorkspaceView {
     /// save meanwhile keeps them.
     restoring_tabs: Option<RestoringTabs>,
     focus_handle: FocusHandle,
+    /// The values that the status bar showed last. While a new tab's file
+    /// loads, the status bar keeps them (#133).
+    last_status: Option<StatusValues>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The values of the status bar items of the active tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatusValues {
+    /// The mode of the tab.
+    pub mode: ViewMode,
+    /// "Ln 3, Col 4", in modes that show the editor.
+    pub cursor: Option<String>,
+    /// "1,204 words", for Markdown.
+    pub words: Option<String>,
+    /// The file loads for longer than the loading indicator delay.
+    pub loading: bool,
+    /// The tab has unsaved changes.
+    pub dirty: bool,
+    /// The file cannot be edited.
+    pub read_only: bool,
+    /// The large-file notice (TDD §11.4).
+    pub large_file: Option<&'static str>,
+    /// The language of a file that is not Markdown (F-3).
+    pub language: Option<&'static str>,
+    /// LF, CRLF or mixed.
+    pub line_ending: Option<&'static str>,
+    /// The encoding.
+    pub encoding: Option<String>,
 }
 
 impl WorkspaceView {
@@ -323,6 +351,7 @@ impl WorkspaceView {
             restore_task: None,
             restoring_tabs: None,
             focus_handle,
+            last_status: None,
             _subscriptions: vec![
                 activation,
                 focus_lost,
@@ -1982,30 +2011,63 @@ impl WorkspaceView {
         )
     }
 
+    /// The values of the status bar items, from the active tab now.
+    fn current_status(&self, cx: &App) -> StatusValues {
+        let Some(document) = self.active_document.as_ref().map(|d| d.read(cx)) else {
+            return StatusValues::default();
+        };
+        StatusValues {
+            mode: document.mode(),
+            cursor: document.cursor_position(cx).map(|pos| {
+                strings::cursor_position(pos.line as usize + 1, pos.character as usize + 1)
+            }),
+            words: document.word_count(cx).map(strings::word_count),
+            loading: document.is_loading(cx),
+            dirty: document.is_dirty(),
+            // A file that cannot be edited. A tab with no preview (Source
+            // mode, F-3) has no other place that says so.
+            read_only: document
+                .document()
+                .is_some_and(|document| document.read_only().is_some()),
+            large_file: document.large_file_notice(cx),
+            // A file that is not Markdown shows its language (F-3).
+            language: document.kind().label(),
+            line_ending: document.line_ending_label(),
+            encoding: document.encoding_label(),
+        }
+    }
+
+    /// The values that the status bar shows: the ones of the active tab,
+    /// or the last ones while the active tab's values are not there yet
+    /// (its file loads, up to the loading indicator delay): so the status
+    /// bar changes once, with no flash (#133).
+    pub fn status_values(&self, cx: &App) -> StatusValues {
+        let pending = self
+            .active_document
+            .as_ref()
+            .is_some_and(|document| document.read(cx).status_pending(cx));
+        match &self.last_status {
+            Some(last) if pending => last.clone(),
+            _ => self.current_status(cx),
+        }
+    }
+
     /// The status bar for the active tab (PRD §6): view mode, cursor, word
     /// count, unsaved state; line endings and encoding on the right.
-    fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_status_bar(&self, status: StatusValues, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let document = self.active_document.as_ref().map(|d| d.read(cx));
-        let mode = document.map_or(ViewMode::Read, DocumentView::mode);
-        let cursor = document
-            .and_then(|document| document.cursor_position(cx))
-            .map(|pos| strings::cursor_position(pos.line as usize + 1, pos.character as usize + 1));
-        let words = document
-            .and_then(|document| document.word_count(cx))
-            .map(strings::word_count);
-        let line_ending = document.and_then(DocumentView::line_ending_label);
-        let encoding = document.and_then(DocumentView::encoding_label);
-        // A file that is not Markdown shows its language (F-3).
-        let language = document.and_then(|document| document.kind().label());
-        let dirty = document.is_some_and(DocumentView::is_dirty);
-        // A file that cannot be edited. A tab with no preview (Source mode,
-        // F-3) has no other place that says so.
-        let read_only = document
-            .and_then(DocumentView::document)
-            .is_some_and(|document| document.read_only().is_some());
-        let large_file = document.and_then(|document| document.large_file_notice(cx));
-        let loading = document.is_some_and(|document| document.is_loading(cx));
+        let StatusValues {
+            mode,
+            cursor,
+            words,
+            loading,
+            dirty,
+            read_only,
+            large_file,
+            language,
+            line_ending,
+            encoding,
+        } = status;
         StatusBar::new()
             .h(px(layout::STATUS_BAR_HEIGHT))
             .px(px(layout::BAR_PADDING_X))
@@ -2105,6 +2167,9 @@ impl Render for WorkspaceView {
         // focus (a ⌘-click on a link in it), keys would reach no view, so
         // the focus goes to the active tab. The last frame still has the
         // old tab, so its focus can be seen here.
+        // The status bar values of this frame, kept for the next one.
+        let status = self.status_values(cx);
+        self.last_status = Some(status.clone());
         let active = self.active_document.as_ref().map(Entity::entity_id);
         let focus_hidden = self.documents.values().any(|document| {
             Some(document.entity_id()) != active
@@ -2206,7 +2271,7 @@ impl Render for WorkspaceView {
                     })
                     .child(self.render_content(cx)),
             )
-            .child(self.render_status_bar(cx))
+            .child(self.render_status_bar(status, cx))
             .when_some(self.quick_open.clone(), |this, panel| {
                 this.child(self.render_quick_open(panel, cx))
             })
