@@ -72,13 +72,15 @@ jobs:
       - name: Build git from source
         if: steps.git-cache.outputs.cache-hit != 'true'
         # Only what the tests use: no HTTP, no translations, no Perl or
-        # Python commands.
+        # Python commands. C17: newer GCC compiles C23 by default, where
+        # `thread_local` is a keyword, and git 2.30 uses it as a name.
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends zlib1g-dev
           curl -fsSL "https://mirrors.edge.kernel.org/pub/software/scm/git/git-$GIT_VERSION.tar.xz" \
             | tar -xJ -C "$RUNNER_TEMP"
           make -C "$RUNNER_TEMP/git-$GIT_VERSION" -j"$(nproc)" prefix="$HOME/git-$GIT_VERSION" \
+            CFLAGS="-g -O2 -std=gnu17" \
             NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_CURL=1 NO_EXPAT=1 NO_OPENSSL=1 \
             install
       - name: Put git first on PATH
