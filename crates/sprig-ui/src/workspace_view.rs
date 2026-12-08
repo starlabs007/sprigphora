@@ -6,9 +6,9 @@ use std::{
 
 use gpui::{
     App, AppContext as _, Context, ElementId, Entity, ExternalPaths, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, PromptButton, PromptLevel, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    WeakEntity, Window, deferred, div, prelude::FluentBuilder as _, px,
+    Global, InteractiveElement as _, IntoElement, ParentElement as _, PromptButton, PromptLevel,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, WeakEntity, Window, WindowId, deferred, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _, TitleBar,
@@ -224,6 +224,9 @@ impl WorkspaceView {
                 this.publish_menu_checks(cx);
             }
         });
+        // The drop feedback moves to another window: draw again, so that
+        // this window shows or hides its overlay.
+        let drop_window = cx.observe_global::<ExternalDropWindow>(|_, cx| cx.notify());
         // A change of `editor.scroll_sync` in the settings file applies to
         // the window: the user changed it on purpose.
         let settings = cx.observe_global_in::<SettingsStore>(window, |this, window, cx| {
@@ -278,7 +281,7 @@ impl WorkspaceView {
             restore_task: None,
             restoring_tabs: None,
             focus_handle,
-            _subscriptions: vec![activation, settings, appearance, bounds],
+            _subscriptions: vec![activation, settings, appearance, bounds, drop_window],
         };
         // A new window comes to the front.
         this.publish_menu_checks(cx);
@@ -1206,6 +1209,8 @@ impl WorkspaceView {
     /// Folders and files dropped on the window (W-1, F-1). The app opens
     /// them, and uses this window first.
     fn drop_paths(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        // The drag ends: the next drag starts with no drop window.
+        clear_external_drop_window(window.window_handle().window_id(), cx);
         let paths = paths.paths().to_vec();
         if !paths.is_empty() {
             let target = Some(window.window_handle());
@@ -1760,6 +1765,9 @@ pub fn workspace_name(root: &Path) -> String {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let drop_over_this_window = cx.has_active_drag()
+            && cx.try_global::<ExternalDropWindow>().and_then(|w| w.0)
+                == Some(window.window_handle().window_id());
         // A tab that is not active any more does not draw. If it has the
         // focus (a ⌘-click on a link in it), keys would reach no view, so
         // the focus goes to the active tab. The last frame still has the
@@ -1840,7 +1848,14 @@ impl Render for WorkspaceView {
                     .on_action(cx.listener(Self::quick_open))
             })
             .on_drop(cx.listener(Self::drop_paths))
-            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+            .on_drag_move::<ExternalPaths>(|event, window, cx| {
+                let id = window.window_handle().window_id();
+                if event.bounds.contains(&event.event.position) {
+                    set_external_drop_window(id, cx);
+                } else {
+                    clear_external_drop_window(id, cx);
+                }
+            })
             .size_full()
             // Opaque in M0. The translucent backdrop is A-10 (v1.1).
             .bg(theme.background)
@@ -1860,7 +1875,52 @@ impl Render for WorkspaceView {
             .when_some(self.quick_open.clone(), |this, panel| {
                 this.child(self.render_quick_open(panel, cx))
             })
+            // Last, so it is on top of the panes, which draw their own
+            // background over the one of this view.
+            .when(drop_over_this_window, |this| this.child(drop_overlay()))
     }
+}
+
+/// The window that files or folders from another app were last dragged
+/// over. gpui has one drag for the whole app, and a window keeps the last
+/// pointer position that it saw: without this, a window that the drag left
+/// for another window can draw the drop feedback again.
+#[derive(Default)]
+struct ExternalDropWindow(Option<WindowId>);
+
+impl Global for ExternalDropWindow {}
+
+fn set_external_drop_window(id: WindowId, cx: &mut App) {
+    if cx.try_global::<ExternalDropWindow>().and_then(|w| w.0) != Some(id) {
+        cx.set_global(ExternalDropWindow(Some(id)));
+    }
+}
+
+/// The window that shows the drop feedback for a drag of files from
+/// another app, if any (for tests).
+pub fn external_drop_window(cx: &App) -> Option<WindowId> {
+    cx.try_global::<ExternalDropWindow>().and_then(|w| w.0)
+}
+
+/// The drag left window `id` or dropped on it: no window shows the drop
+/// feedback, if `id` is the drop window. A newer drop window stays.
+fn clear_external_drop_window(id: WindowId, cx: &mut App) {
+    if cx.try_global::<ExternalDropWindow>().and_then(|w| w.0) == Some(id) {
+        cx.set_global(ExternalDropWindow(None));
+    }
+}
+
+/// The drop feedback (F-1): an overlay on top of the whole window that
+/// shows the drop color while files or folders from another app are over
+/// it. Its hitbox does not block the mouse, so the elements below it keep
+/// their hover state, and the drop goes to this view.
+fn drop_overlay() -> impl IntoElement {
+    div()
+        .id("drop-overlay")
+        .debug_selector(|| "drop-overlay".into())
+        .absolute()
+        .inset_0()
+        .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
 }
 
 /// A button of the title bar mode switch. With `label`, it shows the mode
