@@ -31,10 +31,10 @@ use crate::{
 
 /// How long a test sleeps between two looks at a search that runs on its
 /// own threads.
-const WAIT_STEP: Duration = Duration::from_millis(5);
+pub(crate) const WAIT_STEP: Duration = Duration::from_millis(5);
 
 /// Most looks before a test gives up on a search (10 s in all).
-const MAX_WAIT_STEPS: usize = 2_000;
+pub(crate) const MAX_WAIT_STEPS: usize = 2_000;
 
 /// The files of the workspace. `target/` is ignored (`.gitignore`), so it
 /// is not searched.

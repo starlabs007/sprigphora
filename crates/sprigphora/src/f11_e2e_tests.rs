@@ -1,10 +1,11 @@
-//! F-11 end-to-end test (issue #60, TDD §13.3 "UI level"): one gpui test
-//! runs flows 1–7 and 10 of TDD §13.2 on a copy of the round-trip corpus
-//! (`fixtures/roundtrip/`). The corpus files are only opened, shown in each
-//! mode, scrolled and restored, never edited. At the end every corpus file
-//! must have the same bytes as the source fixture and the same modification
-//! time as after the copy. The edits of flows 2–5 go to a scratch file
-//! next to the corpus. Flows 8 (search) and 9 (git) join in M2 and M3.
+//! F-11 end-to-end test (issues #60, #109; TDD §13.3 "UI level"): one gpui
+//! test runs flows 1–8 and 10 of TDD §13.2 on a copy of the round-trip
+//! corpus (`fixtures/roundtrip/`). The corpus files are only opened, shown
+//! in each mode, scrolled, searched, opened at a match and restored, never
+//! edited. At the end every corpus file must have the same bytes as the
+//! source fixture and the same modification time as after the copy. The
+//! edits of flows 2–5 go to a scratch file next to the corpus. Flow 9 (git)
+//! joins in M3.
 //!
 //! The test compares the full bytes, not a hash: that is a stronger check
 //! with the same result.
@@ -23,14 +24,17 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_test_support::FakeWatcher;
 use sprig_ui::{
-    DiskNotice, DocumentView, SplitLayout, ViewMode, WorkspaceView,
-    document_view::SCROLL_DRIVER_HOLD, strings,
+    DiskNotice, DocumentView, SearchPanel, SearchStatus, SplitLayout, ViewMode, WorkspaceView,
+    document_view::SCROLL_DRIVER_HOLD,
+    search_panel::{ResultRow, SEARCH_DEBOUNCE, SEARCH_RESULTS_INTERVAL},
+    strings,
 };
 use sprig_workspace::FsEvent;
 use tempfile::TempDir;
 
 use crate::{
     app::{AppPaths, init_with, live_workspaces, open_folders, open_workspace_window},
+    search_flow_tests::{MAX_WAIT_STEPS, WAIT_STEP},
     session,
     split_flow_tests::long_text,
     tab_flow_tests::disk_state,
@@ -48,6 +52,28 @@ const NOTES_TEXT: &str = "line0\nline1\nline2\n";
 const READ_ONLY_DIR: &str = "read-only";
 /// How far the test drags the split divider, in points.
 const DRAG: f32 = 100.;
+/// The Quick Open query of flow 8: a part of one corpus file name.
+const QUICK_OPEN_QUERY: &str = "unaligned";
+/// The file that [`QUICK_OPEN_QUERY`] finds, relative to the corpus.
+const QUICK_OPEN_FILE: &str = "unaligned-table.md";
+/// The search query of flow 8. It is the last line of the "Round trip"
+/// corpus files (LF, CRLF, BOM, no final newline, many final newlines).
+const SEARCH_QUERY: &str = "Last line";
+/// The line (from 1) of [`SEARCH_QUERY`] in each of [`SEARCH_FILES`].
+const SEARCH_LINE: usize = 8;
+/// The corpus files that have [`SEARCH_QUERY`], relative to the corpus.
+const SEARCH_FILES: [&str; 7] = [
+    "bom-crlf.md",
+    "bom-lf.md",
+    "crlf-no-final-newline.md",
+    "crlf.md",
+    "lf.md",
+    "many-final-newlines.md",
+    "no-final-newline.md",
+];
+/// The result that flow 8 opens at its match: BOM and CRLF, so the match
+/// offsets go through both.
+const MATCH_FILE: &str = "bom-crlf.md";
 
 /// The source corpus in the repository.
 fn corpus_source() -> PathBuf {
@@ -274,6 +300,67 @@ impl App {
             .debug_bounds("split-divider")
             .expect("the divider shows")
     }
+
+    fn search_panel(&self, cx: &TestAppContext) -> Entity<SearchPanel> {
+        cx.read(|cx| self.view.read(cx).search_panel().cloned())
+            .expect("a folder is open")
+    }
+
+    fn search_status(&self, cx: &TestAppContext) -> SearchStatus {
+        let panel = self.search_panel(cx);
+        cx.read(|cx| panel.read(cx).status().clone())
+    }
+
+    /// Wait for the search threads to end, and let the panel take their
+    /// results.
+    fn wait_for_search(&self, cx: &mut TestAppContext) {
+        let panel = self.search_panel(cx);
+        for _ in 0..MAX_WAIT_STEPS {
+            cx.executor().advance_clock(SEARCH_RESULTS_INTERVAL);
+            self.draw(cx);
+            if !cx.read(|cx| panel.read(cx).is_busy()) {
+                return;
+            }
+            std::thread::sleep(WAIT_STEP);
+        }
+        panic!("the search did not end");
+    }
+
+    /// Each file with search results (relative to the root) and its line
+    /// numbers.
+    fn search_results(&self, cx: &TestAppContext) -> Vec<(PathBuf, Vec<usize>)> {
+        let panel = self.search_panel(cx);
+        cx.read(|cx| {
+            panel
+                .read(cx)
+                .results()
+                .iter()
+                .map(|file| {
+                    let lines = file.lines.iter().map(|line| line.number).collect();
+                    (file.path.clone(), lines)
+                })
+                .collect()
+        })
+    }
+
+    /// The selected text of the editor of the active tab.
+    fn selected_text(&self, cx: &TestAppContext) -> String {
+        let document = self.document(cx);
+        cx.read(|cx| {
+            let editor = document.read(cx).editor().expect("the editor exists");
+            let editor = editor.read(cx);
+            editor.text().to_string()[editor.selected_range()].to_owned()
+        })
+    }
+
+    /// The query of the find bar of the active tab, if the bar is open.
+    fn find_query(&self, cx: &TestAppContext) -> Option<String> {
+        let document = self.document(cx);
+        cx.read(|cx| {
+            let bar = document.read(cx).find_bar()?;
+            Some(bar.read(cx).query().text.clone())
+        })
+    }
 }
 
 /// Flow 1: open the workspace, the tree loads, every corpus file opens in a
@@ -491,6 +578,96 @@ fn flow_7_scroll_sync(app: &App, cx: &mut TestAppContext) {
     assert_eq!(cx.read(|cx| preview.read(cx).scroll_top()).item_ix, part_40);
 }
 
+/// Flow 8: Quick Open activates the tab of a corpus file. A workspace
+/// search streams its results in (the panel takes them from the search
+/// threads in batches), and a result opens at its match: the editor
+/// selects the match and the find bar has the query.
+fn flow_8_search(setup: &Setup, app: &App, cx: &mut TestAppContext) {
+    // Quick Open: the file has a tab since flow 1, so no new tab opens.
+    let tab_count = app.tabs(cx).len();
+    app.keys("cmd-p", cx);
+    app.type_text(QUICK_OPEN_QUERY, cx);
+    let found = cx.read(|cx| {
+        let panel = app
+            .view
+            .read(cx)
+            .quick_open_panel()
+            .expect("the panel shows");
+        panel
+            .read(cx)
+            .result_paths()
+            .iter()
+            .map(|p| p.to_path_buf())
+            .collect::<Vec<_>>()
+    });
+    let quick_open_file = Path::new(CORPUS).join(QUICK_OPEN_FILE);
+    assert_eq!(found, [quick_open_file]);
+    app.keys("enter", cx);
+    assert_eq!(app.tabs(cx).len(), tab_count, "no new tab");
+    assert_eq!(
+        app.document(cx).read_with(cx, |d, _| d.name()),
+        QUICK_OPEN_FILE
+    );
+
+    // The match file shows the editor, so the find bar opens on it.
+    app.open(setup.corpus().join(MATCH_FILE), cx);
+    app.keys("cmd-e", cx);
+    assert_eq!(app.mode(cx), ViewMode::SplitVertical);
+
+    // Search: after the debounce the search runs, and its results come in
+    // only at the next take of the panel.
+    app.keys("cmd-shift-f", cx);
+    app.type_text(SEARCH_QUERY, cx);
+    cx.executor().advance_clock(SEARCH_DEBOUNCE);
+    cx.run_until_parked();
+    assert!(matches!(app.search_status(cx), SearchStatus::Running));
+    assert!(
+        app.search_results(cx).is_empty(),
+        "no results before a take"
+    );
+    app.wait_for_search(cx);
+    assert!(matches!(app.search_status(cx), SearchStatus::Done(_)));
+    let mut results = app.search_results(cx);
+    results.sort();
+    let expected: Vec<_> = SEARCH_FILES
+        .iter()
+        .map(|file| (Path::new(CORPUS).join(file), vec![SEARCH_LINE]))
+        .collect();
+    assert_eq!(results, expected, "one match per Round trip file");
+
+    // Open at match: ↓ from the field selects row 0, then the rows in order.
+    let match_path = Path::new(CORPUS).join(MATCH_FILE);
+    let panel = app.search_panel(cx);
+    let row = cx.read(|cx| {
+        let panel = panel.read(cx);
+        let files = panel.results();
+        panel.rows().iter().position(
+            |row| matches!(row, ResultRow::Line(file, _) if files[*file].path == match_path),
+        )
+    });
+    let row = row.expect("a line row of the match file");
+    app.keys("cmd-shift-f", cx);
+    for _ in 0..=row {
+        app.keys("down", cx);
+    }
+    app.keys("enter", cx);
+    // The place applies after the layout of the panes.
+    app.draw(cx);
+    assert_eq!(app.document(cx).read_with(cx, |d, _| d.name()), MATCH_FILE);
+    assert_eq!(
+        app.mode(cx),
+        ViewMode::SplitVertical,
+        "the tab keeps its mode"
+    );
+    assert_eq!(app.selected_text(cx), SEARCH_QUERY);
+    assert_eq!(app.find_query(cx).as_deref(), Some(SEARCH_QUERY));
+    assert!(!app.dirty(cx));
+
+    // Back to Read for flow 10 (Split V → Split H → Source → Read).
+    app.keys("cmd-e cmd-e cmd-e", cx);
+    assert_eq!(app.mode(cx), ViewMode::Read);
+}
+
 /// Put some corpus tabs in other modes for flow 10. Returns the tab names
 /// and modes before the quit.
 fn set_modes_for_restore(
@@ -550,10 +727,11 @@ fn flows_on_the_corpus_never_change_a_corpus_file(cx: &mut TestAppContext) {
     flow_5_guard(&setup, &app, cx);
     flow_6_modes(&setup, &app, cx);
     flow_7_scroll_sync(&app, cx);
+    flow_8_search(&setup, &app, cx);
     assert_eq!(
         disk_state(&setup.corpus()),
         before,
-        "flows 1–7 wrote no corpus file"
+        "flows 1–8 wrote no corpus file"
     );
 
     // Flow 10: quit → start gives the same tabs and modes.
