@@ -48,18 +48,23 @@ const FILES: [(&str, &str); 7] = [
     ("target/built.md", "alpha built\n"),
 ];
 
-struct Flow {
+pub(crate) struct Flow {
     _dir: TempDir,
-    handle: AnyWindowHandle,
-    view: Entity<WorkspaceView>,
-    root: PathBuf,
+    pub(crate) handle: AnyWindowHandle,
+    pub(crate) view: Entity<WorkspaceView>,
+    pub(crate) root: PathBuf,
 }
 
 /// A workspace window with [`FILES`], with no session file.
 fn open(cx: &mut TestAppContext) -> Flow {
+    open_with(&FILES, cx)
+}
+
+/// A workspace window with `files` (name and text), with no session file.
+pub(crate) fn open_with(files: &[(&str, &str)], cx: &mut TestAppContext) -> Flow {
     let dir = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(dir.path()).unwrap();
-    write_files(&root);
+    write(&root, files);
     let paths = AppPaths {
         settings: None,
         default_settings: None,
@@ -84,7 +89,11 @@ fn open(cx: &mut TestAppContext) -> Flow {
 }
 
 fn write_files(root: &Path) {
-    for (name, text) in FILES {
+    write(root, &FILES);
+}
+
+fn write(root: &Path, files: &[(&str, &str)]) {
+    for (name, text) in files {
         let path = root.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
@@ -94,7 +103,12 @@ fn write_files(root: &Path) {
 /// The bytes and the modification time of each file, to show that nothing
 /// was written (F-11).
 fn disk(root: &Path) -> Vec<(Vec<u8>, SystemTime)> {
-    FILES
+    disk_of(root, &FILES)
+}
+
+/// [`disk`] for `files`.
+pub(crate) fn disk_of(root: &Path, files: &[(&str, &str)]) -> Vec<(Vec<u8>, SystemTime)> {
+    files
         .iter()
         .map(|(name, _)| {
             let path = root.join(name);
@@ -105,7 +119,7 @@ fn disk(root: &Path) -> Vec<(Vec<u8>, SystemTime)> {
 }
 
 impl Flow {
-    fn draw(&self, cx: &mut TestAppContext) {
+    pub(crate) fn draw(&self, cx: &mut TestAppContext) {
         cx.run_until_parked();
         cx.update(|cx| {
             self.handle
@@ -115,22 +129,22 @@ impl Flow {
         cx.run_until_parked();
     }
 
-    fn keys(&self, keys: &str, cx: &mut TestAppContext) {
+    pub(crate) fn keys(&self, keys: &str, cx: &mut TestAppContext) {
         cx.simulate_keystrokes(self.handle, keys);
         self.draw(cx);
     }
 
-    fn type_text(&self, text: &str, cx: &mut TestAppContext) {
+    pub(crate) fn type_text(&self, text: &str, cx: &mut TestAppContext) {
         VisualTestContext::from_window(self.handle, cx).simulate_input(text);
         self.draw(cx);
     }
 
-    fn panel(&self, cx: &TestAppContext) -> Entity<SearchPanel> {
+    pub(crate) fn panel(&self, cx: &TestAppContext) -> Entity<SearchPanel> {
         cx.read(|cx| self.view.read(cx).search_panel().cloned())
             .expect("a folder is open")
     }
 
-    fn update_panel(
+    pub(crate) fn update_panel(
         &self,
         cx: &mut TestAppContext,
         f: impl FnOnce(&mut SearchPanel, &mut gpui::Window, &mut gpui::Context<SearchPanel>),
@@ -141,14 +155,14 @@ impl Flow {
     }
 
     /// Let the debounce pass and wait for the search threads to end.
-    fn settle(&self, cx: &mut TestAppContext) {
+    pub(crate) fn settle(&self, cx: &mut TestAppContext) {
         cx.executor().advance_clock(SEARCH_DEBOUNCE);
         self.wait(cx);
     }
 
     /// Wait for the search threads to end, and let the panel take their
     /// results.
-    fn wait(&self, cx: &mut TestAppContext) {
+    pub(crate) fn wait(&self, cx: &mut TestAppContext) {
         let panel = self.panel(cx);
         for _ in 0..MAX_WAIT_STEPS {
             cx.executor().advance_clock(SEARCH_RESULTS_INTERVAL);
@@ -162,14 +176,14 @@ impl Flow {
     }
 
     /// ⌘⇧F, type `query`, and wait for the results.
-    fn search(&self, query: &str, cx: &mut TestAppContext) {
+    pub(crate) fn search(&self, query: &str, cx: &mut TestAppContext) {
         self.keys("cmd-shift-f", cx);
         self.type_text(query, cx);
         self.settle(cx);
     }
 
     /// Each file with results and its line numbers.
-    fn results(&self, cx: &TestAppContext) -> Vec<(String, Vec<usize>)> {
+    pub(crate) fn results(&self, cx: &TestAppContext) -> Vec<(String, Vec<usize>)> {
         let panel = self.panel(cx);
         cx.read(|cx| {
             panel
@@ -199,7 +213,7 @@ impl Flow {
         cx.read(|cx| panel.read(cx).query_input().read(cx).value().to_string())
     }
 
-    fn rows(&self, cx: &TestAppContext) -> (Vec<ResultRow>, Option<usize>) {
+    pub(crate) fn rows(&self, cx: &TestAppContext) -> (Vec<ResultRow>, Option<usize>) {
         let panel = self.panel(cx);
         cx.read(|cx| {
             let panel = panel.read(cx);
@@ -207,7 +221,7 @@ impl Flow {
         })
     }
 
-    fn focused(
+    pub(crate) fn focused(
         &self,
         cx: &mut TestAppContext,
         f: impl Fn(&SearchPanel, &gpui::Window, &gpui::App) -> bool,

@@ -22,6 +22,8 @@ mod keymap;
 mod logging;
 mod menus;
 #[cfg(test)]
+mod open_at_match_tests;
+#[cfg(test)]
 mod open_flow_tests;
 #[cfg(test)]
 mod preview_flow_tests;

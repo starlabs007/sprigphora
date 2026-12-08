@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.44 (Search panel §8.4, session §12.3, #106) |
+| Status | Draft v0.46 (open at match §8.4 with find bar marks, #107, #112) |
 | Date | 2026-12-07 |
 | Based on | `docs/PRD.md` v0.20 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1094,13 +1094,57 @@ the left sidebar (`SidebarPanel::Search`, the switch button "Search").
 - Keys: ↓ in the query field goes to the list (first row). In the list:
   ↑ ↓ (no wrap), ← collapses a file or goes from a line to its file row,
   → expands a file, ⏎ on a file collapses or expands it, ⏎ on a line
-  opens the file (M2-03 selects the match), Esc goes back to the field.
+  opens the file at the match (below), Esc goes back to the field.
   A click on a row does the same as ⏎.
 - The panel lives as long as the window: the query, options, filters and
   results stay when the Files panel shows. A window that closes drops the
   panel and so stops its search. The session keeps the query, options,
   filters and the filter toggle, not the results (#106 Q3, §12.3).
 - F-11: the panel only reads (a test checks bytes and mtime).
+
+#### Open at match (S-4)
+
+M2-03 (#107). `SearchPanelEvent::Open` has the path, the line, the first
+match of the line and the query that found it (the query when the search
+started, not a newer one in the field). `WorkspaceView::open_at_match`:
+
+- Opens the file as Quick Open and the tree do: the tab that shows it
+  becomes active, else a new tab after the active tab, in the mode a new
+  tab gets (§9.3).
+- `DocumentView::go_to_match` with a `MatchTarget`. A file that loads
+  goes to the match when it shows. The mode does not change (§9.3).
+- Out of date: the match is checked again in the text now
+  (`Matcher::is_match_at` from the line start, so `^`, `\b` and whole word
+  see the same text before it). If it is not a match there, the cursor
+  goes to the start of the line (clamped to the text) and no text is
+  selected. Text that is not a match is never selected.
+- Selection: the editor selects the match. With no editor yet (Read
+  mode) or before it has the text, the selection waits in the tab view
+  state (`pending_editor_view`), and the editor shows it when the mode
+  changes.
+- Scroll: a `Place` after the next layout, as for a mode change. The
+  editor gets the match line with `MATCH_CONTEXT_LINES` (3) lines above it
+  at the top; the preview gets the block that holds the match line at the
+  top. Only the panes that show scroll. The preview has no match marks in
+  M2 (#107 Q3).
+- Marks (owner, PR #112): if the editor shows, the find bar opens with
+  the query, at the next frame (it needs the window). It marks all
+  matches as ⌘F does; the clicked match is the current one (the stronger
+  fill). The bar does not move the selection (`FindBar::new` with
+  `keep_selection`, `FindBar::set_query`): the current match is the
+  first from the selection start, so an out-of-date result keeps the
+  cursor with no selection, and the next match is marked as current. An
+  open bar gets the new query. The focus stays in the editor. In Read
+  mode no bar opens (it would change the mode). Esc closes the bar and
+  its marks, as for ⌘F.
+- Focus: the tab, as a tab that becomes active: the editor if it shows,
+  else the preview (#107 Q1). ↑ ↓ in the list do not open files.
+- Find memory: the query and options go to the window's `FindMemory`
+  (§7.1), so ⌘G goes to the next match with the same rules (#107 Q2),
+  also in a tab in Read mode, where no bar opens.
+- Tests: `open_at_match_tests.rs` (flow 8 of §13.2): each mode, a new
+  tab, a tab that shows the file, an out-of-date result, a match in
+  unsaved text, ⌘G, the bar marks and an open bar. No write to disk.
 
 ## 9. Rendering
 
@@ -2126,7 +2170,7 @@ These choices were accepted on 2026-12-03.
 | --- | --- |
 | M0 | Workspace setup, CI, `cargo-deny`. App shell, tree, Read and Split modes, settings, two themes. **Spikes:** C-2 highlight path (done, S-01), `Input` line-ending behavior (done, S-02, C-7), gutter hook (done, S-03, C-8), find/replace options (done, S-04, C-9), language count (done, S-05, C-4), autolinks (done, S-06, C-10), screenshot capture (done, S-07, C-11), idle CPU (done, S-08, C-12). |
 | M1 | Document load/save with F-11 tests, tabs, Quick Open, Source mode (E-1a), M-7 highlighting, code fences, highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), watcher and reload, unsaved-changes guard (F-6, C-13), settings tab and default view mode (K-1, K-2), large files (§11.4), session restore and recent items (F-7), open files (F-1) and the `.app` bundle (F-2), remote images in the preview (M-5, `sprig-images`). Close-out (#60): minimum macOS 14, F-11 UI-level test (§13.3), spot checks P-1, P-3, P-8 (start-up misses → #100, v1.0), manual smoke checklist (§13.7). |
-| M2 | Workspace search: engine (`sprig-search`, C-14), Search panel (§8.4). |
+| M2 | Workspace search: engine (`sprig-search`, C-14), Search panel and open at match (§8.4). |
 | M3 | `CliGitBackend` reads, status, badges, gutter, source diff views. |
 | M4 | Git writes, progress, errors. |
 | v1.0 | Benchmarks against §8.1, accessibility pass, manual checklist, tagged source release. |

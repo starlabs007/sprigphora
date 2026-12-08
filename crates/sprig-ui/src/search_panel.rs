@@ -98,8 +98,8 @@ pub type OpenTexts = Rc<dyn Fn(&App) -> HashMap<PathBuf, Arc<str>>>;
 /// What the panel asks the workspace view to do.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum SearchPanelEvent {
-    /// Open the file of a result (⏎ or a click on a line row). Selecting the
-    /// match in it is M2-03.
+    /// Open the file of a result at its match (⏎ or a click on a line row,
+    /// S-4).
     Open {
         /// The full path of the file.
         path: PathBuf,
@@ -108,6 +108,9 @@ pub enum SearchPanelEvent {
         /// The first match of the line, as byte offsets from the line start
         /// in the document text.
         range: Range<usize>,
+        /// The query and options that found the result: the find bar gets
+        /// them (#107 Q2), and they check that the match is still there.
+        query: FindQuery,
     },
     /// The query, an option or a filter changed: the session must be saved.
     SessionChanged,
@@ -176,6 +179,9 @@ pub struct SearchPanel {
     include_input: Entity<InputState>,
     exclude_input: Entity<InputState>,
     query: SearchQuery,
+    /// The query of the results in the list: the query when the search
+    /// started. The field can have a newer one (the debounce).
+    searched: FindQuery,
     filters_shown: bool,
     files: Vec<FileResult>,
     rows: Vec<ResultRow>,
@@ -239,6 +245,7 @@ impl SearchPanel {
             include_input,
             exclude_input,
             query: SearchQuery::default(),
+            searched: FindQuery::default(),
             filters_shown: false,
             files: Vec::new(),
             rows: Vec::new(),
@@ -565,6 +572,7 @@ impl SearchPanel {
             }
             Ok(handle) => {
                 self.searches_started += 1;
+                self.searched = self.query.find.clone();
                 self.status = SearchStatus::Running;
                 self.handle = Some(handle);
                 self.stream_task = Some(cx.spawn(async move |this, cx| {
@@ -734,6 +742,7 @@ impl SearchPanel {
                     path: self.root.join(&result.matches.path),
                     line: line.number,
                     range: line.ranges.first().cloned().unwrap_or_default(),
+                    query: self.searched.clone(),
                 });
             }
             None => {}
