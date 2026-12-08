@@ -80,9 +80,13 @@ pub struct WindowSession {
     pub tabs: Vec<TabSession>,
     /// The index in `tabs` of the active tab.
     pub active_tab: Option<usize>,
-    /// The panel that the sidebar shows (#88 Q3).
+    /// The panel that the sidebar shows (#88 Q3). A value of the wrong
+    /// type gives the default.
+    #[serde(deserialize_with = "or_default")]
     pub sidebar_panel: SessionPanel,
-    /// The state of the file tree (#88).
+    /// The state of the file tree (#88). A value of the wrong type gives
+    /// the default (a collapsed tree); the rest of the session restores.
+    #[serde(deserialize_with = "or_default")]
     pub tree: TreeSession,
 }
 
@@ -101,7 +105,8 @@ pub enum SessionPanel {
 /// the workspace folder. The tree filter is not kept (#88 Q2).
 ///
 /// An entry that is not valid (not a text, not a relative path below the
-/// folder) is skipped when the file is read; the other entries stay.
+/// folder) is skipped when the file is read; the other entries stay. A
+/// field of the wrong type is empty.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TreeSession {
@@ -146,13 +151,30 @@ pub fn is_tree_path(path: &Path) -> bool {
             .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
-/// A list of paths in which an entry that is not a text is skipped.
+/// A value that is the default if it has the wrong type: a bad value of
+/// the tree state must not lose the whole session (#88).
+fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// A list of paths in which an entry that is not a text is skipped. Not a
+/// list: no paths.
 fn lenient_paths<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
-    let values = Vec::<serde_json::Value>::deserialize(d)?;
-    Ok(values
-        .into_iter()
-        .filter_map(|v| v.as_str().map(PathBuf::from))
-        .collect())
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value
+        .as_array()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|v| v.as_str().map(PathBuf::from))
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 /// A path that is `None` if it is not a text.
@@ -658,6 +680,30 @@ mod tests {
             "`a/./b` is read as `a/b`; the second `a` goes"
         );
         assert_eq!(tree.top, None);
+    }
+
+    #[test]
+    fn a_tree_value_of_the_wrong_type_gives_the_default() {
+        for (field, value) in [
+            ("sidebar_panel", "5"),
+            ("sidebar_panel", "[\"files\"]"),
+            ("tree", "\"x\""),
+            ("tree", "[1]"),
+            ("tree", "{\"expanded\": \"x\", \"selected\": \"a.md\"}"),
+        ] {
+            let text = format!(
+                r#"{{"version": 1, "windows": [{{"root": "/w", "zoom_percent": 120, "{field}": {value}}}]}}"#
+            );
+            let session = parse_session(&text).unwrap_or_else(|e| panic!("{field}: {value}: {e}"));
+            let window = &session.windows[0];
+            assert_eq!(window.zoom_percent, Some(120), "the rest stays");
+            assert_eq!(window.sidebar_panel, SessionPanel::Files);
+            assert!(window.tree.expanded.is_empty(), "{field}: {value}");
+        }
+        // Only the bad field is empty: the selection of the last case stays.
+        let text = r#"{"version": 1, "windows": [{"tree": {"expanded": 3, "selected": "a.md"}}]}"#;
+        let tree = &parse_session(text).unwrap().windows[0].tree;
+        assert_eq!(tree.selected, Some(PathBuf::from("a.md")));
     }
 
     #[test]

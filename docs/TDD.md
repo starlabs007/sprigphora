@@ -1654,7 +1654,8 @@ pub struct TokenStyle {
   panel is saved too (`files` now), so M2 and M3 need no format change
   (#88 Q3); a panel name that this version does not know gives Files. An
   entry of the tree state that is not valid is skipped; the other entries
-  restore. Files of an older session have no tree state: the tree starts
+  restore. A tree or panel value of the wrong JSON type gives its default,
+  not the default session. Files of an older session have no tree state: the tree starts
   collapsed.
 - Closed windows: when a workspace window closes (not on quit), its
   state (frame as last seen, sidebar, zoom, scroll sync, file tree, tabs) is kept
