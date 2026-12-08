@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.39 (folders: no Finder "Open With", #60) |
+| Status | Draft v0.39 (final M1 scope §16, smoke checklist §13.7, folders: no Finder "Open With", #60) |
 | Date | 2026-12-07 |
-| Based on | `docs/PRD.md` v0.19 |
+| Based on | `docs/PRD.md` v0.20 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -1833,7 +1833,8 @@ Real FSEvents from other apps (Finder, VS Code, `git checkout`), Finder
 "Open With", drag and drop, command-line open, VoiceOver labels, Reduce
 motion and Increase contrast, push and pull with SSH and HTTPS remotes,
 first start on a Mac without Command Line Tools, typing latency (P-2) on an
-M1 and an Intel Mac.
+M1 and an Intel Mac. The steps, expected results and results are in
+`docs/smoke-checklist.md`.
 
 ### 13.8 CI (GitHub Actions)
 
@@ -1916,7 +1917,7 @@ These choices were accepted on 2026-12-03.
 | Milestone | Technical work |
 | --- | --- |
 | M0 | Workspace setup, CI, `cargo-deny`. App shell, tree, Read and Split modes, settings, two themes. **Spikes:** C-2 highlight path (done, S-01), `Input` line-ending behavior (done, S-02, C-7), gutter hook (done, S-03, C-8), find/replace options (done, S-04, C-9), language count (done, S-05, C-4), autolinks (done, S-06, C-10), screenshot capture (done, S-07, C-11), idle CPU (done, S-08, C-12). |
-| M1 | Document load/save with F-11 tests, tabs, Quick Open, M-7 highlighting, code fences, find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), watcher and reload, session restore and recent items (F-7), open files (F-1) and the `.app` bundle (F-2), remote images in the preview (M-5, `sprig-images`). |
+| M1 | Document load/save with F-11 tests, tabs, Quick Open, Source mode (E-1a), M-7 highlighting, code fences, highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), watcher and reload, unsaved-changes guard (F-6, C-13), settings tab and default view mode (K-1, K-2), large files (§11.4), session restore and recent items (F-7), open files (F-1) and the `.app` bundle (F-2), remote images in the preview (M-5, `sprig-images`). Close-out (#60): minimum macOS 14, F-11 UI-level test (§13.3), spot checks P-1, P-3, P-8 (start-up misses → #100, v1.0), manual smoke checklist (§13.7). |
 | M2 | Workspace search. |
 | M3 | `CliGitBackend` reads, status, badges, gutter, source diff views. |
 | M4 | Git writes, progress, errors. |
