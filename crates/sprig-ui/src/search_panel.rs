@@ -16,6 +16,11 @@
 //! - The results stream in: the engine threads put them in an inbox, and a
 //!   task on the UI thread moves them to the list once per
 //!   [`SEARCH_RESULTS_INTERVAL`]. The list does not scroll by itself.
+//! - The results stay current (S-3, M2-04, issue #108): a watch batch
+//!   ([`SearchPanel::files_changed`]) or an edit in a tab
+//!   ([`SearchPanel::text_changed`], after [`SEARCH_DEBOUNCE`]) marks
+//!   files as changed, and the panel searches only those files again and
+//!   puts their groups in place. A hidden panel only collects the changes.
 //!
 //! The panel only reads files (F-11).
 
@@ -46,7 +51,7 @@ use gpui_kit::assets::IconName;
 use sprig_document::find::{FindQuery, Matcher, literal_query};
 use sprig_search::{
     FileMatches, LineMatch, MAX_SEARCH_MATCHES, SearchError, SearchEvent, SearchHandle,
-    SearchQuery, SearchRequest, SearchSummary, file_name_start,
+    SearchQuery, SearchRequest, SearchSummary, SkipReason, file_name_start,
 };
 use sprig_workspace::SearchSession;
 
@@ -145,6 +150,46 @@ pub enum SearchStatus {
     },
 }
 
+/// A search of the files that changed (#108).
+struct RunningUpdate {
+    /// The changed files and folders, relative to the root.
+    paths: Vec<PathBuf>,
+    /// The matches found so far.
+    found: Vec<FileMatches>,
+    /// The files skipped so far, with the reason.
+    skipped: Vec<(PathBuf, SkipReason)>,
+    /// Dropping it stops the search.
+    _handle: SearchHandle,
+    _task: Task<()>,
+}
+
+/// A row that stays the same row when the results change: the file, and
+/// the line number for a line row.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct RowKey {
+    path: PathBuf,
+    line: Option<usize>,
+}
+
+/// Whether `path` is one of `paths` or below one of them.
+fn is_below_any(path: &Path, paths: &[PathBuf]) -> bool {
+    paths.iter().any(|changed| path.starts_with(changed))
+}
+
+/// The files of `files` (sorted by path) that are one of `paths` or below
+/// one of them, in their order. The files below a path are one run of the
+/// sorted list.
+fn files_below(files: &[PathBuf], paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found: Vec<usize> = Vec::new();
+    for path in paths {
+        let start = files.partition_point(|file| file < path);
+        found.extend((start..files.len()).take_while(|&ix| files[ix].starts_with(path)));
+    }
+    found.sort_unstable();
+    found.dedup();
+    found.into_iter().map(|ix| files[ix].clone()).collect()
+}
+
 /// The results of one file, with the texts of its row.
 struct FileResult {
     matches: FileMatches,
@@ -179,9 +224,27 @@ pub struct SearchPanel {
     include_input: Entity<InputState>,
     exclude_input: Entity<InputState>,
     query: SearchQuery,
-    /// The query of the results in the list: the query when the search
-    /// started. The field can have a newer one (the debounce).
-    searched: FindQuery,
+    /// The query and filters of the results in the list: those of the
+    /// search when it started. The fields can have newer ones (the
+    /// debounce). An update of changed files uses them too.
+    searched: SearchQuery,
+    /// Whether the panel shows: a hidden panel does no work (#108).
+    visible: bool,
+    /// Files and folders (relative to the root) whose results can be out of
+    /// date.
+    changed: Vec<PathBuf>,
+    /// All results can be out of date (for example a root `.gitignore`
+    /// changed): the update is a new search.
+    changed_all: bool,
+    /// Files (relative to the root) typed in, until the debounce ends.
+    typed: Vec<PathBuf>,
+    /// Ends the debounce of `typed`.
+    typed_task: Option<Task<()>>,
+    /// The running search of changed files.
+    update: Option<RunningUpdate>,
+    /// The files that the search skipped, with the reason: an update of
+    /// changed files corrects the skipped counts from it.
+    skipped: HashMap<PathBuf, SkipReason>,
     filters_shown: bool,
     files: Vec<FileResult>,
     rows: Vec<ResultRow>,
@@ -230,10 +293,13 @@ impl SearchPanel {
             cx.subscribe_in(&query_input, window, Self::on_input_event),
             cx.subscribe_in(&include_input, window, Self::on_input_event),
             cx.subscribe_in(&exclude_input, window, Self::on_input_event),
-            // A search that waits for the file list starts when it is ready.
+            // A search that waits for the file list starts when it is ready;
+            // changed files are searched when the index has them.
             cx.observe(&index, |this, _, cx| {
                 if this.status == SearchStatus::Waiting {
                     this.start_search(cx);
+                } else {
+                    this.update_changed(cx);
                 }
             }),
         ];
@@ -245,7 +311,14 @@ impl SearchPanel {
             include_input,
             exclude_input,
             query: SearchQuery::default(),
-            searched: FindQuery::default(),
+            searched: SearchQuery::default(),
+            visible: false,
+            changed: Vec::new(),
+            changed_all: false,
+            typed: Vec::new(),
+            typed_task: None,
+            update: None,
+            skipped: HashMap::new(),
             filters_shown: false,
             files: Vec::new(),
             rows: Vec::new(),
@@ -297,6 +370,15 @@ impl SearchPanel {
     pub fn is_busy(&self) -> bool {
         self.debounce_task.is_some()
             || matches!(self.status, SearchStatus::Running | SearchStatus::Waiting)
+            || self.update.is_some()
+            || self.typed_task.is_some()
+            || (self.visible && self.has_changes() && matches!(self.status, SearchStatus::Done(_)))
+    }
+
+    /// Whether files changed since their results were found, and the
+    /// results are not updated yet.
+    pub fn has_changes(&self) -> bool {
+        self.changed_all || !self.changed.is_empty()
     }
 
     /// How many searches started (the engine ran) since the panel was made.
@@ -405,10 +487,240 @@ impl SearchPanel {
         cx.notify();
     }
 
-    /// The panel shows: a restored query runs now.
-    pub fn shown(&mut self, cx: &mut Context<Self>) {
+    /// The panel shows or goes. When it shows, a restored query runs, and
+    /// the results of files that changed meanwhile are updated (#108).
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.visible = visible;
+        if !visible {
+            return;
+        }
         if std::mem::take(&mut self.stale) {
             self.start_search(cx);
+        } else {
+            self.update_changed(cx);
+        }
+    }
+
+    /// Whether the panel shows.
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    /// Files changed on disk (a watch batch): `targets` are the full paths
+    /// of [`sprig_workspace::changed_targets`]. Their results are searched
+    /// again, or all results if a target is the root.
+    pub fn files_changed(&mut self, targets: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for target in targets {
+            if target == self.root {
+                self.changed_all = true;
+            } else if let Ok(relative) = target.strip_prefix(&self.root) {
+                self.changed.push(relative.to_path_buf());
+            }
+        }
+        self.update_changed(cx);
+    }
+
+    /// The text of the tab of `path` (a full path) changed: its results
+    /// are searched again after [`SEARCH_DEBOUNCE`] with no new edit.
+    pub fn text_changed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Ok(relative) = path.strip_prefix(&self.root) else {
+            return;
+        };
+        if !self.typed.iter().any(|typed| typed == relative) {
+            self.typed.push(relative.to_path_buf());
+        }
+        self.typed_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.typed_task = None;
+                let typed = std::mem::take(&mut this.typed);
+                this.changed.extend(typed);
+                this.update_changed(cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Search the changed files again, if the panel shows and the results
+    /// can be updated now. Else the changes wait: for the running search,
+    /// the index update of the batch, or the panel to show.
+    fn update_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.has_changes() {
+            return;
+        }
+        match self.status {
+            // No results to update: a new search reads all files.
+            SearchStatus::Idle | SearchStatus::Error { .. } => {
+                self.drop_changes();
+                return;
+            }
+            // After the search that runs or waits.
+            SearchStatus::Waiting | SearchStatus::Running => return,
+            SearchStatus::Done(_) => {}
+        }
+        // A new search comes after the debounce.
+        if self.debounce_task.is_some() {
+            self.drop_changes();
+            return;
+        }
+        if !self.visible || self.update.is_some() || self.index.read(cx).is_busy() {
+            return;
+        }
+        // A list cut at the match limit has no results after the cut: an
+        // update cannot make it right.
+        let limit_reached = matches!(&self.status, SearchStatus::Done(done) if done.limit_reached);
+        if self.changed_all || limit_reached {
+            self.start_search(cx);
+            return;
+        }
+        let Some(files) = self
+            .index
+            .read(cx)
+            .index()
+            .map(|index| index.files().clone())
+        else {
+            return;
+        };
+        let mut paths = std::mem::take(&mut self.changed);
+        paths.sort_unstable();
+        paths.dedup();
+        let request = SearchRequest {
+            root: self.root.clone(),
+            files: Arc::new(files_below(&files, &paths)),
+            open_texts: (self.open_texts)(cx),
+            query: self.searched.clone(),
+        };
+        let inbox: Arc<Mutex<Vec<SearchEvent>>> = Arc::default();
+        let handle = sprig_search::search(request, {
+            let inbox = inbox.clone();
+            move |event| take_inbox(&inbox, |events| events.push(event))
+        });
+        // The query compiled when the results were found.
+        let Ok(handle) = handle else {
+            return;
+        };
+        self.searches_started += 1;
+        self.update = Some(RunningUpdate {
+            paths,
+            found: Vec::new(),
+            skipped: Vec::new(),
+            _handle: handle,
+            _task: Self::poll_inbox(inbox, Self::add_update_events, cx),
+        });
+        cx.notify();
+    }
+
+    fn drop_changes(&mut self) {
+        self.changed.clear();
+        self.changed_all = false;
+    }
+
+    /// Events of the search of changed files. At its end, the groups of
+    /// the changed files are put in place.
+    fn add_update_events(&mut self, events: Vec<SearchEvent>, cx: &mut Context<Self>) {
+        let Some(update) = &mut self.update else {
+            return;
+        };
+        let mut summary = None;
+        for event in events {
+            match event {
+                SearchEvent::File(matches) => update.found.push(matches),
+                SearchEvent::Skipped { path, reason } => update.skipped.push((path, reason)),
+                SearchEvent::Done(done) => summary = Some(done),
+            }
+        }
+        let Some(summary) = summary else {
+            return;
+        };
+        let Some(update) = self.update.take() else {
+            return;
+        };
+        // Each search has its own match limit: past it, the list would not
+        // be what a full search gives. A new search makes it so.
+        let kept: usize = self
+            .files
+            .iter()
+            .filter(|file| !is_below_any(&file.matches.path, &update.paths))
+            .map(|file| file.matches.match_count())
+            .sum();
+        let found: usize = update.found.iter().map(FileMatches::match_count).sum();
+        if summary.limit_reached || kept + found > MAX_SEARCH_MATCHES {
+            self.start_search(cx);
+            return;
+        }
+        self.apply_update(update);
+        cx.notify();
+        // Changes that came during the search.
+        self.update_changed(cx);
+    }
+
+    /// Replace the groups and skip reasons of the files at or below the
+    /// paths of `update` with those it found (groups in index order). The
+    /// counts that the summary line shows follow (`files_searched`, not
+    /// shown, keeps the count of the full search). The selected row stays,
+    /// or the nearest row is selected if it went.
+    fn apply_update(&mut self, update: RunningUpdate) {
+        let RunningUpdate {
+            paths,
+            found,
+            skipped,
+            ..
+        } = update;
+        let selected = self.selected.map(|ix| (ix, self.row_key(ix)));
+        let collapsed: Vec<PathBuf> = self
+            .files
+            .iter()
+            .filter(|file| file.collapsed)
+            .map(|file| file.matches.path.clone())
+            .collect();
+        self.files
+            .retain(|file| !is_below_any(&file.matches.path, &paths));
+        for matches in found {
+            let ix = self
+                .files
+                .partition_point(|file| file.matches.path < matches.path);
+            let mut file = FileResult::new(matches);
+            file.collapsed = collapsed.contains(&file.matches.path);
+            self.files.insert(ix, file);
+        }
+        self.skipped.retain(|path, _| !is_below_any(path, &paths));
+        self.skipped.extend(skipped);
+        if let SearchStatus::Done(done) = &mut self.status {
+            done.matches = self.files.iter().map(|f| f.matches.match_count()).sum();
+            done.files_with_matches = self.files.len();
+            let count = |reason| self.skipped.values().filter(|r| **r == reason).count();
+            done.skipped_binary = count(SkipReason::Binary);
+            done.skipped_large = count(SkipReason::TooLarge);
+            done.unreadable = count(SkipReason::Unreadable);
+        }
+        self.make_rows();
+        self.selected = selected.and_then(|(old, key)| {
+            let key = key?;
+            self.rows
+                .iter()
+                .position(|row| self.key_of(*row) == key)
+                .or_else(|| (!self.rows.is_empty()).then(|| old.min(self.rows.len() - 1)))
+        });
+    }
+
+    /// The key of the row at `ix`.
+    fn row_key(&self, ix: usize) -> Option<RowKey> {
+        Some(self.key_of(*self.rows.get(ix)?))
+    }
+
+    fn key_of(&self, row: ResultRow) -> RowKey {
+        match row {
+            ResultRow::File(file) => RowKey {
+                path: self.files[file].matches.path.clone(),
+                line: None,
+            },
+            ResultRow::Line(file, line) => {
+                let matches = &self.files[file].matches;
+                RowKey {
+                    path: matches.path.clone(),
+                    line: matches.lines.get(line).map(|line| line.number),
+                }
+            }
         }
     }
 
@@ -521,10 +833,12 @@ impl SearchPanel {
         self.debounce_task = None;
         self.stream_task = None;
         self.handle = None;
+        self.update = None;
     }
 
     fn clear_results(&mut self) {
         self.files.clear();
+        self.skipped.clear();
         self.rows.clear();
         self.selected = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -535,6 +849,10 @@ impl SearchPanel {
     pub fn start_search(&mut self, cx: &mut Context<Self>) {
         self.stop();
         self.clear_results();
+        // The new search reads the files and tabs as they are now.
+        self.drop_changes();
+        self.typed.clear();
+        self.typed_task = None;
         cx.notify();
         if self.query.find.text.is_empty() {
             self.status = SearchStatus::Idle;
@@ -572,27 +890,37 @@ impl SearchPanel {
             }
             Ok(handle) => {
                 self.searches_started += 1;
-                self.searched = self.query.find.clone();
+                self.searched = self.query.clone();
                 self.status = SearchStatus::Running;
                 self.handle = Some(handle);
-                self.stream_task = Some(cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(SEARCH_RESULTS_INTERVAL)
-                            .await;
-                        let events = take_inbox(&inbox, std::mem::take);
-                        if events.is_empty() {
-                            continue;
-                        }
-                        let done = events.iter().any(|e| matches!(e, SearchEvent::Done(_)));
-                        let added = this.update(cx, |this, cx| this.add_events(events, cx));
-                        if done || added.is_err() {
-                            return;
-                        }
-                    }
-                }));
+                self.stream_task = Some(Self::poll_inbox(inbox, Self::add_events, cx));
             }
         }
+    }
+
+    /// A task that gives the events of `inbox` to `add` once per
+    /// [`SEARCH_RESULTS_INTERVAL`], until the search is done.
+    fn poll_inbox(
+        inbox: Arc<Mutex<Vec<SearchEvent>>>,
+        add: fn(&mut Self, Vec<SearchEvent>, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(SEARCH_RESULTS_INTERVAL)
+                    .await;
+                let events = take_inbox(&inbox, std::mem::take);
+                if events.is_empty() {
+                    continue;
+                }
+                let done = events.iter().any(|e| matches!(e, SearchEvent::Done(_)));
+                let added = this.update(cx, |this, cx| add(this, events, cx));
+                if done || added.is_err() {
+                    return;
+                }
+            }
+        })
     }
 
     fn add_events(&mut self, events: Vec<SearchEvent>, cx: &mut Context<Self>) {
@@ -605,6 +933,9 @@ impl SearchPanel {
                         .extend((0..matches.lines.len()).map(|line| ResultRow::Line(ix, line)));
                     self.files.push(FileResult::new(matches));
                 }
+                SearchEvent::Skipped { path, reason } => {
+                    self.skipped.insert(path, reason);
+                }
                 SearchEvent::Done(summary) => {
                     self.status = SearchStatus::Done(summary);
                     self.handle = None;
@@ -612,6 +943,8 @@ impl SearchPanel {
             }
         }
         cx.notify();
+        // Files that changed during the search.
+        self.update_changed(cx);
     }
 
     /// Make the rows again from the files and their collapsed state. The
@@ -619,14 +952,7 @@ impl SearchPanel {
     /// collapsed gives its place to the file row.
     fn rebuild_rows(&mut self) {
         let selected = self.selected.and_then(|ix| self.rows.get(ix).copied());
-        self.rows.clear();
-        for (ix, file) in self.files.iter().enumerate() {
-            self.rows.push(ResultRow::File(ix));
-            if !file.collapsed {
-                self.rows
-                    .extend((0..file.matches.lines.len()).map(|line| ResultRow::Line(ix, line)));
-            }
-        }
+        self.make_rows();
         self.selected = selected.and_then(|row| {
             self.rows.iter().position(|r| *r == row).or_else(|| {
                 let file = match row {
@@ -637,6 +963,18 @@ impl SearchPanel {
         });
         if let Some(ix) = self.selected {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// Make the rows from the files and their collapsed state.
+    fn make_rows(&mut self) {
+        self.rows.clear();
+        for (ix, file) in self.files.iter().enumerate() {
+            self.rows.push(ResultRow::File(ix));
+            if !file.collapsed {
+                self.rows
+                    .extend((0..file.matches.lines.len()).map(|line| ResultRow::Line(ix, line)));
+            }
         }
     }
 
@@ -742,7 +1080,7 @@ impl SearchPanel {
                     path: self.root.join(&result.matches.path),
                     line: line.number,
                     range: line.ranges.first().cloned().unwrap_or_default(),
-                    query: self.searched.clone(),
+                    query: self.searched.find.clone(),
                 });
             }
             None => {}
@@ -1069,6 +1407,28 @@ impl Render for SearchPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_below_finds_files_and_folders_in_order() {
+        let files: Vec<PathBuf> = ["a.md", "docs/a.md", "docs/b/c.md", "docsx.md", "z.md"]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(
+            files_below(&files, &paths(&["z.md", "docs", "a.md"])),
+            paths(&["a.md", "docs/a.md", "docs/b/c.md", "z.md"]),
+            "a folder is a run; docsx.md is not below docs"
+        );
+        assert_eq!(
+            files_below(&files, &paths(&["docs/b", "docs"])),
+            paths(&["docs/a.md", "docs/b/c.md"]),
+            "no file twice"
+        );
+        assert!(files_below(&files, &paths(&["gone.md"])).is_empty());
+        assert!(is_below_any(Path::new("docs/b/c.md"), &paths(&["docs"])));
+        assert!(!is_below_any(Path::new("docsx.md"), &paths(&["docs"])));
+    }
 
     fn line(text: &str, text_start: usize, ranges: Vec<Range<usize>>) -> LineMatch {
         LineMatch {

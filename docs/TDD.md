@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.46 (open at match §8.4 with find bar marks, #107, #112) |
+| Status | Draft v0.47 (current search results §8.4, #108) |
 | Date | 2026-12-07 |
 | Based on | `docs/PRD.md` v0.20 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1015,6 +1015,9 @@ Results (`SearchEvent`):
   (300) has a cut preview: it starts `PREVIEW_CHARS_BEFORE_MATCH` (40)
   chars before the first match (`text_start`, `cut_end`); `text_ranges`
   gives the highlight ranges in the preview.
+- `Skipped { path, reason }`: one per file that was not searched
+  (`SkipReason`: `Binary`, `TooLarge`, `Unreadable`), in list order with
+  the `File` events (M2-04: the panel keeps the reasons per file).
 - `Done(SearchSummary)`: the last event: files searched, files with
   matches, matches, skipped binary and large files, unreadable files, and
   `limit_reached`.
@@ -1145,6 +1148,52 @@ started, not a newer one in the field). `WorkspaceView::open_at_match`:
 - Tests: `open_at_match_tests.rs` (flow 8 of §13.2): each mode, a new
   tab, a tab that shows the file, an out-of-date result, a match in
   unsaved text, ⌘G, the bar marks and an open bar. No write to disk.
+
+#### Current results (S-3)
+
+M2-04 (#108). The results stay correct when files change, file by file
+(#108 Q1):
+
+- Disk: `WorkspaceView::on_watch_batch` gives the panel the
+  `changed_targets` of the batch (`sprig-workspace`, the paths that the
+  `FileIndex` walks again): changed files, folders of a `Rescan` or of a
+  changed ignore file, or the root if any file can change (a root
+  `.gitignore` or `.ignore`, `.git/info/exclude`, a new or removed
+  `.git`). An ignore file in a subfolder changes only that folder, so only
+  that folder is searched again.
+- Typing: `DocumentEvent::TextChanged` (each edit, and a reload of the
+  file) gives the panel the tab's file; a dirty tab that closes with no
+  save does too (the file has its disk text again). The panel waits for
+  `SEARCH_DEBOUNCE` with no new edit.
+- Update: the panel searches the files of the index at or below the
+  changed paths (`files_below`: one run of the sorted index per path),
+  with the query and filters of the results (`searched`) and the dirty
+  tab texts. At the end, the groups of those files go, and the new ones
+  go in at their place in index order (paths are sorted). The panel keeps
+  the skip reason of each skipped file (`Skipped` events), so the counts
+  of the summary line (matches, files, skipped binary, large and
+  unreadable files) follow; `files_searched` is not shown and keeps the
+  count of the full search. A root target starts a full search instead.
+- Match limit: each search has its own `MAX_SEARCH_MATCHES`. If the list
+  was cut at the limit, a change starts a full search (an update cannot
+  add the results after the cut, and the note must go when the matches
+  go). If an update reaches the limit, or the list would go past it, a
+  full search runs instead of the update.
+- When: the update waits for the `FileIndexModel` to apply the batch (it
+  notifies when it is current, also if the batch changed nothing; Quick
+  Open matches again only when the file list is a new one), for a
+  running full search to end, and for the panel to show. A hidden panel
+  only collects the changed paths (`set_visible`). A new search drops
+  them: it reads all files as they are. With no results (no query, an
+  error) the changes are dropped. During an update, new changes wait for
+  its end.
+- Selection: kept by file and line number (`RowKey`), so it stays on its
+  row when rows above it change; if its row goes, the row at the same
+  index (or the last row) is selected. Collapsed files stay collapsed.
+- Tests: `current_results_tests.rs` with the fake watcher: a changed, a
+  deleted and a new file, a root `.gitignore` change, typing after the
+  debounce, a hidden panel, the selection, the skipped count, the match
+  limit. The app writes nothing.
 
 ## 9. Rendering
 
@@ -2170,7 +2219,7 @@ These choices were accepted on 2026-12-03.
 | --- | --- |
 | M0 | Workspace setup, CI, `cargo-deny`. App shell, tree, Read and Split modes, settings, two themes. **Spikes:** C-2 highlight path (done, S-01), `Input` line-ending behavior (done, S-02, C-7), gutter hook (done, S-03, C-8), find/replace options (done, S-04, C-9), language count (done, S-05, C-4), autolinks (done, S-06, C-10), screenshot capture (done, S-07, C-11), idle CPU (done, S-08, C-12). |
 | M1 | Document load/save with F-11 tests, tabs, Quick Open, Source mode (E-1a), M-7 highlighting, code fences, highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), watcher and reload, unsaved-changes guard (F-6, C-13), settings tab and default view mode (K-1, K-2), large files (§11.4), session restore and recent items (F-7), open files (F-1) and the `.app` bundle (F-2), remote images in the preview (M-5, `sprig-images`). Close-out (#60): minimum macOS 14, F-11 UI-level test (§13.3), spot checks P-1, P-3, P-8 (start-up misses → #100, v1.0), manual smoke checklist (§13.7). |
-| M2 | Workspace search: engine (`sprig-search`, C-14), Search panel and open at match (§8.4). |
+| M2 | Workspace search: engine (`sprig-search`, C-14), Search panel, open at match and current results (§8.4). |
 | M3 | `CliGitBackend` reads, status, badges, gutter, source diff views. |
 | M4 | Git writes, progress, errors. |
 | v1.0 | Benchmarks against §8.1, accessibility pass, manual checklist, tagged source release. |

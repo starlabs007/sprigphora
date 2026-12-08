@@ -197,12 +197,32 @@ pub struct SearchSummary {
     pub limit_reached: bool,
 }
 
+/// Why a file was not searched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SkipReason {
+    /// Binary (a NUL byte, F-3).
+    Binary,
+    /// Larger than [`MAX_SEARCH_FILE_BYTES`].
+    TooLarge,
+    /// Not readable (for example removed after the index was made).
+    Unreadable,
+}
+
 /// What a search gives out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SearchEvent {
     /// The matches of one file. Files come in the order of
     /// [`SearchRequest::files`].
     File(FileMatches),
+    /// A file that was not searched, in the same order as `File`. Its
+    /// count is also in the [`SearchSummary`]. The Search panel keeps the
+    /// counts per file, so an update of changed files can correct them.
+    Skipped {
+        /// The path relative to the workspace root.
+        path: PathBuf,
+        /// Why the file was not searched.
+        reason: SkipReason,
+    },
     /// The search is at its end (also at the match limit). The last event.
     /// Not sent after [`SearchHandle::stop`].
     Done(SearchSummary),
@@ -259,7 +279,10 @@ where
     }
     drop(sender);
     let emitter_control = control.clone();
-    threads.push(thread::spawn(move || emitter(&emitter_control, &receiver)));
+    let files = work.files.clone();
+    threads.push(thread::spawn(move || {
+        emitter(&emitter_control, &files, &receiver);
+    }));
     Ok(SearchHandle { control, threads })
 }
 
@@ -417,13 +440,14 @@ fn worker(work: &Work, control: &Control, sender: &mpsc::Sender<(usize, Outcome)
 
 /// Give out the outcomes in list order, count them, and stop at the match
 /// limit.
-fn emitter(control: &Control, receiver: &mpsc::Receiver<(usize, Outcome)>) {
+fn emitter(control: &Control, files: &[PathBuf], receiver: &mpsc::Receiver<(usize, Outcome)>) {
     let mut waiting = BTreeMap::new();
     let mut next = 0;
     let mut summary = SearchSummary::default();
     'receive: for (index, outcome) in receiver {
         waiting.insert(index, outcome);
         while let Some(outcome) = waiting.remove(&next) {
+            let index = next;
             next += 1;
             if control.cancelled.load(Ordering::SeqCst) {
                 return;
@@ -449,9 +473,26 @@ fn emitter(control: &Control, receiver: &mpsc::Receiver<(usize, Outcome)>) {
                         control.emit(SearchEvent::File(found));
                     }
                 }
-                Outcome::Binary => summary.skipped_binary += 1,
-                Outcome::TooLarge => summary.skipped_large += 1,
-                Outcome::Unreadable => summary.unreadable += 1,
+                Outcome::Binary | Outcome::TooLarge | Outcome::Unreadable => {
+                    let reason = match outcome {
+                        Outcome::Binary => {
+                            summary.skipped_binary += 1;
+                            SkipReason::Binary
+                        }
+                        Outcome::TooLarge => {
+                            summary.skipped_large += 1;
+                            SkipReason::TooLarge
+                        }
+                        _ => {
+                            summary.unreadable += 1;
+                            SkipReason::Unreadable
+                        }
+                    };
+                    control.emit(SearchEvent::Skipped {
+                        path: files[index].clone(),
+                        reason,
+                    });
+                }
             }
             {
                 let mut progress = lock(&control.progress);

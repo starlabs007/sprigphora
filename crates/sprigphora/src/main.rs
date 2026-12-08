@@ -7,6 +7,8 @@ mod app;
 #[cfg(test)]
 mod code_file_flow_tests;
 #[cfg(test)]
+mod current_results_tests;
+#[cfg(test)]
 mod f11_e2e_tests;
 #[cfg(test)]
 mod find_flow_tests;

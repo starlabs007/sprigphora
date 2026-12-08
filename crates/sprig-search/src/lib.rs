@@ -14,5 +14,5 @@ pub use quick_open::{MAX_RESULTS, MatchTier, PathMatch, file_name_start, match_p
 pub use workspace_search::{
     FileMatches, LineMatch, MAX_PREVIEW_LINE_CHARS, MAX_SEARCH_FILE_BYTES, MAX_SEARCH_MATCHES,
     MAX_SEARCH_THREADS, PREVIEW_CHARS_BEFORE_MATCH, SearchError, SearchEvent, SearchHandle,
-    SearchQuery, SearchRequest, SearchSummary, search,
+    SearchQuery, SearchRequest, SearchSummary, SkipReason, search,
 };

@@ -38,7 +38,7 @@ const MAX_WAIT_STEPS: usize = 2_000;
 
 /// The files of the workspace. `target/` is ignored (`.gitignore`), so it
 /// is not searched.
-const FILES: [(&str, &str); 7] = [
+pub(crate) const FILES: [(&str, &str); 7] = [
     (".git/HEAD", "ref: refs/heads/main\n"),
     (".gitignore", "target/\n"),
     ("README.md", "# Read me\nAlpha beta\n"),
@@ -53,6 +53,8 @@ pub(crate) struct Flow {
     pub(crate) handle: AnyWindowHandle,
     pub(crate) view: Entity<WorkspaceView>,
     pub(crate) root: PathBuf,
+    /// Sends watch batches, as FSEvents would.
+    pub(crate) watcher: FakeWatcher,
 }
 
 /// A workspace window with [`FILES`], with no session file.
@@ -70,9 +72,10 @@ pub(crate) fn open_with(files: &[(&str, &str)], cx: &mut TestAppContext) -> Flow
         default_settings: None,
         session: None,
     };
+    let watcher = FakeWatcher::new();
     cx.update(|cx| {
         init_with(paths, cx);
-        cx.set_global(FileWatcher(Arc::new(FakeWatcher::new())));
+        cx.set_global(FileWatcher(Arc::new(watcher.clone())));
     });
     let (handle, view) = cx
         .update(|cx| open_workspace_window(None, cx))
@@ -83,6 +86,7 @@ pub(crate) fn open_with(files: &[(&str, &str)], cx: &mut TestAppContext) -> Flow
         handle,
         view,
         root,
+        watcher,
     };
     flow.draw(cx);
     flow
@@ -198,12 +202,12 @@ impl Flow {
         })
     }
 
-    fn status(&self, cx: &TestAppContext) -> SearchStatus {
+    pub(crate) fn status(&self, cx: &TestAppContext) -> SearchStatus {
         let panel = self.panel(cx);
         cx.read(|cx| panel.read(cx).status().clone())
     }
 
-    fn summary(&self, cx: &TestAppContext) -> Option<String> {
+    pub(crate) fn summary(&self, cx: &TestAppContext) -> Option<String> {
         let panel = self.panel(cx);
         cx.read(|cx| panel.read(cx).summary())
     }
@@ -248,7 +252,7 @@ impl Flow {
         self.focused(cx, |panel, window, _| panel.results_focused(window))
     }
 
-    fn shows(&self, selector: &'static str, cx: &TestAppContext) -> bool {
+    pub(crate) fn shows(&self, selector: &'static str, cx: &TestAppContext) -> bool {
         VisualTestContext::from_window(self.handle, cx)
             .debug_bounds(selector)
             .is_some()
@@ -731,9 +735,10 @@ fn session_restore_shows_the_search_panel_and_runs_the_query(cx: &mut TestAppCon
             default_settings: None,
             session: Some(session_file.clone()),
         };
+        let watcher = FakeWatcher::new();
         cx.update(|cx| {
             init_with(paths, cx);
-            cx.set_global(FileWatcher(Arc::new(FakeWatcher::new())));
+            cx.set_global(FileWatcher(Arc::new(watcher.clone())));
             session::restore(cx);
             if cx.windows().is_empty() {
                 open_workspace_window(None, cx);
@@ -748,6 +753,7 @@ fn session_restore_shows_the_search_panel_and_runs_the_query(cx: &mut TestAppCon
             handle,
             view,
             root: root.clone(),
+            watcher,
         }
     };
 

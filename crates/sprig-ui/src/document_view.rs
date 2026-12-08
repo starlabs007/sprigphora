@@ -254,6 +254,9 @@ pub enum DocumentEvent {
         /// The file.
         path: PathBuf,
     },
+    /// The text changed: an edit, or a reload of the file. Workspace search
+    /// searches the file again (S-3).
+    TextChanged,
     /// Save As gave the document a new path.
     PathChanged {
         /// The path before, `None` for an untitled document.
@@ -1407,6 +1410,9 @@ impl DocumentView {
             self.pending_place = Some(kept.place);
         }
         self.remembered = Remembered::default();
+        if reload {
+            cx.emit(DocumentEvent::TextChanged);
+        }
         if let Some(target) = self.pending_match.take() {
             self.place_at_match(target, cx);
         }
@@ -2023,6 +2029,7 @@ impl DocumentView {
         };
         // A rope clone is cheap (C-1).
         document.set_text(editor.read(cx).text().clone());
+        cx.emit(DocumentEvent::TextChanged);
         if self.kind.source_only() {
             // No preview to parse for (F-3).
             cx.notify();
