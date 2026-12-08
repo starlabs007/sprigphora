@@ -13,6 +13,7 @@ use std::{
     collections::VecDeque,
     ops::Range,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use gpui::{
@@ -151,6 +152,10 @@ pub struct QuickOpenView {
     results_query: String,
     /// The match that runs now. A new query drops it.
     match_task: Option<Task<()>>,
+    /// The file list of the index at the last match: a notify of the index
+    /// with the same list (a batch that changed nothing) matches nothing
+    /// again.
+    matched_files: Option<Arc<Vec<PathBuf>>>,
     /// The recent files of the workspace (relative to the root), the most
     /// recent first: the list for an empty query (#55 Q2, F-7).
     recent: Vec<PathBuf>,
@@ -177,7 +182,17 @@ impl QuickOpenView {
         let subscriptions = vec![
             cx.subscribe_in(&input, window, Self::on_input_event),
             // A new or removed file shows at once (#55).
-            cx.observe(&index, |this, _, cx| this.start_match(cx)),
+            cx.observe(&index, |this, index, cx| {
+                let files = index.read(cx).index().map(|index| index.files().clone());
+                let same = match (&files, &this.matched_files) {
+                    (Some(new), Some(old)) => Arc::ptr_eq(new, old),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same {
+                    this.start_match(cx);
+                }
+            }),
         ];
         let mut this = Self {
             root,
@@ -188,6 +203,7 @@ impl QuickOpenView {
             selected: None,
             results_query: String::new(),
             match_task: None,
+            matched_files: None,
             recent,
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -264,6 +280,7 @@ impl QuickOpenView {
             .read(cx)
             .index()
             .map(|index| index.files().clone());
+        self.matched_files.clone_from(&files);
         let Some(files) = files.filter(|_| !query.trim().is_empty()) else {
             // An empty query shows the recent files (#55 Q2). Without an
             // index, the walk starts the match when it ends.

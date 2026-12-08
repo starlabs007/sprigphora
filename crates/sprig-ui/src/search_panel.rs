@@ -51,7 +51,7 @@ use gpui_kit::assets::IconName;
 use sprig_document::find::{FindQuery, Matcher, literal_query};
 use sprig_search::{
     FileMatches, LineMatch, MAX_SEARCH_MATCHES, SearchError, SearchEvent, SearchHandle,
-    SearchQuery, SearchRequest, SearchSummary, file_name_start,
+    SearchQuery, SearchRequest, SearchSummary, SkipReason, file_name_start,
 };
 use sprig_workspace::SearchSession;
 
@@ -156,6 +156,8 @@ struct RunningUpdate {
     paths: Vec<PathBuf>,
     /// The matches found so far.
     found: Vec<FileMatches>,
+    /// The files skipped so far, with the reason.
+    skipped: Vec<(PathBuf, SkipReason)>,
     /// Dropping it stops the search.
     _handle: SearchHandle,
     _task: Task<()>,
@@ -240,6 +242,9 @@ pub struct SearchPanel {
     typed_task: Option<Task<()>>,
     /// The running search of changed files.
     update: Option<RunningUpdate>,
+    /// The files that the search skipped, with the reason: an update of
+    /// changed files corrects the skipped counts from it.
+    skipped: HashMap<PathBuf, SkipReason>,
     filters_shown: bool,
     files: Vec<FileResult>,
     rows: Vec<ResultRow>,
@@ -313,6 +318,7 @@ impl SearchPanel {
             typed: Vec::new(),
             typed_task: None,
             update: None,
+            skipped: HashMap::new(),
             filters_shown: false,
             files: Vec::new(),
             rows: Vec::new(),
@@ -560,7 +566,10 @@ impl SearchPanel {
         if !self.visible || self.update.is_some() || self.index.read(cx).is_busy() {
             return;
         }
-        if self.changed_all {
+        // A list cut at the match limit has no results after the cut: an
+        // update cannot make it right.
+        let limit_reached = matches!(&self.status, SearchStatus::Done(done) if done.limit_reached);
+        if self.changed_all || limit_reached {
             self.start_search(cx);
             return;
         }
@@ -594,6 +603,7 @@ impl SearchPanel {
         self.update = Some(RunningUpdate {
             paths,
             found: Vec::new(),
+            skipped: Vec::new(),
             _handle: handle,
             _task: Self::poll_inbox(inbox, Self::add_update_events, cx),
         });
@@ -615,29 +625,47 @@ impl SearchPanel {
         for event in events {
             match event {
                 SearchEvent::File(matches) => update.found.push(matches),
+                SearchEvent::Skipped { path, reason } => update.skipped.push((path, reason)),
                 SearchEvent::Done(done) => summary = Some(done),
             }
         }
         let Some(summary) = summary else {
             return;
         };
-        if let Some(update) = self.update.take() {
-            self.apply_update(update.paths, update.found, summary);
+        let Some(update) = self.update.take() else {
+            return;
+        };
+        // Each search has its own match limit: past it, the list would not
+        // be what a full search gives. A new search makes it so.
+        let kept: usize = self
+            .files
+            .iter()
+            .filter(|file| !is_below_any(&file.matches.path, &update.paths))
+            .map(|file| file.matches.match_count())
+            .sum();
+        let found: usize = update.found.iter().map(FileMatches::match_count).sum();
+        if summary.limit_reached || kept + found > MAX_SEARCH_MATCHES {
+            self.start_search(cx);
+            return;
         }
+        self.apply_update(update);
         cx.notify();
         // Changes that came during the search.
         self.update_changed(cx);
     }
 
-    /// Replace the groups of the files at or below `paths` with `found`
-    /// (in index order). The counts follow; the selected row stays, or the
-    /// nearest row is selected if it went.
-    fn apply_update(
-        &mut self,
-        paths: Vec<PathBuf>,
-        found: Vec<FileMatches>,
-        summary: SearchSummary,
-    ) {
+    /// Replace the groups and skip reasons of the files at or below the
+    /// paths of `update` with those it found (groups in index order). The
+    /// counts that the summary line shows follow (`files_searched`, not
+    /// shown, keeps the count of the full search). The selected row stays,
+    /// or the nearest row is selected if it went.
+    fn apply_update(&mut self, update: RunningUpdate) {
+        let RunningUpdate {
+            paths,
+            found,
+            skipped,
+            ..
+        } = update;
         let selected = self.selected.map(|ix| (ix, self.row_key(ix)));
         let collapsed: Vec<PathBuf> = self
             .files
@@ -655,10 +683,15 @@ impl SearchPanel {
             file.collapsed = collapsed.contains(&file.matches.path);
             self.files.insert(ix, file);
         }
+        self.skipped.retain(|path, _| !is_below_any(path, &paths));
+        self.skipped.extend(skipped);
         if let SearchStatus::Done(done) = &mut self.status {
             done.matches = self.files.iter().map(|f| f.matches.match_count()).sum();
             done.files_with_matches = self.files.len();
-            done.limit_reached |= summary.limit_reached;
+            let count = |reason| self.skipped.values().filter(|r| **r == reason).count();
+            done.skipped_binary = count(SkipReason::Binary);
+            done.skipped_large = count(SkipReason::TooLarge);
+            done.unreadable = count(SkipReason::Unreadable);
         }
         self.make_rows();
         self.selected = selected.and_then(|(old, key)| {
@@ -805,6 +838,7 @@ impl SearchPanel {
 
     fn clear_results(&mut self) {
         self.files.clear();
+        self.skipped.clear();
         self.rows.clear();
         self.selected = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -898,6 +932,9 @@ impl SearchPanel {
                     self.rows
                         .extend((0..matches.lines.len()).map(|line| ResultRow::Line(ix, line)));
                     self.files.push(FileResult::new(matches));
+                }
+                SearchEvent::Skipped { path, reason } => {
+                    self.skipped.insert(path, reason);
                 }
                 SearchEvent::Done(summary) => {
                     self.status = SearchStatus::Done(summary);

@@ -1015,6 +1015,9 @@ Results (`SearchEvent`):
   (300) has a cut preview: it starts `PREVIEW_CHARS_BEFORE_MATCH` (40)
   chars before the first match (`text_start`, `cut_end`); `text_ranges`
   gives the highlight ranges in the preview.
+- `Skipped { path, reason }`: one per file that was not searched
+  (`SkipReason`: `Binary`, `TooLarge`, `Unreadable`), in list order with
+  the `File` events (M2-04: the panel keeps the reasons per file).
 - `Done(SearchSummary)`: the last event: files searched, files with
   matches, matches, skipped binary and large files, unreadable files, and
   `limit_reached`.
@@ -1166,11 +1169,19 @@ M2-04 (#108). The results stay correct when files change, file by file
   changed paths (`files_below`: one run of the sorted index per path),
   with the query and filters of the results (`searched`) and the dirty
   tab texts. At the end, the groups of those files go, and the new ones
-  go in at their place in index order (paths are sorted). The counts
-  (matches, files) follow; the limit note stays if one search reached
-  it. A root target starts a full search instead.
+  go in at their place in index order (paths are sorted). The panel keeps
+  the skip reason of each skipped file (`Skipped` events), so the counts
+  of the summary line (matches, files, skipped binary, large and
+  unreadable files) follow; `files_searched` is not shown and keeps the
+  count of the full search. A root target starts a full search instead.
+- Match limit: each search has its own `MAX_SEARCH_MATCHES`. If the list
+  was cut at the limit, a change starts a full search (an update cannot
+  add the results after the cut, and the note must go when the matches
+  go). If an update reaches the limit, or the list would go past it, a
+  full search runs instead of the update.
 - When: the update waits for the `FileIndexModel` to apply the batch (it
-  notifies when it is current, also if the batch changed nothing), for a
+  notifies when it is current, also if the batch changed nothing; Quick
+  Open matches again only when the file list is a new one), for a
   running full search to end, and for the panel to show. A hidden panel
   only collects the changed paths (`set_visible`). A new search drops
   them: it reads all files as they are. With no results (no query, an
@@ -1181,7 +1192,8 @@ M2-04 (#108). The results stay correct when files change, file by file
   index (or the last row) is selected. Collapsed files stay collapsed.
 - Tests: `current_results_tests.rs` with the fake watcher: a changed, a
   deleted and a new file, a root `.gitignore` change, typing after the
-  debounce, a hidden panel, the selection. The app writes nothing.
+  debounce, a hidden panel, the selection, the skipped count, the match
+  limit. The app writes nothing.
 
 ## 9. Rendering
 

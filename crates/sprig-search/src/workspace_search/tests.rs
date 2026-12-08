@@ -60,6 +60,7 @@ fn run(request: SearchRequest) -> (Vec<FileMatches>, SearchSummary) {
     loop {
         match receiver.recv_timeout(EVENT_TIMEOUT).unwrap() {
             SearchEvent::File(found) => files.push(found),
+            SearchEvent::Skipped { .. } => {}
             SearchEvent::Done(summary) => {
                 handle.wait();
                 assert!(receiver.try_recv().is_err(), "an event after Done");
@@ -463,6 +464,36 @@ fn binary_large_and_unreadable_files_are_counted_not_shown() {
             limit_reached: false,
         }
     );
+}
+
+#[test]
+fn each_skipped_file_is_reported_with_its_reason_in_order() {
+    let large = vec![b'c'; usize::try_from(MAX_SEARCH_FILE_BYTES).unwrap() + 1];
+    let dir = workspace(&[
+        ("a.md", b"cat"),
+        ("bin.md", b"cat\0cat"),
+        ("gone.md", b"cat"),
+        ("large.md", &large),
+    ]);
+    let request = request(&dir, text_query("cat"));
+    fs::remove_file(dir.path().join("gone.md")).unwrap();
+    let (handle, receiver) = start(request);
+    let mut events = Vec::new();
+    loop {
+        match receiver.recv_timeout(EVENT_TIMEOUT).unwrap() {
+            SearchEvent::File(found) => events.push((found.path, None)),
+            SearchEvent::Skipped { path, reason } => events.push((path, Some(reason))),
+            SearchEvent::Done(_) => break,
+        }
+    }
+    handle.wait();
+    let expected: Vec<(PathBuf, Option<SkipReason>)> = vec![
+        ("a.md".into(), None),
+        ("bin.md".into(), Some(SkipReason::Binary)),
+        ("gone.md".into(), Some(SkipReason::Unreadable)),
+        ("large.md".into(), Some(SkipReason::TooLarge)),
+    ];
+    assert_eq!(events, expected);
 }
 
 #[test]

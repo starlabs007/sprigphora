@@ -113,6 +113,7 @@ fn run(root: &Path, files: &Arc<Vec<PathBuf>>, find: &FindQuery) -> (Duration, D
             SearchEvent::File(_) => {
                 first.get_or_insert(at - start);
             }
+            SearchEvent::Skipped { .. } => {}
             SearchEvent::Done(summary) => {
                 handle.wait();
                 let end = at - start;

@@ -7,7 +7,7 @@
 use std::{fs, path::Path};
 
 use gpui::{TestAppContext, VisualTestContext};
-use sprig_search::SearchSummary;
+use sprig_search::{MAX_SEARCH_MATCHES, SearchSummary};
 use sprig_ui::{SearchStatus, ViewMode, search_panel::SEARCH_DEBOUNCE, strings};
 use sprig_workspace::FsEvent;
 
@@ -44,6 +44,13 @@ impl Flow {
     fn searches(&self, cx: &TestAppContext) -> u64 {
         let panel = self.panel(cx);
         cx.read(|cx| panel.read(cx).searches_started())
+    }
+
+    fn done(&self, cx: &TestAppContext) -> SearchSummary {
+        match self.status(cx) {
+            SearchStatus::Done(summary) => summary,
+            status => panic!("the search is not done: {status:?}"),
+        }
     }
 
     fn counts(&self, cx: &TestAppContext) -> (usize, usize) {
@@ -201,4 +208,53 @@ fn the_selected_row_stays_or_goes_to_the_nearest_row(cx: &mut TestAppContext) {
     assert_eq!(rows.len(), 8);
     assert_eq!(selected, Some(7), "the last row");
     assert!(Path::new(&flow.results(cx)[2].0) == Path::new("notes.md"));
+}
+
+#[gpui::test]
+fn the_skipped_count_follows_a_changed_file(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.write_file("data.md", "alpha\0binary\n", FsEvent::Created);
+    flow.wait(cx);
+    assert_eq!(flow.done(cx).skipped_binary, 1);
+    assert_eq!(
+        flow.results(cx),
+        alpha_results(),
+        "a binary file shows no group"
+    );
+
+    // The file is text now: it has a group, and it is not skipped.
+    flow.write_file("data.md", "alpha text\n", FsEvent::Modified);
+    flow.wait(cx);
+    assert_eq!(flow.done(cx).skipped_binary, 0);
+    let mut expected = alpha_results();
+    expected.insert(1, result("data.md", &[1]));
+    assert_eq!(flow.results(cx), expected);
+    assert_eq!(flow.summary(cx), Some(strings::search_results(7, 4)));
+}
+
+#[gpui::test]
+fn past_the_match_limit_the_update_is_a_full_search(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let searches = flow.searches(cx);
+    // With the 6 matches in the list, this file goes past the limit.
+    let big = "alpha\n".repeat(MAX_SEARCH_MATCHES);
+    flow.write_file("big.md", &big, FsEvent::Created);
+    flow.wait(cx);
+    let done = flow.done(cx);
+    assert!(done.limit_reached);
+    assert_eq!(done.matches, MAX_SEARCH_MATCHES, "never past the limit");
+    assert_eq!(
+        flow.searches(cx),
+        searches + 2,
+        "the update, then a full search"
+    );
+
+    // A list cut at the limit: a change searches all again, and the note
+    // goes when the matches go.
+    flow.remove_file("big.md");
+    flow.wait(cx);
+    let done = flow.done(cx);
+    assert!(!done.limit_reached);
+    assert_eq!(flow.results(cx), alpha_results());
+    assert_eq!(flow.searches(cx), searches + 3, "a full search, no update");
 }
