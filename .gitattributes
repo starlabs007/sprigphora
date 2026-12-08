@@ -1,1 +1,2 @@
 fixtures/roundtrip/** -text
+fixtures/git/*.z binary

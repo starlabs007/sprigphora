@@ -48,3 +48,42 @@ jobs:
         run: cargo clippy --workspace $UI_CRATES --all-targets -- -D warnings
       - name: Test (core crates)
         run: cargo test --workspace $UI_CRATES
+
+  # The oldest git that the status parser supports (R-5, TDD §13.4): the
+  # sprig-git integration tests make their repositories with it and run it.
+  # Built from source once, then restored from the cache.
+  git-oldest:
+    name: Git 2.30 (sprig-git, Linux)
+    runs-on: ubuntu-latest
+    env:
+      # Change it together with MIN_GIT_VERSION in crates/sprig-git.
+      GIT_VERSION: 2.30.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain (from rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Restore git
+        id: git-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/git-${{ env.GIT_VERSION }}
+          key: git-${{ env.GIT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Build git from source
+        if: steps.git-cache.outputs.cache-hit != 'true'
+        # Only what the tests use: no HTTP, no translations, no Perl or
+        # Python commands.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zlib1g-dev
+          curl -fsSL "https://mirrors.edge.kernel.org/pub/software/scm/git/git-$GIT_VERSION.tar.xz" \
+            | tar -xJ -C "$RUNNER_TEMP"
+          make -C "$RUNNER_TEMP/git-$GIT_VERSION" -j"$(nproc)" prefix="$HOME/git-$GIT_VERSION" \
+            NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_CURL=1 NO_EXPAT=1 NO_OPENSSL=1 \
+            install
+      - name: Put git first on PATH
+        run: echo "$HOME/git-$GIT_VERSION/bin" >> "$GITHUB_PATH"
+      - name: Check the git version
+        run: git --version | grep -F "git version $GIT_VERSION"
+      - name: Test sprig-git
+        run: cargo test -p sprig-git

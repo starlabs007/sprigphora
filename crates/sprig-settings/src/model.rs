@@ -3,7 +3,7 @@
 //! All default values are here, and only here. Themes (TDD §12.1) and the
 //! views read fonts and sizes from [`Settings`]; themes do not hold fonts.
 
-use std::ops::RangeInclusive;
+use std::{ops::RangeInclusive, path::PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
@@ -105,6 +105,8 @@ pub struct Settings {
     pub large_files: LargeFileSettings,
     /// How files open (F-1).
     pub files: FileSettings,
+    /// The git program (TDD §10.2).
+    pub git: GitSettings,
 }
 
 /// Appearance of the app (A-2).
@@ -187,6 +189,15 @@ impl Default for OpenOutsideWorkspace {
 pub struct FileSettings {
     /// A file that no open workspace holds.
     pub open_outside_workspace: OpenOutsideWorkspace,
+}
+
+/// Settings of git.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GitSettings {
+    /// The git program to use, instead of the one that the app finds
+    /// (TDD §10.2). `None` (JSON `null`, the default): the app finds git.
+    pub path: Option<PathBuf>,
 }
 
 /// Settings of the view of a tab.
