@@ -1671,8 +1671,10 @@ also start a status, so a long build runs a status about each 260 ms
 gpui-base 0.12. No column next to `Input`, no vendored patch.
 
 `GitGutter` (`sprig-ui/src/git_gutter.rs`, one per document view; the
-window gives each view its `GitStore`). Only a view with an editor has
-marks: Read mode makes no editor and reads no base.
+window gives each view its `GitStore`). Only a view whose editor shows
+has marks: Read mode makes no editor, and an editor that Read mode hides
+reads no base and runs no diff; when it shows again, the base is read
+and the text diffed.
 
 Base (#125 Q1): the index blob (`:path`), or `HEAD:path` if the index does
 not have the file, decoded with `sprig_document::decode` as the editor text
@@ -1680,16 +1682,22 @@ is. An untracked entry in the status reads no blob. A file that neither
 has (an ignored file), a file in no repository, an untitled document and a
 file over `large_files.plain_source_mb` (#125 Q2; the blob read stops at
 that size, `GitError::TooLarge`) have no base: no collections, no strip.
-The base is read when the editor gets a file, and again when the
-repository of the file has a new status (`GitStore::file_status`): a
-stage, a commit or a checkout changes the status, and an equal status
-keeps its `Arc` (P-8), so it reads nothing. The status has no blob ids, so
-a new status is the trigger. A new base that is equal to the old one does
-not diff again. A settings change reads the base again (the size limit).
+The base is read when the editor gets a file, when the repository of the
+file has a new status (`GitStore::file_status`, a new `Arc`), and on
+`GitStoreEvent::BaseChanged`: a watch event for the index, `HEAD` or a
+ref, a rescan, or window focus. The status has no blob ids and can stay
+equal when the index changes (a file that stays `MM` after `git add -p`,
+#138 review), so the git folder event is the trigger too. A new base
+that is equal to the old one does not diff again. A failed read keeps
+the marks and reads again at the next event. Only a change of
+`large_files.plain_source_mb` reads the base again on a settings
+change.
 
 After a debounce (`GUTTER_DIFF_DEBOUNCE`, 300 ms) from a change, diff the
 buffer snapshot against the base on the background executor. A new text,
-a new file (load, reload, Save As) and a theme change diff at once. The result is a list of line ranges with `Added`, `Modified`,
+a new file (load, reload, Save As) and a theme change diff at once. A
+load or reload clears the old marks first: the editor cannot move them
+over a text that `set_value` replaced. The result is a list of line ranges with `Added`, `Modified`,
 `Deleted` (a replaced block is `Modified`; `Deleted` is an empty range at
 the line below the removed lines): `LineDiff::gutter_marks` in
 `sprig-diff` (§9.5); `Lines::byte_range` gives their byte ranges. Drop a result whose snapshot is older

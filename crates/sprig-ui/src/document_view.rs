@@ -803,6 +803,15 @@ impl DocumentView {
         (self.path().map(Path::to_path_buf), text)
     }
 
+    /// Tell the git marks whether the editor shows (not in Read mode).
+    fn sync_gutter_shown(&mut self, cx: &mut Context<Self>) {
+        let Some(gutter) = self.git_gutter.clone() else {
+            return;
+        };
+        let shown = self.mode.shows_editor();
+        gutter.update(cx, |gutter, cx| gutter.set_shown(shown, cx));
+    }
+
     /// The editor has a new text, or the file a new path: the git marks
     /// start again.
     fn gutter_file_changed(&mut self, cx: &mut Context<Self>) {
@@ -1480,6 +1489,8 @@ impl DocumentView {
         if !self.writing && std::mem::take(&mut self.disk_recheck) {
             self.check_disk(cx);
         }
+        // The load can change the mode (Source for a large file).
+        self.sync_gutter_shown(cx);
         cx.notify();
     }
 
@@ -1755,6 +1766,7 @@ impl DocumentView {
                 self.mode = ViewMode::Source;
             }
             // Another file: another base, or none.
+            self.sync_gutter_shown(cx);
             self.gutter_file_changed(cx);
         }
         // Save As changed the folder of relative links. A large file gets
@@ -1826,6 +1838,7 @@ impl DocumentView {
             self.pending_place = Some(self.place_for(mode, cx));
         }
         self.mode = mode;
+        self.sync_gutter_shown(cx);
         self.prepare_editor(window, cx);
         match &self.editor {
             Some(editor) if mode.shows_editor() => {
@@ -2077,6 +2090,7 @@ impl DocumentView {
         if self.document.is_some() {
             self.apply_editor_view(cx);
         }
+        self.sync_gutter_shown(cx);
         if let Some(gutter) = self.git_gutter.clone() {
             let (path, text) = self.gutter_file(cx);
             gutter.update(cx, |gutter, cx| gutter.set_editor(&editor, path, text, cx));

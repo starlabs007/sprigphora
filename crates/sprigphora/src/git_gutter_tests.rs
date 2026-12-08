@@ -14,7 +14,7 @@ use sprig_diff::MarkKind;
 use sprig_git::{BlobRev, Change, EntryKind, RepoId, RepoStatus, StatusEntry};
 use sprig_test_support::{FakeGitBackend, FakeWatcher};
 use sprig_ui::{
-    DocumentView, FileWatcher, Git, WorkspaceView,
+    DocumentView, FileWatcher, Git, SettingsStore, WorkspaceView,
     git_gutter::{GUTTER_DIFF_DEBOUNCE, GitGutter},
 };
 use sprig_workspace::FsEvent;
@@ -40,11 +40,16 @@ const DOC_INDEX: &str = "one\ntwo\nthree\n";
 /// `doc.md` in `HEAD`: not the base while the index has the file.
 const DOC_HEAD: &str = "one\n";
 
+/// The settings file name in [`Flow::settings`].
+const SETTINGS_FILE: &str = "settings.json";
+
 /// `head.md` in `HEAD` (the index does not have it).
 const HEAD_ONLY: &str = "alpha\n";
 
 struct Flow {
     _dir: TempDir,
+    /// The folder of `settings.json` (outside the workspace).
+    settings: TempDir,
     handle: AnyWindowHandle,
     view: Entity<WorkspaceView>,
     root: PathBuf,
@@ -97,9 +102,17 @@ fn open(repo: bool, cx: &mut TestAppContext) -> Flow {
         git.set_blob(&id, BlobRev::Head, "head.md", Some(HEAD_ONLY.as_bytes()));
         id
     });
+    let settings = tempfile::tempdir().unwrap();
     let watcher = FakeWatcher::new();
     cx.update(|cx| {
-        init_with(AppPaths::default(), cx);
+        init_with(
+            AppPaths {
+                settings: Some(settings.path().join(SETTINGS_FILE)),
+                default_settings: None,
+                session: None,
+            },
+            cx,
+        );
         cx.set_global(FileWatcher(Arc::new(watcher.clone())));
         cx.set_global(Git(git.clone()));
     });
@@ -109,6 +122,7 @@ fn open(repo: bool, cx: &mut TestAppContext) -> Flow {
     cx.update(|cx| open_folders(vec![root.clone()], cx));
     let flow = Flow {
         _dir: dir,
+        settings,
         handle,
         view,
         root,
@@ -196,6 +210,23 @@ impl Flow {
 
     fn repo(&self) -> &RepoId {
         self.repo.as_ref().expect("the workspace is a repository")
+    }
+
+    /// Write `settings.json` and load it.
+    fn write_settings(&self, text: &str, cx: &mut TestAppContext) {
+        fs::write(self.settings.path().join(SETTINGS_FILE), text).unwrap();
+        cx.update(SettingsStore::reload).detach();
+        self.draw(cx);
+    }
+
+    fn blobs(&self) -> usize {
+        self.git.blob_calls()
+    }
+
+    /// Set the index version of `doc.md`.
+    fn set_doc_index(&self, text: &str) {
+        self.git
+            .set_blob(self.repo(), BlobRev::Index, "doc.md", Some(text.as_bytes()));
     }
 
     /// The index changed: the watcher sees `.git/index`.
@@ -289,13 +320,117 @@ fn a_new_base_updates_the_marks(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_equal_status_reads_no_base(cx: &mut TestAppContext) {
+fn a_new_index_with_an_equal_status_updates_the_marks(cx: &mut TestAppContext) {
     let flow = open(true, cx);
     flow.open_in_editor("doc.md", cx);
-    let (blobs, diffs) = (flow.git.blob_calls(), flow.diffs(cx));
+    assert_eq!(flow.marks(cx), vec![(MarkKind::Modified, 4..8)]);
+    // `git add -p` of a file that stays `MM`: the status does not change,
+    // the index does (#138 review).
+    flow.set_doc_index(FILES[1].1);
+    let jobs = flow.git.status_calls();
     flow.index_changed(cx);
-    assert_eq!(flow.git.blob_calls(), blobs);
+    assert!(flow.git.status_calls() > jobs, "the status ran");
+    assert!(flow.marks(cx).is_empty());
+}
+
+#[gpui::test]
+fn an_equal_base_does_not_diff_again(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    let (blobs, diffs) = (flow.blobs(), flow.diffs(cx));
+    flow.index_changed(cx);
+    assert!(flow.blobs() > blobs, "the base is read again");
     assert_eq!(flow.diffs(cx), diffs);
+}
+
+#[gpui::test]
+fn a_failed_read_keeps_the_marks_and_reads_again(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    flow.set_doc_index(FILES[1].1);
+    flow.git.fail_next_blob("fatal: index.lock");
+    flow.index_changed(cx);
+    assert!(flow.has_collections(cx), "the strip stays");
+    assert_eq!(flow.marks(cx), vec![(MarkKind::Modified, 4..8)]);
+    // The next change of the git folder reads again.
+    flow.index_changed(cx);
+    assert!(flow.marks(cx).is_empty());
+}
+
+#[gpui::test]
+fn a_hidden_editor_reads_nothing_and_updates_when_it_shows(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    // Split V → Split H → Source → Read.
+    flow.keys("cmd-e cmd-e cmd-e", cx);
+    let document = flow.document(cx);
+    assert!(cx.read(|cx| !document.read(cx).mode().shows_editor()));
+    flow.set_doc_index(FILES[1].1);
+    let (blobs, diffs) = (flow.blobs(), flow.diffs(cx));
+    flow.index_changed(cx);
+    assert_eq!(flow.blobs(), blobs, "no base read in Read mode");
+    assert_eq!(flow.diffs(cx), diffs);
+    // Read → Split V.
+    flow.keys("cmd-e", cx);
+    assert!(flow.blobs() > blobs);
+    assert!(flow.marks(cx).is_empty(), "the new base shows");
+}
+
+#[gpui::test]
+fn a_reload_diffs_the_new_text(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    let path = flow.root.join("doc.md");
+    fs::write(
+        &path,
+        "one
+two
+three
+four
+",
+    )
+    .unwrap();
+    flow.watcher.send(vec![FsEvent::Modified(path)]);
+    flow.draw(cx);
+    assert_eq!(
+        flow.text(cx),
+        "one
+two
+three
+four
+",
+        "the tab reloaded"
+    );
+    assert_eq!(flow.marks(cx), vec![(MarkKind::Added, 14..19)]);
+    assert_eq!(flow.editor_ranges(cx), vec![14..19]);
+}
+
+#[gpui::test]
+fn save_as_to_a_file_with_no_base_removes_the_strip(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    assert!(flow.has_collections(cx));
+    flow.keys("cmd-shift-s", cx);
+    assert!(cx.did_prompt_for_new_path());
+    let copy = flow.root.join("copy.md");
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    flow.draw(cx);
+    assert!(
+        !flow.has_collections(cx),
+        "copy.md is in neither the index nor HEAD"
+    );
+}
+
+#[gpui::test]
+fn only_a_new_size_limit_reads_the_base_again(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    let blobs = flow.blobs();
+    flow.write_settings(r#"{ "editor": { "font_size": 15 } }"#, cx);
+    assert_eq!(flow.blobs(), blobs, "another setting reads nothing");
+    flow.write_settings(r#"{ "large_files": { "plain_source_mb": 2 } }"#, cx);
+    assert!(flow.blobs() > blobs);
+    assert_eq!(flow.marks(cx), vec![(MarkKind::Modified, 4..8)]);
 }
 
 #[gpui::test]

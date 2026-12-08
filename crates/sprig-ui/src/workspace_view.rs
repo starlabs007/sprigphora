@@ -440,7 +440,9 @@ impl WorkspaceView {
     }
 
     fn on_git_event(&mut self, _: Entity<GitStore>, event: &GitStoreEvent, cx: &mut Context<Self>) {
-        let GitStoreEvent::ReposChanged = event;
+        if *event != GitStoreEvent::ReposChanged {
+            return;
+        }
         let dirs = self.git.read(cx).outside_git_dirs();
         self.watches.set_git_dirs(dirs, cx);
     }

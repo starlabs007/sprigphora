@@ -37,7 +37,7 @@ use sprig_settings::{BYTES_PER_MB, LargeFileSettings};
 use sprig_theme::GitColor;
 
 use crate::{
-    git_store::{Git, GitStore},
+    git_store::{Git, GitStore, GitStoreEvent},
     settings::SettingsStore,
     theme::{ThemeStore, hsla},
 };
@@ -105,6 +105,17 @@ struct DiffResult {
     ruler: Vec<OverviewRulerDecoration>,
 }
 
+/// The result of a base read.
+enum BaseRead {
+    /// The base text.
+    Base(Arc<str>),
+    /// The file has no base: untracked, ignored, or over the size limit.
+    None,
+    /// git failed (logged). The marks stay; the next status or git folder
+    /// change reads again.
+    Failed,
+}
+
 /// The git gutter marks of one document view (G-4).
 pub struct GitGutter {
     store: Entity<GitStore>,
@@ -116,8 +127,15 @@ pub struct GitGutter {
     /// +1 for each new text: a diff of an older text is dropped.
     version: u64,
     /// The repository and status that the base was read for. A new status
-    /// `Arc` reads the base again.
+    /// `Arc`, or a change in the git folder of the repository
+    /// ([`GitStoreEvent::BaseChanged`]), reads the base again.
     read_for: Option<(RepoId, Arc<RepoStatus>)>,
+    /// The editor shows (not Read mode). A hidden editor reads no base and
+    /// runs no diff; when it shows again, both run.
+    shown: bool,
+    /// `large_files.plain_source_mb` at the last base read: only a change
+    /// of it reads the base again on a settings change.
+    limit_mb: u32,
     /// The text that the marks compare against. `None`: no repository,
     /// untracked or ignored file, or a file over the size limit.
     base: Option<Arc<str>>,
@@ -136,14 +154,34 @@ impl GitGutter {
     pub fn new(store: Entity<GitStore>, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe(&store, |this, _, cx| this.store_changed(cx)),
+            cx.subscribe(&store, |this, _, event: &GitStoreEvent, cx| {
+                // The index can change with an equal status (#138).
+                if let GitStoreEvent::BaseChanged(id) = event
+                    && this.repo(cx).as_ref() == Some(id)
+                {
+                    this.read_for = None;
+                    this.store_changed(cx);
+                }
+            }),
             // New colors: set the marks again.
             cx.observe_global::<ThemeStore>(|this, cx| this.diff(Duration::ZERO, cx)),
             // A new size limit can turn the marks on or off.
             cx.observe_global::<SettingsStore>(|this, cx| {
-                this.read_for = None;
-                this.store_changed(cx);
+                let limit = SettingsStore::global(cx)
+                    .settings()
+                    .large_files
+                    .plain_source_mb;
+                if limit != this.limit_mb {
+                    this.limit_mb = limit;
+                    this.read_for = None;
+                    this.store_changed(cx);
+                }
             }),
         ];
+        let limit_mb = SettingsStore::global(cx)
+            .settings()
+            .large_files
+            .plain_source_mb;
         Self {
             store,
             editor: None,
@@ -151,6 +189,8 @@ impl GitGutter {
             text: Rope::new(),
             version: 0,
             read_for: None,
+            shown: true,
+            limit_mb,
             base: None,
             collections: None,
             marks: Vec::new(),
@@ -182,17 +222,17 @@ impl GitGutter {
         self.text = text;
         self.version += 1;
         self.diff_task = None;
+        // The old marks are for the old text: the editor cannot move them
+        // over a new text. Keep the strip until the new base is known.
+        self.marks.clear();
+        if let Some(collections) = &self.collections {
+            collections.clear(cx);
+        }
         if self.path != path {
             self.path = path;
             self.read_for = None;
             self.base_task = None;
             self.base = None;
-            self.marks.clear();
-            // Keep the strip until the new base is known: a file of the
-            // same repository keeps it.
-            if let Some(collections) = &self.collections {
-                collections.clear(cx);
-            }
         }
         if self.path.is_none() {
             self.no_base(cx);
@@ -208,6 +248,25 @@ impl GitGutter {
         self.text = text;
         self.version += 1;
         self.diff(GUTTER_DIFF_DEBOUNCE, cx);
+    }
+
+    /// Whether the editor shows. A hidden editor (Read mode) reads no base
+    /// and runs no diff; when it shows again, the base is read again and
+    /// the text diffed.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown == shown {
+            return;
+        }
+        self.shown = shown;
+        if shown {
+            self.store_changed(cx);
+            self.diff(Duration::ZERO, cx);
+        } else {
+            self.diff_task = None;
+            self.base_task = None;
+            // A base change while hidden is not seen: read again on show.
+            self.read_for = None;
+        }
     }
 
     /// Whether the editor has the gutter collections (its strip shows).
@@ -241,10 +300,16 @@ impl GitGutter {
         self.diffs_applied
     }
 
+    /// The repository of the file, if the store knows its status.
+    fn repo(&self, cx: &App) -> Option<RepoId> {
+        let path = self.path.as_deref()?;
+        Some(self.store.read(cx).file_status(path)?.0)
+    }
+
     /// The store changed: read the base again if the repository of the
     /// file has a new status.
     fn store_changed(&mut self, cx: &mut Context<Self>) {
-        let (Some(path), Some(_)) = (self.path.clone(), &self.editor) else {
+        let (Some(path), Some(_), true) = (self.path.clone(), &self.editor, self.shown) else {
             return;
         };
         let Some((repo, status)) = self.store.read(cx).file_status(&path) else {
@@ -279,10 +344,18 @@ impl GitGutter {
         }));
     }
 
-    fn base_read(&mut self, base: Option<Arc<str>>, cx: &mut Context<Self>) {
-        let Some(base) = base else {
-            self.no_base(cx);
-            return;
+    fn base_read(&mut self, base: BaseRead, cx: &mut Context<Self>) {
+        let base = match base {
+            BaseRead::Base(base) => base,
+            BaseRead::None => {
+                self.no_base(cx);
+                return;
+            }
+            BaseRead::Failed => {
+                // Read again at the next notify or git folder change.
+                self.read_for = None;
+                return;
+            }
         };
         if self.base.as_ref() == Some(&base) && self.collections.is_some() {
             return;
@@ -313,7 +386,7 @@ impl GitGutter {
     /// Diff the text against the base after `debounce`, on the background
     /// executor. A new call drops the waiting or running one.
     fn diff(&mut self, debounce: Duration, cx: &mut Context<Self>) {
-        let (Some(base), Some(_)) = (self.base.clone(), &self.collections) else {
+        let (Some(base), Some(_), true) = (self.base.clone(), &self.collections, self.shown) else {
             return;
         };
         let version = self.version;
@@ -345,35 +418,45 @@ impl GitGutter {
 }
 
 /// The base of the file at `path`: the index version, else the `HEAD`
-/// version (#125 Q1), decoded as the editor text is. `None` for an
-/// untracked or ignored file, a file over `large_files.plain_source_mb`
-/// (#125 Q2), or an error (logged).
+/// version (#125 Q1), decoded as the editor text is. No base for an
+/// untracked or ignored file, or a file over `large_files.plain_source_mb`
+/// (#125 Q2).
 fn read_base(
     backend: &dyn sprig_git::GitBackend,
     repo: &RepoId,
     status: &RepoStatus,
     path: &Path,
     limits: LargeFileSettings,
-) -> Option<Arc<str>> {
-    let relative = relative_path(repo.root(), path)?;
+) -> BaseRead {
+    let Some(relative) = relative_path(repo.root(), path) else {
+        return BaseRead::None;
+    };
     let untracked = status
         .entries
         .iter()
         .any(|entry| entry.path == relative && entry.kind == EntryKind::Untracked);
     if untracked {
-        return None;
+        return BaseRead::None;
     }
     let max_bytes = u64::from(limits.plain_source_mb) * BYTES_PER_MB;
     let read = |rev| match backend.blob(repo, rev, &relative, max_bytes) {
-        Ok(bytes) => bytes,
-        Err(GitError::TooLarge { .. }) => None,
+        Ok(bytes) => Ok(bytes),
+        Err(GitError::TooLarge { .. }) => Ok(None),
         Err(err) => {
             tracing::warn!(path = %path.display(), "git gutter: {err}");
-            None
+            Err(())
         }
     };
-    let bytes = read(BlobRev::Index).or_else(|| read(BlobRev::Head))?;
-    Some(sprig_document::decode(&bytes).text.into())
+    let bytes = match read(BlobRev::Index) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => match read(BlobRev::Head) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return BaseRead::None,
+            Err(()) => return BaseRead::Failed,
+        },
+        Err(()) => return BaseRead::Failed,
+    };
+    BaseRead::Base(sprig_document::decode(&bytes).text.into())
 }
 
 /// `path` relative to the repository `root`. git gives the real path of

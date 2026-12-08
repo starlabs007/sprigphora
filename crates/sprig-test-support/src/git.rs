@@ -16,8 +16,9 @@ const GIT_DIR: &str = ".git";
 /// `git init` with the usual default branch name.
 pub const FAKE_BRANCH: &str = "main";
 
-/// The subcommand name in the errors of the fake.
+/// The subcommand names in the errors of the fake.
 const STATUS_COMMAND: &str = "status";
+const BLOB_COMMAND: &str = "cat-file";
 
 /// The exit status text of the fake errors: the status of a fatal git
 /// error.
@@ -38,6 +39,8 @@ struct State {
     blob_calls: usize,
     /// When set, the next status call fails with this text.
     fail_next_status: Option<String>,
+    /// When set, the next blob call fails with this text.
+    fail_next_blob: Option<String>,
 }
 
 /// A backend with repositories that tests add by hand. No process runs and
@@ -115,6 +118,11 @@ impl FakeGitBackend {
     /// Make the next [`GitBackend::status`] call fail with `stderr`.
     pub fn fail_next_status(&self, stderr: impl Into<String>) {
         self.lock().fail_next_status = Some(stderr.into());
+    }
+
+    /// Make the next [`GitBackend::blob`] call fail with `stderr`.
+    pub fn fail_next_blob(&self, stderr: impl Into<String>) {
+        self.lock().fail_next_blob = Some(stderr.into());
     }
 
     /// How many times [`GitBackend::status`] was called.
@@ -199,6 +207,13 @@ impl GitBackend for FakeGitBackend {
     ) -> Result<Option<Vec<u8>>, GitError> {
         let mut state = self.lock();
         state.blob_calls += 1;
+        if let Some(stderr) = state.fail_next_blob.take() {
+            return Err(GitError::Failed {
+                command: BLOB_COMMAND,
+                status: FATAL_EXIT_STATUS.into(),
+                stderr,
+            });
+        }
         let Some(bytes) = state
             .repos
             .get(repo)
