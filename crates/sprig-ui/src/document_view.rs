@@ -2049,7 +2049,9 @@ impl DocumentView {
             cx.notify();
         } else if self.preview_on_save(cx) {
             // A large file: the preview updates on save or ⌘R (TDD §11.4).
-            // Drop a parse that waits: it has an old text.
+            // Drop a parse that waits: it has an old text. If it was the
+            // first parse, `first_parse_pending` stays true, so the status
+            // bar shows no word count until save or ⌘R (#133).
             self.parse_task = None;
             self.preview_stale = true;
             cx.notify();

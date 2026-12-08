@@ -199,3 +199,41 @@ fn no_word_count_before_the_first_parse_of_a_large_file(cx: &mut TestAppContext)
         Some(LARGE_FILE_WORDS)
     );
 }
+
+#[gpui::test]
+fn an_edit_before_the_first_parse_keeps_the_word_count_hidden(cx: &mut TestAppContext) {
+    // A large file parses only on save or ⌘R (#74). An edit drops the
+    // first parse, so no count shows until ⌘R: a count would be old text.
+    let large = "word ".repeat(LARGE_FILE_WORDS);
+    let (_settings, flow) = open_with_settings(
+        r#"{ "large_files": { "preview_on_save_mb": 1 } }"#,
+        &[("large.md", &large)],
+        cx,
+    );
+    open_file(&flow, "large.md", cx);
+    let document = cx
+        .read(|cx| flow.view.read(cx).document().cloned())
+        .unwrap();
+    while cx.read(|cx| document.read(cx).document().is_none()) {
+        assert!(cx.executor().tick(), "the load did not end");
+    }
+    // The first frame makes the editor. Edit before the parse runs.
+    frame_only(&flow, cx);
+    let editor = cx
+        .read(|cx| document.read(cx).editor().cloned())
+        .expect("the editor exists");
+    VisualTestContext::from_window(flow.handle, cx).update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            use gpui::EntityInputHandler as _;
+            editor.replace_text_in_range(Some(0..0), "more ", window, cx);
+        });
+    });
+    flow.draw(cx);
+    assert_eq!(cx.read(|cx| document.read(cx).word_count(cx)), None);
+    assert_eq!(status(&flow, cx).words, None);
+    flow.keys("cmd-r", cx);
+    assert_eq!(
+        cx.read(|cx| document.read(cx).word_count(cx)),
+        Some(LARGE_FILE_WORDS + 1)
+    );
+}

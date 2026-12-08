@@ -1937,8 +1937,6 @@ impl WorkspaceView {
         )
     }
 
-    /// The status bar for the active tab (PRD §6): view mode, cursor, word
-    /// count, unsaved state; line endings and encoding on the right.
     /// The values of the status bar items, from the active tab now.
     fn current_status(&self, cx: &App) -> StatusValues {
         let Some(document) = self.active_document.as_ref().map(|d| d.read(cx)) else {
@@ -1980,6 +1978,8 @@ impl WorkspaceView {
         }
     }
 
+    /// The status bar for the active tab (PRD §6): view mode, cursor, word
+    /// count, unsaved state; line endings and encoding on the right.
     fn render_status_bar(&self, status: StatusValues, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let StatusValues {

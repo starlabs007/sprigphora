@@ -1810,7 +1810,9 @@ How it works (M1-04):
   not parsed in the load (#74): it shows first, then the parse runs on the
   background executor. Its result goes to the word count, and to the
   preview when the preview shows. Until that parse ends, the status bar
-  shows no word count (not "0 words", #133). A load that opens in Read or
+  shows no word count (not "0 words", #133). An edit before that parse
+  ends drops the parse, so no word count shows until save or ⌘R: a count
+  then would be for old text. A load that opens in Read or
   Split mode (a reopened tab, a reload) still parses.
 - A load that runs for longer than `LOADING_INDICATOR_DELAY` (150 ms)
   shows a spinner and "Loading…" over the document pane, a spinner in its
