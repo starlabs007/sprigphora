@@ -660,13 +660,14 @@ impl WorkspaceView {
     /// focus goes to the tab: its editor if it shows, else its preview
     /// (#107 Q1).
     pub fn open_at_match(&mut self, path: PathBuf, target: MatchTarget, cx: &mut Context<Self>) {
-        *self.find_memory.borrow_mut() = target.query.clone();
         let Some(document) = self
             .open_tab(path, None, cx)
             .and_then(|id| self.documents.get(&id).cloned())
         else {
             return;
         };
+        // Only when a tab opens: else ⌘G would get a query with no file.
+        *self.find_memory.borrow_mut() = target.query.clone();
         document.update(cx, |document, cx| document.go_to_match(target, cx));
         self.focus_active = true;
         cx.notify();
