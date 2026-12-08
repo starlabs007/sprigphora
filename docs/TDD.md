@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.49 (focus leaves a hidden sidebar §8.4, #115) |
+| Status | Draft v0.50 (focus guard of the workspace window §8.4, #118) |
 | Date | 2026-12-08 |
 | Based on | `docs/PRD.md` v0.21 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1094,6 +1094,15 @@ the left sidebar (`SidebarPanel::Search`, the switch button "Search").
   tree) has the focus, the focus goes to the active tab, else to the
   window (#115), in the same frame rule as a tab that is not active any
   more. A second ⌘B then shows the sidebar again.
+- General focus guard (#118): `gpui_kit::open_window` wraps the
+  workspace view in a `Root` view, so a focus on an element that is gone
+  (it no longer draws, or it belongs to another window) sends keys and
+  menu checks to `Root`, which has none of our actions: keys do nothing
+  and the menu items are disabled. The workspace view listens with
+  `cx.on_focus_lost` (gpui calls it after a frame whose focus path became
+  empty) and focuses the active tab, else the window. The render rules
+  for a hidden tab and a hidden sidebar stay: they move the focus in the
+  same frame.
 - Fields: the query with the options Case, Whole word and Regex in it
   (Lucide icons, the name in the tooltip and the VoiceOver label), and the
   include and exclude fields behind the "…" toggle (#106 Q2). Hidden

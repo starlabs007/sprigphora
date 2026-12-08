@@ -245,6 +245,14 @@ impl WorkspaceView {
                 this.publish_menu_checks(cx);
             }
         });
+        // The focused element is gone (it does not draw any more, or it is
+        // an element of another window): keys and menu checks would go to
+        // the window root, which has none of our actions (#118). Take the
+        // focus back. gpui calls this only after a frame, so no idle work.
+        let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
+            tracing::debug!("focus lost: back to the active tab or the window");
+            this.focus_active_tab(window, cx);
+        });
         // The drop feedback moves to another window: draw again, so that
         // this window shows or hides its overlay.
         let drop_window = cx.observe_global::<ExternalDropWindow>(|_, cx| cx.notify());
@@ -304,7 +312,14 @@ impl WorkspaceView {
             restore_task: None,
             restoring_tabs: None,
             focus_handle,
-            _subscriptions: vec![activation, settings, appearance, bounds, drop_window],
+            _subscriptions: vec![
+                activation,
+                focus_lost,
+                settings,
+                appearance,
+                bounds,
+                drop_window,
+            ],
         };
         // A new window comes to the front.
         this.publish_menu_checks(cx);
@@ -1411,6 +1426,15 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Focus the active tab, else the window itself.
+    fn focus_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_document.clone() {
+            Some(document) => document.update(cx, |d, cx| d.focus(window, cx)),
+            // No tab is left: keep the keys (⌘⇧T) in this window.
+            None => window.focus(&self.focus_handle, cx),
+        }
+    }
+
     /// Whether a panel of the sidebar (file tree or Search) has the focus.
     fn sidebar_contains_focus(&self, window: &Window, cx: &App) -> bool {
         self.file_tree
@@ -2021,11 +2045,7 @@ impl Render for WorkspaceView {
         if (std::mem::take(&mut self.focus_active) || focus_hidden || sidebar_focus_hidden)
             && !quick_open_focused
         {
-            match self.active_document.clone() {
-                Some(document) => document.update(cx, |d, cx| d.focus(window, cx)),
-                // No tab is left: keep the keys (⌘⇧T) in this window.
-                None => window.focus(&self.focus_handle, cx),
-            }
+            self.focus_active_tab(window, cx);
         }
         if std::mem::take(&mut self.reveal_active)
             && let Some(ix) = self.active_tab_index(cx)
