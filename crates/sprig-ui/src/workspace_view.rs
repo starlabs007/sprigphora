@@ -25,7 +25,7 @@ use gpui_kit::assets::IconName;
 use sprig_settings::ModeSwitch;
 use sprig_workspace::{
     ClosedTabs, FsEvent, TabId, TabSession, WindowFrame, WindowSession, Workspace, WorkspaceState,
-    same_file, tab_details,
+    changed_targets, same_file, tab_details,
 };
 
 use crate::{
@@ -459,13 +459,26 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// The sidebar or its panel changed: tell the Search panel if it shows.
+    /// The sidebar or its panel changed: tell the Search panel whether it
+    /// shows.
     fn panel_shown(&mut self, cx: &mut Context<Self>) {
-        if self.sidebar_visible
-            && self.sidebar_panel == SidebarPanel::Search
-            && let Some(panel) = &self.search_panel
+        let visible = self.sidebar_visible && self.sidebar_panel == SidebarPanel::Search;
+        if let Some(panel) = &self.search_panel
+            && panel.read(cx).is_visible() != visible
         {
-            panel.update(cx, |panel, cx| panel.shown(cx));
+            panel.update(cx, |panel, cx| panel.set_visible(visible, cx));
+        }
+    }
+
+    /// The text of `document` changed (an edit, a reload, or a dirty tab
+    /// that closed with no save): the Search panel searches its file again
+    /// (S-3).
+    fn search_text_changed(&self, document: &Entity<DocumentView>, cx: &mut Context<Self>) {
+        let Some(path) = document.read(cx).path().map(Path::to_path_buf) else {
+            return;
+        };
+        if let Some(panel) = &self.search_panel {
+            panel.update(cx, |panel, cx| panel.text_changed(&path, cx));
         }
     }
 
@@ -575,6 +588,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         match event {
+            DocumentEvent::TextChanged => self.search_text_changed(&document, cx),
             // A link in the preview opens another file (M-6).
             DocumentEvent::OpenFile { path, anchor } => {
                 self.open_file(path.clone(), anchor.clone(), cx);
@@ -766,6 +780,13 @@ impl WorkspaceView {
         if let Some(index) = &self.file_index {
             let batch = batch.clone();
             index.update(cx, |index, cx| index.apply_batch(batch, cx));
+        }
+        // After the index got the batch: the panel waits for its update.
+        if let (Some(panel), Some(root)) = (&self.search_panel, &self.root) {
+            let targets = changed_targets(&batch, root);
+            if !targets.is_empty() {
+                panel.update(cx, |panel, cx| panel.files_changed(targets, cx));
+            }
         }
         if let Some(tree) = &self.file_tree {
             tree.update(cx, |tree, cx| tree.apply_batch(batch, cx));
@@ -986,6 +1007,10 @@ impl WorkspaceView {
             path,
             view: document.read(cx).view_state(cx),
         });
+        // The tab's unsaved text goes: the file has its disk text again.
+        if document.read(cx).is_dirty() {
+            self.search_text_changed(&document, cx);
+        }
         self.update_state(cx, |state| state.close(id));
         self.documents.remove(&id);
         if let Some(closed) = closed {

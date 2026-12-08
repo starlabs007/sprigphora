@@ -24,7 +24,7 @@ mod walk;
 mod watch;
 mod workspace;
 
-pub use index::{FileIndex, IGNORE_FILE_NAMES};
+pub use index::{FileIndex, IGNORE_FILE_NAMES, changed_targets};
 pub use notify_watcher::NotifyWatcher;
 pub use session::{
     ClosedWorkspaces, EditorSession, FrameState, MAX_RECENT_FILES, MAX_RECENT_WORKSPACES,

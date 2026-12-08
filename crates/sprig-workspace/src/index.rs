@@ -87,6 +87,16 @@ impl FileIndex {
     }
 }
 
+/// The paths whose files `batch` can change, the paths that the index walks
+/// again: full paths of files and folders below `root`, or only `root` if
+/// the batch can change any file (a changed `.git/info/exclude`, a root
+/// ignore file). A changed ignore file gives its folder. Never-shown paths
+/// are left out. Empty if the batch changes nothing in the workspace.
+/// Workspace search uses it to search the changed files again (S-3).
+pub fn changed_targets(batch: &[FsEvent], root: &Path) -> Vec<PathBuf> {
+    targets(batch, root)
+}
+
 /// The paths to walk again for `batch`: full paths below `root` (or `root`
 /// itself for a full walk).
 fn targets(batch: &[FsEvent], root: &Path) -> Vec<PathBuf> {

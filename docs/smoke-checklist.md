@@ -99,6 +99,8 @@ release" part before each release.
 | 8.4 | Type in a file (do not save), then search a word that you typed. | The unsaved text is found. |
 | 8.5 | Click a result with the trackpad: once for a tab in Read mode, once for a tab in Split mode, once for a file with no tab. | The tab keeps its mode. In Split, the find bar shows the query, all matches are marked, and the clicked match has the stronger mark and is selected; the focus is in the editor. In Read mode no bar shows. The preview shows the block of the match at the top. A file with no tab opens in a new tab. |
 | 8.6 | After 8.5, press ⌘G. | The next match in the same file is selected. |
+| 8.7 | With results in the list, change a file with matches in another editor and save it; then delete a file with matches in Finder. | Only the group of that file changes; the deleted file's group goes. The counts in the summary line follow. |
+| 8.8 | Hide the sidebar (⌘B), change a file with matches in another editor, then show the sidebar. | The results update when the panel shows. |
 
 ## Before release
 

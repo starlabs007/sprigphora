@@ -97,7 +97,11 @@ impl FileIndexModel {
 
     fn next_batch(&mut self, cx: &mut Context<Self>) {
         let (Some(batch), Some(index)) = (self.pending.pop_front(), self.index.clone()) else {
-            self.task = None;
+            // Tell the observers that the index is current now, also if the
+            // batches changed nothing: the Search panel waits for it (S-3).
+            if self.task.take().is_some() {
+                cx.notify();
+            }
             return;
         };
         let root = self.root.clone();
