@@ -22,6 +22,8 @@ use sprig_ui::{
     layout, strings,
 };
 
+use sprig_settings::OpenOutsideWorkspace;
+
 use crate::{keymap, session};
 
 /// Default window size (width, height) in points. Used only when there is
@@ -234,7 +236,8 @@ fn open_when_ready(task: Task<io::Result<()>>, path: PathBuf, cx: &mut App) {
                 if !SettingsStore::global(cx).is_watching() {
                     SettingsStore::watch(cx);
                 }
-                open_paths_for(vec![path], cx.active_window(), cx);
+                // Not in a workspace window: see `open_settings_file`.
+                open_paths(vec![path], cx);
             }
             Err(err) => {
                 tracing::error!(path = %path.display(), "cannot make the settings file: {err}");
@@ -370,15 +373,17 @@ fn prompt_for_files(cx: &mut App) {
 }
 
 /// Open each path (F-1, W-1): the folders as workspaces (see
-/// [`open_folders`]), then the files as tabs (see [`open_file`]). A path
-/// that does not exist is skipped (log only).
+/// [`open_folders`]), then the files as tabs (see [`open_file_by_setting`]).
+/// A path that does not exist is skipped (log only).
 pub fn open_paths(paths: Vec<PathBuf>, cx: &mut App) {
     open_paths_for(paths, None, cx);
 }
 
 /// As [`open_paths`], with `target` as the window to use first (the window
-/// of a drop). The files that open in no workspace go to one window.
+/// of a drop). The files that open in no workspace go to one window. The
+/// app's own settings files do not: see [`open_settings_file`].
 fn open_paths_for(paths: Vec<PathBuf>, target: Option<AnyWindowHandle>, cx: &mut App) {
+    let outside = open_outside_workspace(cx);
     let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) = paths
         .into_iter()
         .filter_map(|path| match fs::canonicalize(&path) {
@@ -393,10 +398,21 @@ fn open_paths_for(paths: Vec<PathBuf>, target: Option<AnyWindowHandle>, cx: &mut
     open_folders_for(folders, target, cx);
     let mut file_target = target;
     for file in files {
-        if let Some(handle) = open_file(file, file_target, cx) {
+        if is_settings_file(&file, cx) {
+            open_settings_file(file, cx);
+        } else if let Some(handle) = open_file_by_setting(file, file_target, outside, cx) {
             file_target = Some(handle);
         }
     }
+}
+
+/// The `files.open_outside_workspace` setting. It is read at each open, so
+/// a change applies with no restart.
+fn open_outside_workspace(cx: &App) -> OpenOutsideWorkspace {
+    SettingsStore::global(cx)
+        .settings()
+        .files
+        .open_outside_workspace
 }
 
 /// The file paths of `file://` URLs from macOS (Finder "Open With",
@@ -517,8 +533,12 @@ fn open_recent(path: PathBuf, folder: bool, cx: &mut App) {
         let found = check.await;
         cx.update(|cx| match found {
             Some(found) if folder => open_folder(found, None, cx),
+            Some(found) if is_settings_file(&found, cx) => {
+                open_settings_file(found, cx);
+            }
             Some(found) => {
-                open_file(found, None, cx);
+                let outside = open_outside_workspace(cx);
+                open_file_by_setting(found, None, outside, cx);
             }
             None => {
                 RecentItems::remove(&path, cx);
@@ -542,6 +562,81 @@ fn open_recent(path: PathBuf, folder: bool, cx: &mut App) {
     .detach();
 }
 
+/// Open the file at `path` (canonical) in a tab (F-1). If no open workspace
+/// holds it and `outside` is [`OpenOutsideWorkspace::ParentFolder`], its
+/// parent folder opens first as a workspace, by the rule of Open Folder
+/// (see [`open_folder`], W-1), so the file opens in that window (#89).
+/// Else see [`open_file`].
+///
+/// A file directly in the disk root opens only as a tab: the root as a
+/// workspace would make the tree and Quick Open walk the whole disk.
+fn open_file_by_setting(
+    path: PathBuf,
+    target: Option<AnyWindowHandle>,
+    outside: OpenOutsideWorkspace,
+    cx: &mut App,
+) -> Option<AnyWindowHandle> {
+    if outside == OpenOutsideWorkspace::ParentFolder
+        && workspace_holder(&path, &live_workspaces(cx), cx).is_none()
+        && let Some(parent) = parent_workspace(&path)
+    {
+        open_folder(parent.to_path_buf(), target, cx);
+    }
+    open_file(path, target, cx)
+}
+
+/// `true` if `path` (canonical) is `settings.json` or the Default Settings
+/// file (see [`AppPaths`]).
+fn is_settings_file(path: &Path, cx: &App) -> bool {
+    let paths = cx.global::<AppPaths>();
+    [&paths.settings, &paths.default_settings]
+        .into_iter()
+        .flatten()
+        .any(|own| fs::canonicalize(own).is_ok_and(|own| own == path))
+}
+
+/// Open the app's own settings file at `path` (canonical) in a tab of a
+/// window with no folder (the active one first), else of a new window with
+/// the sidebar hidden. This is so for all ways to open it, and for all
+/// values of `files.open_outside_workspace` (#89): the settings are not a
+/// file of a workspace. Returns the window of the tab.
+fn open_settings_file(path: PathBuf, cx: &mut App) -> Option<AnyWindowHandle> {
+    let active = cx.active_window();
+    let loose = live_workspaces(cx)
+        .into_iter()
+        .filter(|(_, view)| view.read(cx).root().is_none())
+        .min_by_key(|(handle, _)| Some(*handle) != active);
+    let (handle, view) = match loose {
+        Some(loose) => loose,
+        None => open_loose_window(cx)?,
+    };
+    open_in_window(path, handle, view, cx)
+}
+
+/// The folder that `parent_folder` opens for the file at `path`: its parent,
+/// but not the disk root (see [`open_file_by_setting`]).
+pub(crate) fn parent_workspace(path: &Path) -> Option<&Path> {
+    path.parent().filter(|parent| parent.parent().is_some())
+}
+
+/// The window whose workspace holds `path`: the deepest root, if more than
+/// one does.
+fn workspace_holder(
+    path: &Path,
+    windows: &[(AnyWindowHandle, Entity<WorkspaceView>)],
+    cx: &App,
+) -> Option<(AnyWindowHandle, Entity<WorkspaceView>)> {
+    windows
+        .iter()
+        .filter_map(|(handle, view)| {
+            let root = view.read(cx).root()?;
+            path.starts_with(root)
+                .then(|| (root.components().count(), *handle, view.clone()))
+        })
+        .max_by_key(|(depth, _, _)| *depth)
+        .map(|(_, handle, view)| (handle, view))
+}
+
 /// Open the file at `path` (canonical) in a tab (F-1, #57 Q1): in the
 /// window whose workspace holds it (the deepest one), else in `target`,
 /// else in the front window; the file tree does not change. With no window,
@@ -553,16 +648,7 @@ pub fn open_file(
     cx: &mut App,
 ) -> Option<AnyWindowHandle> {
     let windows = live_workspaces(cx);
-    let holder = windows
-        .iter()
-        .filter_map(|(handle, view)| {
-            let root = view.read(cx).root()?;
-            path.starts_with(root)
-                .then(|| (root.components().count(), *handle, view.clone()))
-        })
-        .max_by_key(|(depth, _, _)| *depth)
-        .map(|(_, handle, view)| (handle, view));
-    let chosen = holder
+    let chosen = workspace_holder(&path, &windows, cx)
         .or_else(|| {
             windows
                 .iter()
@@ -572,12 +658,27 @@ pub fn open_file(
         .or_else(|| front_window(&windows, cx));
     let (handle, view) = match chosen {
         Some(chosen) => chosen,
-        None => {
-            let (handle, view) = open_workspace_window(None, cx)?;
-            view.update(cx, |view, cx| view.set_sidebar_visible(false, cx));
-            (handle, view)
-        }
+        None => open_loose_window(cx)?,
     };
+    open_in_window(path, handle, view, cx)
+}
+
+/// Open a new window with no folder, for files alone: its sidebar is
+/// hidden.
+fn open_loose_window(cx: &mut App) -> Option<(AnyWindowHandle, Entity<WorkspaceView>)> {
+    let (handle, view) = open_workspace_window(None, cx)?;
+    view.update(cx, |view, cx| view.set_sidebar_visible(false, cx));
+    Some((handle, view))
+}
+
+/// Open the file at `path` (canonical) in a tab of the window `handle`
+/// (with `view`), and activate the window. Returns the window.
+fn open_in_window(
+    path: PathBuf,
+    handle: AnyWindowHandle,
+    view: Entity<WorkspaceView>,
+    cx: &mut App,
+) -> Option<AnyWindowHandle> {
     let result = handle.update(cx, |_, window, cx| {
         window.activate_window();
         view.update(cx, |view, cx| view.open_file(path, None, cx));

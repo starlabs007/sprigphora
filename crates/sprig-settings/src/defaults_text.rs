@@ -32,6 +32,8 @@ pub fn default_settings_text() -> String {
         serde_json::to_string(&defaults.ui.mode_switch).expect("an enum value serializes");
     let default_mode =
         serde_json::to_string(&defaults.view.default_mode).expect("an enum value serializes");
+    let open_outside_workspace = serde_json::to_string(&defaults.files.open_outside_workspace)
+        .expect("an enum value serializes");
     let font_min = FONT_SIZE_RANGE.start();
     let font_max = FONT_SIZE_RANGE.end();
     let width_min = CONTENT_WIDTH_RANGE.start();
@@ -106,6 +108,15 @@ pub fn default_settings_text() -> String {
     // Above this size, the editor colors only the blocks (headings,
     // quotes, lists), not the text styles in a line.
     "plain_source_mb": {DEFAULT_PLAIN_SOURCE_MB}
+  }},
+
+  // How files open.
+  "files": {{
+    // A file that is not in an open workspace folder (from Finder, the
+    // Dock, a drop, the command line, File > Open or Open Recent):
+    // "tab" (open only the file, in the front window), or "parent_folder"
+    // (open the folder of the file as a workspace, and the file in it).
+    "open_outside_workspace": {open_outside_workspace}
   }}
 }}
 "#
