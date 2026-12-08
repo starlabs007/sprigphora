@@ -87,11 +87,22 @@ release" part before each release.
 | 6.4 | Open a 10 MB file. | The file opens in Source mode with the large-file notice. The loading indicator shows only for a load over 150 ms (a 10 MB file loads in about 90 ms on Apple silicon, so it can be too fast to see; a gpui test covers the indicator). |
 | 6.5 | Open a file with remote images (needs the internet). | Placeholders, then the images. |
 
+## M2
+
+### Search panel (S-1 to S-3)
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 8.1 | Open a large repo (for example this repo with `target/`). Press ⌘⇧F and type a common word. | The first results show at once; the list grows with no jump and does not scroll by itself. `target/` is not searched. |
+| 8.2 | Select a word in the editor, press ⌘⇧F. | The word is in the field and the search runs. |
+| 8.3 | Put the pointer on the option buttons and the "…" button. | The tooltips show. |
+| 8.4 | Type in a file (do not save), then search a word that you typed. | The unsaved text is found. |
+
 ## Before release
 
 | # | Check |
 | --- | --- |
-| 7.1 | VoiceOver reads the labels of the buttons, tabs, tree rows and panes. |
+| 7.1 | VoiceOver reads the labels of the buttons, tabs, tree rows and panes, and of the Search panel fields, options and result list. |
 | 7.2 | Reduce motion and Increase contrast (System Settings ▸ Accessibility ▸ Display) apply. |
 | 7.3 | Git push and pull with an SSH remote and an HTTPS remote (M4). |
 | 7.4 | First start on a Mac without the Command Line Tools. |

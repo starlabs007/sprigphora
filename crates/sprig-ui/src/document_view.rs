@@ -870,19 +870,24 @@ impl DocumentView {
     /// - the selection is a match of the last query: find selects its
     ///   matches, so ⌘F after ⌘G or Esc keeps a regex query.
     fn selection_for_find(&self, window: &Window, cx: &App) -> Option<String> {
+        let text = self.selected_line_text(window, cx)?;
+        let last_query = self.find_memory.borrow().clone();
+        let is_match = matches!(Matcher::new(&last_query), Ok(Some(matcher))
+            if matcher.find_all(&text).as_slice() == std::slice::from_ref(&(0..text.len())));
+        (!is_match).then_some(text)
+    }
+
+    /// The selected editor text, if the editor shows, has the focus and has
+    /// a selection on one line: the text for the find field (⌘F) and the
+    /// Search panel (⌘⇧F).
+    pub fn selected_line_text(&self, window: &Window, cx: &App) -> Option<String> {
         let editor = self.editor.as_ref().filter(|_| self.mode.shows_editor())?;
         let editor = editor.read(cx);
         if !editor.focus_handle(cx).is_focused(window) {
             return None;
         }
         let text = editor.selected_text().to_string();
-        if text.is_empty() || text.contains('\n') {
-            return None;
-        }
-        let last_query = self.find_memory.borrow().clone();
-        let is_match = matches!(Matcher::new(&last_query), Ok(Some(matcher))
-            if matcher.find_all(&text).as_slice() == std::slice::from_ref(&(0..text.len())));
-        (!is_match).then_some(text)
+        (!text.is_empty() && !text.contains('\n')).then_some(text)
     }
 
     /// Close the find bar and focus the editor (Esc). The buffer does not

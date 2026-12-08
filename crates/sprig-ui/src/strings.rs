@@ -108,6 +108,8 @@ pub const MENU_FIND_AND_REPLACE: &str = "Find and Replace…";
 pub const MENU_FIND_NEXT: &str = "Find Next";
 /// Edit ▸ Find: go to the previous match (⌘⇧G).
 pub const MENU_FIND_PREVIOUS: &str = "Find Previous";
+/// Edit ▸ Find: show the Search panel (⌘⇧F, S-1).
+pub const MENU_SEARCH_WORKSPACE: &str = "Search Workspace…";
 
 /// View menu: Toggle Sidebar.
 pub const MENU_TOGGLE_SIDEBAR: &str = "Toggle Sidebar";
@@ -152,6 +154,8 @@ pub const DROP_TIP: &str = "Or drop a folder or files on this window.";
 
 /// Sidebar panel switch: the Files panel (file tree, M0-05).
 pub const PANEL_FILES: &str = "Files";
+/// Sidebar panel switch: the Search panel (S-1, M2-02).
+pub const PANEL_SEARCH: &str = "Search";
 
 /// File tree: hint text in the empty filter field.
 pub const FILTER_PLACEHOLDER: &str = "Filter files";
@@ -575,9 +579,93 @@ pub fn find_count(current: Option<usize>, total: usize) -> String {
     }
 }
 
+// Search panel (S-1 to S-3, M2-02).
+
+/// Search panel: placeholder and VoiceOver label of the query field.
+pub const SEARCH_PLACEHOLDER: &str = "Search";
+/// Search panel: placeholder and VoiceOver label of the include field.
+pub const SEARCH_INCLUDE_PLACEHOLDER: &str = "Files to include (e.g. *.md, docs/)";
+/// Search panel: placeholder and VoiceOver label of the exclude field.
+pub const SEARCH_EXCLUDE_PLACEHOLDER: &str = "Files to exclude";
+/// Search panel: tooltip of the button that shows or hides the include
+/// and exclude fields (#106 Q2).
+pub const SEARCH_TOGGLE_FILTERS: &str = "Show or Hide File Filters";
+/// Search panel: VoiceOver label of the result list.
+pub const SEARCH_RESULTS_LABEL: &str = "Search results";
+/// Search panel: the search runs, or waits for the file list.
+pub const SEARCH_SEARCHING: &str = "Searching…";
+/// Search panel: the search found nothing.
+pub const SEARCH_NO_RESULTS: &str = "No results";
+/// Search panel: a filter is on while the filter fields are hidden
+/// (#106 Q2).
+pub const SEARCH_FILTERS_ON: &str = "File filters are on";
+/// Search panel: a glob of the include or exclude field is not valid.
+pub const SEARCH_BAD_GLOB: &str = "Invalid file filter";
+
+/// Search panel summary: `N results in M files`.
+pub fn search_results(matches: usize, files: usize) -> String {
+    let results = plural(matches, "result", "results");
+    let in_files = plural(files, "file", "files");
+    format!("{results} in {in_files}")
+}
+
+/// Search panel summary: the search stopped at the match limit (#105 Q2).
+pub fn search_limit_reached(limit: usize) -> String {
+    format!("Stopped at {}: refine the search", group_digits(limit))
+}
+
+/// Search panel summary: files that were not searched, with the reasons in
+/// the tooltip.
+pub fn search_skipped(count: usize) -> String {
+    format!("{} skipped", plural(count, "file", "files"))
+}
+
+/// Search panel: tooltip of the skipped files note.
+pub fn search_skipped_tooltip(binary: usize, large: usize, unreadable: usize) -> String {
+    let large_reason = format!(
+        "larger than {} MB",
+        sprig_search::MAX_SEARCH_FILE_BYTES / BYTES_PER_MB
+    );
+    [
+        (binary, "binary"),
+        (large, large_reason.as_str()),
+        (unreadable, "not readable"),
+    ]
+    .iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, reason)| format!("{}: {reason}", group_digits(*count)))
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+/// Bytes in a megabyte (MiB), for the file size limit in the tooltip.
+const BYTES_PER_MB: u64 = 1024 * 1024;
+
+/// `1 file`, `2 files`, `1,204 files`.
+fn plural(count: usize, one: &str, many: &str) -> String {
+    let word = if count == 1 { one } else { many };
+    format!("{} {word}", group_digits(count))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_summary_texts() {
+        assert_eq!(search_results(1, 1), "1 result in 1 file");
+        assert_eq!(search_results(1_204, 3), "1,204 results in 3 files");
+        assert_eq!(
+            search_limit_reached(20_000),
+            "Stopped at 20,000: refine the search"
+        );
+        assert_eq!(search_skipped(2), "2 files skipped");
+        assert_eq!(
+            search_skipped_tooltip(1, 0, 2),
+            "1: binary\n2: not readable"
+        );
+        assert_eq!(search_skipped_tooltip(0, 3, 0), "3: larger than 20 MB");
+    }
 
     #[test]
     fn word_count_groups_digits() {

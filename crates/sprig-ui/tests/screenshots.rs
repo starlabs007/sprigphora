@@ -20,7 +20,7 @@ use gpui_kit::{
     WindowOptions, px, size,
 };
 use sprig_test_support::golden;
-use sprig_ui::{SettingsStore, ThemeStore, ViewMode, WorkspaceView};
+use sprig_ui::{SettingsStore, SidebarPanel, ThemeStore, ViewMode, WorkspaceView};
 
 /// Window width in points. The test window has a scale factor of 2, so the
 /// image is twice as large in pixels. With the sidebar, the content is
@@ -34,6 +34,20 @@ const WINDOW_HEIGHT: f32 = 1800.;
 /// start of the fixture, down to the code fence (M-8: colored code in both
 /// panes); the Read mode goldens cover every block.
 const SPLIT_WINDOW_HEIGHT: f32 = 1300.;
+
+/// Window height of the Search panel golden: the panel with its results
+/// is at the top of the sidebar.
+const SEARCH_WINDOW_HEIGHT: f32 = 600.;
+
+/// The query of the Search panel golden: it is in both fixture files.
+const SEARCH_QUERY: &str = "link";
+
+/// How long the Search panel golden sleeps between two looks at the
+/// search, which runs on its own threads.
+const SEARCH_WAIT_STEP: Duration = Duration::from_millis(5);
+
+/// Most looks before the Search panel golden gives up (10 s in all).
+const SEARCH_MAX_WAIT_STEPS: usize = 2_000;
 
 /// Rounds of "run tasks, move the fake clock, draw" before the capture: the
 /// file load, the image decode and the font list each need a round.
@@ -150,6 +164,58 @@ fn capture(
     Ok(image)
 }
 
+/// The Search panel (M2-02) with the results of [`SEARCH_QUERY`], in the
+/// light theme, next to the fixture document in Read mode.
+fn capture_search(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<image::RgbaImage> {
+    let root = root.to_path_buf();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: Default::default(),
+            size: size(px(WINDOW_WIDTH), px(SEARCH_WINDOW_HEIGHT)),
+        })),
+        focus: false,
+        show: false,
+        ..Default::default()
+    };
+    let (handle, view) = cx.update(|cx| {
+        let root = root.clone();
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| WorkspaceView::new(Some(root), window, cx))
+        })
+    })?;
+    let handle: AnyWindowHandle = handle;
+    cx.run_until_parked();
+    cx.update(|cx| ThemeStore::system_appearance_changed(WindowAppearance::Light, cx));
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.open_file(root.join(FIXTURE_FILE), None, cx);
+            view.show_sidebar_panel(SidebarPanel::Search, cx);
+        })
+    });
+    settle(cx, handle)?;
+    let panel = cx
+        .update(|cx| view.read(cx).search_panel().cloned())
+        .ok_or_else(|| anyhow::anyhow!("no Search panel"))?;
+    cx.update_window(handle, |_, window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.set_literal_query(SEARCH_QUERY, window, cx)
+        });
+    })?;
+    for _ in 0..SEARCH_MAX_WAIT_STEPS {
+        settle(cx, handle)?;
+        if !cx.update(|cx| panel.read(cx).is_busy()) {
+            break;
+        }
+        std::thread::sleep(SEARCH_WAIT_STEP);
+    }
+    if cx.update(|cx| panel.read(cx).is_busy()) {
+        anyhow::bail!("the search did not end");
+    }
+    let image = cx.capture_screenshot(handle)?;
+    cx.update_window(handle, |_, window, _| window.remove_window())?;
+    Ok(image)
+}
+
 fn main() -> ExitCode {
     let golden_dir = repo_path("fixtures/golden");
     let out_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("screenshots");
@@ -216,6 +282,17 @@ fn main() -> ExitCode {
                 println!("screenshot {name} ... FAILED\n  {err}");
                 failed = true;
             }
+        }
+    }
+    let name = "search-panel-light";
+    let result = capture_search(&mut cx, &root)
+        .map_err(|err| format!("{name}: {err:#}"))
+        .and_then(|image| golden::check(&golden_dir, &out_dir, name, &image));
+    match result {
+        Ok(()) => println!("screenshot {name} ... ok"),
+        Err(err) => {
+            println!("screenshot {name} ... FAILED\n  {err}");
+            failed = true;
         }
     }
     if failed {

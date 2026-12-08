@@ -16,10 +16,11 @@ use sprig_ui::{
         About, ClearRecentItems, CloseTab, CloseWindow, CycleViewMode, Find, FindAndReplace,
         FindNext, FindPrevious, Hide, HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFile,
         OpenFolder, OpenRecentFile, OpenRecentWorkspace, OpenSettings, PreviousTab, QuickOpen,
-        Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs, SetHeading,
-        ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides, ToggleBold, ToggleBulletList,
-        ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote,
-        ToggleScrollSync, ToggleSidebar, ToggleTaskList, Zoom, ZoomIn, ZoomOut,
+        Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs,
+        SearchWorkspace, SetHeading, ShowAll, ShowDefaultSettings, ShowHelp, SwapSplitSides,
+        ToggleBold, ToggleBulletList, ToggleFullScreen, ToggleInlineCode, ToggleItalic,
+        ToggleNumberedList, ToggleQuote, ToggleScrollSync, ToggleSidebar, ToggleTaskList, Zoom,
+        ZoomIn, ZoomOut,
     },
     strings,
 };
@@ -81,6 +82,9 @@ pub fn set_menus(cx: &mut App) {
                 MenuItem::action(strings::MENU_FIND_AND_REPLACE, FindAndReplace),
                 MenuItem::action(strings::MENU_FIND_NEXT, FindNext),
                 MenuItem::action(strings::MENU_FIND_PREVIOUS, FindPrevious),
+                MenuItem::separator(),
+                // S-1: enabled when a folder is open.
+                MenuItem::action(strings::MENU_SEARCH_WORKSPACE, SearchWorkspace),
             ])),
         ]),
         // The editor pane handles these (E-10): enabled when the editor

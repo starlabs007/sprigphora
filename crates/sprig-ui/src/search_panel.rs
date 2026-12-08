@@ -1,0 +1,1123 @@
+//! The Search panel of the left sidebar (S-1 to S-3, M2-02, issue #106,
+//! TDD §8.4).
+//!
+//! [`SearchPanel`] has the query field with the options Case, Whole word
+//! and Regex, the include and exclude fields behind a toggle (#106 Q2), a
+//! summary line and the result list. It runs [`sprig_search::search`] on
+//! the workspace of its window:
+//!
+//! - The file list is the [`FileIndexModel`] of the window. While the
+//!   first walk runs, the search waits for it.
+//! - Open tabs with unsaved changes are searched from their text
+//!   ([`OpenTexts`], #105 Q1).
+//! - A query change starts the search after [`SEARCH_DEBOUNCE`] with no
+//!   key; ⏎, an option or a filter toggle starts it at once (#106 Q1).
+//!   A new search stops the old one and drops its results.
+//! - The results stream in: the engine threads put them in an inbox, and a
+//!   task on the UI thread moves them to the list once per
+//!   [`SEARCH_RESULTS_INTERVAL`]. The list does not scroll by itself.
+//!
+//! The panel only reads files (F-11).
+
+use std::{
+    collections::HashMap,
+    ops::Range,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
+};
+use gpui_component::{
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    tooltip::Tooltip,
+    v_flex,
+};
+use gpui_kit::assets::IconName;
+use sprig_document::find::{FindQuery, Matcher, literal_query};
+use sprig_search::{
+    FileMatches, LineMatch, MAX_SEARCH_MATCHES, SearchError, SearchEvent, SearchHandle,
+    SearchQuery, SearchRequest, SearchSummary, file_name_start,
+};
+use sprig_workspace::SearchSession;
+
+use crate::{
+    actions::{
+        CollapseSelected, ExpandSelected, FocusSearchField, FocusSearchResults, OpenSelected,
+        SelectNext, SelectPrevious,
+    },
+    assets::icons,
+    find_bar::{FindOption, MATCH_FILL_OPACITY},
+    layout,
+    quick_open::FileIndexModel,
+    strings,
+};
+
+/// The key context of the panel.
+pub const KEY_CONTEXT: &str = "SearchPanel";
+
+/// The key context around the query field.
+const QUERY_CONTEXT: &str = "SearchQuery";
+
+/// The key context of the query field, for ↓. The text input binds the
+/// arrow keys in its own context, so a binding must name the field to come
+/// first.
+pub const FIELD_KEY_CONTEXT: &str = "SearchQuery > Input";
+
+/// The key context of the result list: ↑ ↓ ← → ⏎ Esc.
+pub const RESULTS_KEY_CONTEXT: &str = "SearchResults";
+
+/// The time with no key in a field before the search starts (#106 Q1).
+pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(200);
+
+/// How often the panel takes the new results from the engine: one frame
+/// at 60 Hz. One list update per frame, also for 20,000 matches; and no
+/// wake-up of the UI thread from a search thread.
+pub const SEARCH_RESULTS_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Characters before the first match that a result row keeps. The sidebar
+/// is narrow: a match far into the line would be cut off on the right.
+pub const ROW_CHARS_BEFORE_MATCH: usize = 24;
+
+/// The mark before a line text that was cut at its start.
+const CUT_MARK: &str = "…";
+
+/// The dirty tabs of the window: their text by path relative to the
+/// workspace root, `"\n"` line endings (a document snapshot).
+pub type OpenTexts = Rc<dyn Fn(&App) -> HashMap<PathBuf, Arc<str>>>;
+
+/// What the panel asks the workspace view to do.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum SearchPanelEvent {
+    /// Open the file of a result (⏎ or a click on a line row). Selecting the
+    /// match in it is M2-03.
+    Open {
+        /// The full path of the file.
+        path: PathBuf,
+        /// The line number, from 1.
+        line: usize,
+        /// The first match of the line, as byte offsets from the line start
+        /// in the document text.
+        range: Range<usize>,
+    },
+    /// The query, an option or a filter changed: the session must be saved.
+    SessionChanged,
+}
+
+/// A row of the result list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ResultRow {
+    /// The file at this index in the results.
+    File(usize),
+    /// A line of a file: the file index, then the line index in it.
+    Line(usize, usize),
+}
+
+/// Where the search is.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum SearchStatus {
+    /// No query.
+    Idle,
+    /// The file list is not ready yet: the search starts when it is.
+    Waiting,
+    /// The search runs.
+    Running,
+    /// The search is at its end.
+    Done(SearchSummary),
+    /// The regex or a glob is not valid: no search runs.
+    Error {
+        /// The message of the error.
+        message: String,
+        /// The error is in a glob, not in the query.
+        glob: bool,
+    },
+}
+
+/// The results of one file, with the texts of its row.
+struct FileResult {
+    matches: FileMatches,
+    name: SharedString,
+    /// The folder, relative to the root. Empty in the root.
+    folder: SharedString,
+    count: SharedString,
+    collapsed: bool,
+}
+
+impl FileResult {
+    fn new(matches: FileMatches) -> Self {
+        let text = matches.path.to_string_lossy().into_owned();
+        let name_start = file_name_start(&matches.path);
+        Self {
+            name: text[name_start..].to_string().into(),
+            // The folder without the separator after it.
+            folder: text[..name_start.saturating_sub(1)].to_string().into(),
+            count: matches.match_count().to_string().into(),
+            matches,
+            collapsed: false,
+        }
+    }
+}
+
+/// The Search panel of a workspace window.
+pub struct SearchPanel {
+    root: PathBuf,
+    index: Entity<FileIndexModel>,
+    open_texts: OpenTexts,
+    query_input: Entity<InputState>,
+    include_input: Entity<InputState>,
+    exclude_input: Entity<InputState>,
+    query: SearchQuery,
+    filters_shown: bool,
+    files: Vec<FileResult>,
+    rows: Vec<ResultRow>,
+    selected: Option<usize>,
+    status: SearchStatus,
+    /// The running search. Dropping it stops the search.
+    handle: Option<SearchHandle>,
+    /// Takes the results of the running search to the list.
+    stream_task: Option<Task<()>>,
+    /// Starts the search after the debounce.
+    debounce_task: Option<Task<()>>,
+    /// A restored query that has not run yet: it runs when the panel shows
+    /// (#106 Q3).
+    stale: bool,
+    /// The searches that started (the engine ran), for tests.
+    searches_started: u64,
+    list_focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<SearchPanelEvent> for SearchPanel {}
+
+impl Focusable for SearchPanel {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.query_input.focus_handle(cx)
+    }
+}
+
+impl SearchPanel {
+    /// A panel for the workspace `root` (canonical) with its file index.
+    pub fn new(
+        root: PathBuf,
+        index: Entity<FileIndexModel>,
+        open_texts: OpenTexts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input = |placeholder: &'static str, cx: &mut Context<Self>| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+        };
+        let query_input = input(strings::SEARCH_PLACEHOLDER, cx);
+        let include_input = input(strings::SEARCH_INCLUDE_PLACEHOLDER, cx);
+        let exclude_input = input(strings::SEARCH_EXCLUDE_PLACEHOLDER, cx);
+        let subscriptions = vec![
+            cx.subscribe_in(&query_input, window, Self::on_input_event),
+            cx.subscribe_in(&include_input, window, Self::on_input_event),
+            cx.subscribe_in(&exclude_input, window, Self::on_input_event),
+            // A search that waits for the file list starts when it is ready.
+            cx.observe(&index, |this, _, cx| {
+                if this.status == SearchStatus::Waiting {
+                    this.start_search(cx);
+                }
+            }),
+        ];
+        Self {
+            root,
+            index,
+            open_texts,
+            query_input,
+            include_input,
+            exclude_input,
+            query: SearchQuery::default(),
+            filters_shown: false,
+            files: Vec::new(),
+            rows: Vec::new(),
+            selected: None,
+            status: SearchStatus::Idle,
+            handle: None,
+            stream_task: None,
+            debounce_task: None,
+            stale: false,
+            searches_started: 0,
+            list_focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The query field.
+    pub fn query_input(&self) -> &Entity<InputState> {
+        &self.query_input
+    }
+
+    /// The include field.
+    pub fn include_input(&self) -> &Entity<InputState> {
+        &self.include_input
+    }
+
+    /// The exclude field.
+    pub fn exclude_input(&self) -> &Entity<InputState> {
+        &self.exclude_input
+    }
+
+    /// The query, the options and the filters.
+    pub fn query(&self) -> &SearchQuery {
+        &self.query
+    }
+
+    /// Whether the include and exclude fields show.
+    pub fn filters_shown(&self) -> bool {
+        self.filters_shown
+    }
+
+    /// Where the search is.
+    pub fn status(&self) -> &SearchStatus {
+        &self.status
+    }
+
+    /// Whether a search runs or waits to start (the debounce or the file
+    /// list).
+    pub fn is_busy(&self) -> bool {
+        self.debounce_task.is_some()
+            || matches!(self.status, SearchStatus::Running | SearchStatus::Waiting)
+    }
+
+    /// How many searches started (the engine ran) since the panel was made.
+    pub fn searches_started(&self) -> u64 {
+        self.searches_started
+    }
+
+    /// The paths (relative to the root) of the files with results, in order.
+    pub fn result_files(&self) -> Vec<&Path> {
+        self.files
+            .iter()
+            .map(|f| f.matches.path.as_path())
+            .collect()
+    }
+
+    /// The matches of each file with results, in order.
+    pub fn results(&self) -> Vec<&FileMatches> {
+        self.files.iter().map(|f| &f.matches).collect()
+    }
+
+    /// The rows of the result list, as they show.
+    pub fn rows(&self) -> &[ResultRow] {
+        &self.rows
+    }
+
+    /// The index of the selected row.
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// Whether the result list has the focus.
+    pub fn results_focused(&self, window: &Window) -> bool {
+        self.list_focus.is_focused(window)
+    }
+
+    /// The summary line, as it shows.
+    pub fn summary(&self) -> Option<String> {
+        match &self.status {
+            SearchStatus::Idle => None,
+            SearchStatus::Waiting | SearchStatus::Running => {
+                Some(strings::SEARCH_SEARCHING.to_string())
+            }
+            SearchStatus::Done(summary) => {
+                let mut parts = vec![if summary.matches == 0 {
+                    strings::SEARCH_NO_RESULTS.to_string()
+                } else {
+                    strings::search_results(summary.matches, summary.files_with_matches)
+                }];
+                if summary.limit_reached {
+                    parts.push(strings::search_limit_reached(MAX_SEARCH_MATCHES));
+                }
+                let skipped = skipped_count(summary);
+                if skipped > 0 {
+                    parts.push(strings::search_skipped(skipped));
+                }
+                Some(parts.join(" · "))
+            }
+            SearchStatus::Error { message, glob } => Some(if *glob {
+                format!("{}: {message}", strings::SEARCH_BAD_GLOB)
+            } else {
+                format!("{}: {message}", strings::FIND_BAD_REGEX)
+            }),
+        }
+    }
+
+    /// The state for the session (#106 Q3).
+    pub fn session(&self) -> SearchSession {
+        let find = &self.query.find;
+        SearchSession {
+            query: find.text.clone(),
+            case_sensitive: find.case_sensitive,
+            whole_word: find.whole_word,
+            regex: find.regex,
+            include: self.query.include.clone(),
+            exclude: self.query.exclude.clone(),
+            filters_shown: self.filters_shown,
+        }
+    }
+
+    /// Restore the state of the session. The search runs when the panel
+    /// shows ([`Self::shown`]).
+    pub fn restore(&mut self, session: SearchSession, window: &mut Window, cx: &mut Context<Self>) {
+        // `set_value` sends no `Change` event.
+        for (input, text) in [
+            (&self.query_input, &session.query),
+            (&self.include_input, &session.include),
+            (&self.exclude_input, &session.exclude),
+        ] {
+            input.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+        }
+        self.query = SearchQuery {
+            find: FindQuery {
+                text: session.query,
+                case_sensitive: session.case_sensitive,
+                whole_word: session.whole_word,
+                regex: session.regex,
+            },
+            include: session.include,
+            exclude: session.exclude,
+        };
+        self.filters_shown = session.filters_shown;
+        self.stop();
+        self.clear_results();
+        self.status = SearchStatus::Idle;
+        self.stale = !self.query.find.text.is_empty();
+        cx.notify();
+    }
+
+    /// The panel shows: a restored query runs now.
+    pub fn shown(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.stale) {
+            self.start_search(cx);
+        }
+    }
+
+    /// Focus the query field and select its text (⌘⇧F, Esc in the list).
+    pub fn focus_query(&self, window: &mut Window, cx: &mut App) {
+        self.query_input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+    }
+
+    /// Whether `text` is one whole match of the query: ⌘⇧F with that
+    /// selection keeps the query (the ⌘F rule, TDD §7.1), so a regex query
+    /// stays after a result was opened.
+    pub fn matches_whole(&self, text: &str) -> bool {
+        matches!(Matcher::new(&self.query.find), Ok(Some(matcher))
+            if matcher.find_all(text).as_slice() == std::slice::from_ref(&(0..text.len())))
+    }
+
+    /// Put `text` in the query field and search it as it is: in regex mode
+    /// it is escaped (the selected text on ⌘⇧F).
+    pub fn set_literal_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = literal_query(text, self.query.find.regex);
+        self.query_input
+            .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+        self.query.find.text = text;
+        self.stale = false;
+        cx.emit(SearchPanelEvent::SessionChanged);
+        self.start_search(cx);
+    }
+
+    /// Turn an option on or off. The search starts again at once.
+    pub fn set_option(&mut self, option: FindOption, on: bool, cx: &mut Context<Self>) {
+        let find = &mut self.query.find;
+        let flag = match option {
+            FindOption::Case => &mut find.case_sensitive,
+            FindOption::WholeWord => &mut find.whole_word,
+            FindOption::Regex => &mut find.regex,
+        };
+        if *flag != on {
+            *flag = on;
+            cx.emit(SearchPanelEvent::SessionChanged);
+            self.start_search(cx);
+        }
+    }
+
+    /// Whether an option is on.
+    pub fn option(&self, option: FindOption) -> bool {
+        let find = &self.query.find;
+        match option {
+            FindOption::Case => find.case_sensitive,
+            FindOption::WholeWord => find.whole_word,
+            FindOption::Regex => find.regex,
+        }
+    }
+
+    /// Show or hide the include and exclude fields. Their globs apply also
+    /// while they are hidden; the summary line says so.
+    pub fn set_filters_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.filters_shown != shown {
+            self.filters_shown = shown;
+            cx.emit(SearchPanelEvent::SessionChanged);
+            cx.notify();
+        }
+    }
+
+    fn on_input_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                let value = input.read(cx).value().to_string();
+                let field = if *input == self.query_input {
+                    &mut self.query.find.text
+                } else if *input == self.include_input {
+                    &mut self.query.include
+                } else {
+                    &mut self.query.exclude
+                };
+                if *field == value {
+                    return;
+                }
+                *field = value;
+                self.stale = false;
+                cx.emit(SearchPanelEvent::SessionChanged);
+                self.start_after_debounce(cx);
+            }
+            InputEvent::PressEnter { .. } => self.start_search(cx),
+            _ => {}
+        }
+    }
+
+    /// Stop the old search now, and start the new one after the debounce.
+    fn start_after_debounce(&mut self, cx: &mut Context<Self>) {
+        self.stop();
+        self.debounce_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+            let _ = this.update(cx, |this, cx| this.start_search(cx));
+        }));
+        cx.notify();
+    }
+
+    /// Stop the running search (and a pending start). Its results stay
+    /// until the next search starts.
+    fn stop(&mut self) {
+        self.debounce_task = None;
+        self.stream_task = None;
+        self.handle = None;
+    }
+
+    fn clear_results(&mut self) {
+        self.files.clear();
+        self.rows.clear();
+        self.selected = None;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    /// Start a search for the query now. The old search stops and its
+    /// results go.
+    pub fn start_search(&mut self, cx: &mut Context<Self>) {
+        self.stop();
+        self.clear_results();
+        cx.notify();
+        if self.query.find.text.is_empty() {
+            self.status = SearchStatus::Idle;
+            return;
+        }
+        let Some(files) = self
+            .index
+            .read(cx)
+            .index()
+            .map(|index| index.files().clone())
+        else {
+            self.status = SearchStatus::Waiting;
+            return;
+        };
+        let request = SearchRequest {
+            root: self.root.clone(),
+            files,
+            open_texts: (self.open_texts)(cx),
+            query: self.query.clone(),
+        };
+        let inbox: Arc<Mutex<Vec<SearchEvent>>> = Arc::default();
+        let handle = sprig_search::search(request, {
+            let inbox = inbox.clone();
+            move |event| take_inbox(&inbox, |events| events.push(event))
+        });
+        match handle {
+            Err(error) => {
+                self.status = SearchStatus::Error {
+                    message: match &error {
+                        SearchError::Pattern(pattern) => pattern.0.clone(),
+                        SearchError::Glob { .. } => error.to_string(),
+                    },
+                    glob: matches!(error, SearchError::Glob { .. }),
+                };
+            }
+            Ok(handle) => {
+                self.searches_started += 1;
+                self.status = SearchStatus::Running;
+                self.handle = Some(handle);
+                self.stream_task = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(SEARCH_RESULTS_INTERVAL)
+                            .await;
+                        let events = take_inbox(&inbox, std::mem::take);
+                        if events.is_empty() {
+                            continue;
+                        }
+                        let done = events.iter().any(|e| matches!(e, SearchEvent::Done(_)));
+                        let added = this.update(cx, |this, cx| this.add_events(events, cx));
+                        if done || added.is_err() {
+                            return;
+                        }
+                    }
+                }));
+            }
+        }
+    }
+
+    fn add_events(&mut self, events: Vec<SearchEvent>, cx: &mut Context<Self>) {
+        for event in events {
+            match event {
+                SearchEvent::File(matches) => {
+                    let ix = self.files.len();
+                    self.rows.push(ResultRow::File(ix));
+                    self.rows
+                        .extend((0..matches.lines.len()).map(|line| ResultRow::Line(ix, line)));
+                    self.files.push(FileResult::new(matches));
+                }
+                SearchEvent::Done(summary) => {
+                    self.status = SearchStatus::Done(summary);
+                    self.handle = None;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Make the rows again from the files and their collapsed state. The
+    /// selected row stays selected; a selected line of a file that
+    /// collapsed gives its place to the file row.
+    fn rebuild_rows(&mut self) {
+        let selected = self.selected.and_then(|ix| self.rows.get(ix).copied());
+        self.rows.clear();
+        for (ix, file) in self.files.iter().enumerate() {
+            self.rows.push(ResultRow::File(ix));
+            if !file.collapsed {
+                self.rows
+                    .extend((0..file.matches.lines.len()).map(|line| ResultRow::Line(ix, line)));
+            }
+        }
+        self.selected = selected.and_then(|row| {
+            self.rows.iter().position(|r| *r == row).or_else(|| {
+                let file = match row {
+                    ResultRow::File(file) | ResultRow::Line(file, _) => file,
+                };
+                self.rows.iter().position(|r| *r == ResultRow::File(file))
+            })
+        });
+        if let Some(ix) = self.selected {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// Collapse or expand the results of a file.
+    pub fn set_collapsed(&mut self, file: usize, collapsed: bool, cx: &mut Context<Self>) {
+        if let Some(result) = self.files.get_mut(file)
+            && result.collapsed != collapsed
+        {
+            result.collapsed = collapsed;
+            self.rebuild_rows();
+            cx.notify();
+        }
+    }
+
+    fn focus_results(
+        &mut self,
+        _: &FocusSearchResults,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let ix = *self.selected.get_or_insert(0);
+        self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        window.focus(&self.list_focus, cx);
+        cx.notify();
+    }
+
+    fn focus_field(&mut self, _: &FocusSearchField, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_query(window, cx);
+        cx.notify();
+    }
+
+    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection(1, cx);
+    }
+
+    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection(-1, cx);
+    }
+
+    /// Move the selection by `step` rows. It stops at the first and the
+    /// last row, as in Quick Open.
+    fn move_selection(&mut self, step: isize, cx: &mut Context<Self>) {
+        let Some(last) = self.rows.len().checked_sub(1) else {
+            return;
+        };
+        let ix = self
+            .selected
+            .map_or(0, |ix| ix.saturating_add_signed(step).min(last));
+        self.select(ix, cx);
+    }
+
+    fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.selected = Some(ix);
+        self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    /// ←: collapse the selected file; on a line, go to its file row.
+    fn collapse_selected(&mut self, _: &CollapseSelected, _: &mut Window, cx: &mut Context<Self>) {
+        match self.selected.and_then(|ix| self.rows.get(ix).copied()) {
+            Some(ResultRow::File(file)) => self.set_collapsed(file, true, cx),
+            Some(ResultRow::Line(file, _)) => {
+                if let Some(ix) = self.rows.iter().position(|r| *r == ResultRow::File(file)) {
+                    self.select(ix, cx);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// →: expand the selected file.
+    fn expand_selected(&mut self, _: &ExpandSelected, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ResultRow::File(file)) = self.selected.and_then(|ix| self.rows.get(ix).copied())
+        {
+            self.set_collapsed(file, false, cx);
+        }
+    }
+
+    /// ⏎: open a line; collapse or expand a file.
+    fn open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.selected {
+            self.activate(ix, cx);
+        }
+    }
+
+    fn activate(&mut self, ix: usize, cx: &mut Context<Self>) {
+        match self.rows.get(ix).copied() {
+            Some(ResultRow::File(file)) => {
+                let collapsed = self.files.get(file).is_some_and(|f| f.collapsed);
+                self.set_collapsed(file, !collapsed, cx);
+            }
+            Some(ResultRow::Line(file, line)) => {
+                let Some(result) = self.files.get(file) else {
+                    return;
+                };
+                let Some(line) = result.matches.lines.get(line) else {
+                    return;
+                };
+                cx.emit(SearchPanelEvent::Open {
+                    path: self.root.join(&result.matches.path),
+                    line: line.number,
+                    range: line.ranges.first().cloned().unwrap_or_default(),
+                });
+            }
+            None => {}
+        }
+    }
+
+    fn render_option(
+        &self,
+        id: &'static str,
+        option: FindOption,
+        icon: IconName,
+        tooltip: &'static str,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let on = self.option(option);
+        div().debug_selector(move || id.into()).child(
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .icon(icon)
+                .selected(on)
+                .tooltip(tooltip)
+                .accessibility_label(tooltip)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_option(option, !on, cx))),
+        )
+    }
+
+    fn render_fields(&self, cx: &Context<Self>) -> impl IntoElement {
+        let options = h_flex()
+            .gap(px(layout::SEARCH_OPTION_GAP))
+            .child(self.render_option(
+                "search-case",
+                FindOption::Case,
+                icons::FIND_CASE,
+                strings::FIND_MATCH_CASE,
+                cx,
+            ))
+            .child(self.render_option(
+                "search-whole-word",
+                FindOption::WholeWord,
+                icons::FIND_WHOLE_WORD,
+                strings::FIND_WHOLE_WORD,
+                cx,
+            ))
+            .child(self.render_option(
+                "search-regex",
+                FindOption::Regex,
+                icons::FIND_REGEX,
+                strings::FIND_REGEX,
+                cx,
+            ));
+        let filters_shown = self.filters_shown;
+        let filter_field = |id: &'static str, input: &Entity<InputState>, label: &'static str| {
+            div()
+                .debug_selector(move || id.into())
+                .child(Input::new(input).small().aria_label(label))
+        };
+        v_flex()
+            .gap(px(layout::SEARCH_PADDING))
+            .p(px(layout::SEARCH_PADDING))
+            .child(
+                h_flex()
+                    .gap(px(layout::SEARCH_OPTION_GAP))
+                    .child(
+                        div()
+                            .key_context(QUERY_CONTEXT)
+                            .debug_selector(|| "search-field".into())
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                Input::new(&self.query_input)
+                                    .small()
+                                    .aria_label(strings::SEARCH_PLACEHOLDER)
+                                    .suffix(options),
+                            ),
+                    )
+                    .child(
+                        div().debug_selector(|| "search-filters".into()).child(
+                            Button::new("search-filters")
+                                .ghost()
+                                .xsmall()
+                                .icon(icons::SEARCH_FILTERS)
+                                .selected(filters_shown)
+                                .tooltip(strings::SEARCH_TOGGLE_FILTERS)
+                                .accessibility_label(strings::SEARCH_TOGGLE_FILTERS)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_filters_shown(!filters_shown, cx)
+                                })),
+                        ),
+                    ),
+            )
+            .when(filters_shown, |this| {
+                this.child(filter_field(
+                    "search-include",
+                    &self.include_input,
+                    strings::SEARCH_INCLUDE_PLACEHOLDER,
+                ))
+                .child(filter_field(
+                    "search-exclude",
+                    &self.exclude_input,
+                    strings::SEARCH_EXCLUDE_PLACEHOLDER,
+                ))
+            })
+    }
+
+    fn render_summary(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let theme = cx.theme();
+        let filters_hidden_on = !self.filters_shown
+            && (!self.query.include.trim().is_empty() || !self.query.exclude.trim().is_empty());
+        let mut text = self.summary();
+        if filters_hidden_on && self.status != SearchStatus::Idle {
+            text = text.map(|text| format!("{text} · {}", strings::SEARCH_FILTERS_ON));
+        }
+        let text = text?;
+        let error = matches!(self.status, SearchStatus::Error { .. });
+        let tooltip = match &self.status {
+            SearchStatus::Done(summary) if skipped_count(summary) > 0 => {
+                Some(SharedString::from(strings::search_skipped_tooltip(
+                    summary.skipped_binary,
+                    summary.skipped_large,
+                    summary.unreadable,
+                )))
+            }
+            _ => None,
+        };
+        Some(
+            div()
+                .id("search-summary")
+                .debug_selector(|| "search-summary".into())
+                .px(px(layout::SEARCH_PADDING))
+                .pb(px(layout::SEARCH_PADDING))
+                .text_xs()
+                .text_color(if error {
+                    theme.warning
+                } else {
+                    theme.muted_foreground
+                })
+                .child(text)
+                .when_some(tooltip, |this, tooltip| {
+                    this.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                }),
+        )
+    }
+
+    fn render_rows(&mut self, range: Range<usize>, cx: &Context<Self>) -> Vec<gpui::AnyElement> {
+        let theme = cx.theme();
+        let (muted, active, hover) = (theme.muted_foreground, theme.list_active, theme.list_hover);
+        let mark = HighlightStyle {
+            background_color: Some(theme.warning.opacity(MATCH_FILL_OPACITY)),
+            ..Default::default()
+        };
+        range
+            .filter_map(|ix| {
+                let row = *self.rows.get(ix)?;
+                let content = match row {
+                    ResultRow::File(file) => {
+                        let file = self.files.get(file)?;
+                        let chevron = if file.collapsed {
+                            icons::COLLAPSED
+                        } else {
+                            icons::EXPANDED
+                        };
+                        h_flex()
+                            .gap(px(layout::BAR_GAP))
+                            .child(Icon::new(chevron).xsmall().text_color(muted))
+                            .child(div().flex_none().child(file.name.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(file.folder.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(file.count.clone()),
+                            )
+                    }
+                    ResultRow::Line(file, line) => {
+                        let line = self.files.get(file)?.matches.lines.get(line)?;
+                        let (text, marks) = row_text(line);
+                        let marks = marks
+                            .into_iter()
+                            .map(|range| (range, mark))
+                            .collect::<Vec<_>>();
+                        h_flex()
+                            .pl(px(layout::SEARCH_LINE_INDENT))
+                            .gap(px(layout::BAR_GAP))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(line.number.to_string()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(StyledText::new(text).with_highlights(marks)),
+                            )
+                    }
+                };
+                Some(
+                    div()
+                        .id(ix)
+                        .h(px(layout::SEARCH_ROW_HEIGHT))
+                        .px(px(layout::BAR_PADDING_X))
+                        .flex()
+                        .items_center()
+                        .map(|this| {
+                            if self.selected == Some(ix) {
+                                this.bg(active)
+                            } else {
+                                this.hover(move |style| style.bg(hover))
+                            }
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            window.focus(&this.list_focus, cx);
+                            this.select(ix, cx);
+                            this.activate(ix, cx);
+                        }))
+                        .child(content.w_full())
+                        .into_any_element(),
+                )
+            })
+            .collect()
+    }
+}
+
+/// Run `f` on the events in the inbox. A poisoned lock still holds valid
+/// events.
+fn take_inbox<R>(inbox: &Mutex<Vec<SearchEvent>>, f: impl FnOnce(&mut Vec<SearchEvent>) -> R) -> R {
+    f(&mut inbox.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Files that were not searched.
+fn skipped_count(summary: &SearchSummary) -> usize {
+    summary.skipped_binary + summary.skipped_large + summary.unreadable
+}
+
+/// The text of a line row and its marks (byte ranges in the text). Leading
+/// white space goes, and a first match far into the line moves to the
+/// left: the text then starts [`ROW_CHARS_BEFORE_MATCH`] characters before
+/// it, after [`CUT_MARK`]. A preview that the engine cut at its start gets
+/// the mark too.
+pub fn row_text(line: &LineMatch) -> (SharedString, Vec<Range<usize>>) {
+    let text = line.text.as_str();
+    let ranges: Vec<Range<usize>> = line.text_ranges().collect();
+    let first = ranges.first().map_or(text.len(), |range| range.start);
+    let indent = text.len() - text.trim_start().len();
+    let mut start = indent.min(first);
+    let room_start = text[..first]
+        .char_indices()
+        .rev()
+        .nth(ROW_CHARS_BEFORE_MATCH.saturating_sub(1))
+        .map_or(0, |(ix, _)| ix);
+    let cut = room_start > start;
+    if cut {
+        start = room_start;
+    }
+    let mark = if cut || line.text_start > 0 {
+        CUT_MARK
+    } else {
+        ""
+    };
+    let shown = format!("{mark}{}", &text[start..]);
+    let ranges = ranges
+        .into_iter()
+        .filter(|range| range.end > start)
+        .map(|range| range.start.max(start) - start + mark.len()..range.end - start + mark.len())
+        .collect();
+    (shown.into(), ranges)
+}
+
+impl Render for SearchPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .id("search-panel")
+            .debug_selector(|| "search-panel".into())
+            .key_context(KEY_CONTEXT)
+            .size_full()
+            .on_action(cx.listener(Self::focus_results))
+            .child(self.render_fields(cx))
+            .children(self.render_summary(cx))
+            .child(
+                div()
+                    .id("search-results")
+                    .debug_selector(|| "search-results".into())
+                    .key_context(RESULTS_KEY_CONTEXT)
+                    .track_focus(&self.list_focus)
+                    .aria_label(strings::SEARCH_RESULTS_LABEL)
+                    .on_action(cx.listener(Self::select_next))
+                    .on_action(cx.listener(Self::select_previous))
+                    .on_action(cx.listener(Self::collapse_selected))
+                    .on_action(cx.listener(Self::expand_selected))
+                    .on_action(cx.listener(Self::open_selected))
+                    .on_action(cx.listener(Self::focus_field))
+                    .flex_1()
+                    .min_h_0()
+                    .when(!self.rows.is_empty(), |this| {
+                        this.child(
+                            uniform_list(
+                                "search-result-rows",
+                                self.rows.len(),
+                                cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
+                            )
+                            .track_scroll(&self.scroll)
+                            .size_full(),
+                        )
+                    }),
+            )
+    }
+}
+
+// One-range lists are the match ranges of a line, not a range of numbers.
+#[allow(clippy::single_range_in_vec_init)]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(text: &str, text_start: usize, ranges: Vec<Range<usize>>) -> LineMatch {
+        LineMatch {
+            number: 1,
+            text: text.to_string(),
+            text_start,
+            cut_end: false,
+            ranges,
+        }
+    }
+
+    fn marked(line: &LineMatch) -> (String, Vec<String>) {
+        let (text, ranges) = row_text(line);
+        let marks = ranges.iter().map(|r| text[r.clone()].to_string()).collect();
+        (text.to_string(), marks)
+    }
+
+    #[test]
+    fn a_short_line_shows_as_it_is() {
+        let (text, marks) = marked(&line("find me here", 0, vec![5..7]));
+        assert_eq!(text, "find me here");
+        assert_eq!(marks, ["me"]);
+    }
+
+    #[test]
+    fn leading_white_space_goes() {
+        let (text, marks) = marked(&line("    let x = 1;", 0, vec![8..9]));
+        assert_eq!(text, "let x = 1;");
+        assert_eq!(marks, ["x"]);
+    }
+
+    #[test]
+    fn a_match_far_into_the_line_moves_left() {
+        let before = "é".repeat(40);
+        let text = format!("{before}match after");
+        let start = before.len();
+        let (shown, marks) = marked(&line(&text, 0, vec![start..start + 5]));
+        assert_eq!(marks, ["match"]);
+        let expected = format!(
+            "{CUT_MARK}{}match after",
+            "é".repeat(ROW_CHARS_BEFORE_MATCH)
+        );
+        assert_eq!(shown, expected);
+    }
+
+    #[test]
+    fn a_preview_that_the_engine_cut_gets_the_mark() {
+        // `text_start` 100: the line start is cut; ranges are from the line
+        // start.
+        let (text, marks) = marked(&line("abc def", 100, vec![104..107]));
+        assert_eq!(text, format!("{CUT_MARK}abc def"));
+        assert_eq!(marks, ["def"]);
+    }
+
+    #[test]
+    fn a_match_that_goes_on_after_the_line_is_marked_to_its_end() {
+        let (text, marks) = marked(&line("one two", 0, vec![4..20]));
+        assert_eq!(text, "one two");
+        assert_eq!(marks, ["two"]);
+    }
+}
