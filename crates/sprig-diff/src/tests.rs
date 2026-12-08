@@ -350,6 +350,27 @@ fn word_diffs_follow_the_changed_pairs() {
 }
 
 #[test]
+fn word_diffs_stop_at_the_work_budget() {
+    let old = "a b\nc d\ne f\n";
+    let new = "a x\nc y\ne z\n";
+    let diff = LineDiff::new(old, new);
+    let all = WordDiffs::new(&diff, old, new, usize::MAX);
+    assert_eq!(all.len(), 3);
+
+    // One pair has 3 + 3 tokens and 2 changed tokens: work 6 × 3 = 18. A
+    // budget of 19 lets the first pair use 18, so the second pair runs and
+    // passes the budget; the third pair gets no word diff.
+    let some = WordDiffs::with_max_work(&diff, old, new, usize::MAX, 19);
+    assert_eq!(some.len(), 2);
+    assert_eq!(some.old_line(1), Some(&[2..3][..]));
+    assert_eq!(some.old_line(2), None);
+    assert_eq!(some.new_line(2), None);
+
+    let none = WordDiffs::with_max_work(&diff, old, new, usize::MAX, 0);
+    assert!(none.is_empty());
+}
+
+#[test]
 fn large_texts_get_no_word_diffs() {
     let old = "a b\n";
     let new = "a c\n";

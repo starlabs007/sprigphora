@@ -1506,7 +1506,10 @@ git write. Refresh rules:
   with `sprig_document::decode`, so all line endings are `"\n"`. The result
   is a list of hunks (old line range → new line range).
 - Changed pairs: in a hunk, old line `i` pairs with new line `i`; the lines
-  left over on the longer side have no pair.
+  left over on the longer side have no pair (as GitHub does). Known limit:
+  a line added at the top of a changed block moves all pairs below it, so
+  their word diffs mark most of each line. Pairing by similarity is not in
+  v1.0.
 - Word diff of a changed pair (`diff_words`, `WordDiffs`): tokens are the
   parts between Unicode word boundaries (UAX #29, `unicode-segmentation`):
   words (`can't`, `foo_bar`, `1.5` are one word each), runs of spaces, and
@@ -1516,21 +1519,30 @@ git write. Refresh rules:
   them make one range. No word diff when a line has
   `WORD_DIFF_MAX_LINE_CHARS` (2,000) chars or more, or when a side is over
   `large_files.plain_source_mb`: line colors only.
+- Work budget (#130 review): `WordDiffs` does the pairs from the top until
+  their work (tokens × changed tokens) reaches `WORD_DIFF_MAX_WORK`; the
+  pairs after that get line colors only. 3,000 pairs of long lines that
+  are almost all different: 82 ms (24 pairs done), not about 10 s. Usual
+  diffs never reach the budget.
+- A pair whose lines differ only in the line ending gets an empty word
+  diff (no highlight). After decode this is only a final newline that was
+  added or removed; the diff view shows a "No newline at end of file"
+  marker for it (M3-06, #126).
 - Cost (release, `cargo bench -p sprig-diff --bench diff`, Markdown-like
   text, one change in 20 lines):
 
   | Step | 1 MB | 5 MB |
   | --- | --- | --- |
-  | Line diff | 2.7 ms | 17 ms |
+  | Line diff | 2.7 ms | 16 ms |
   | Side-by-side rows | 0.02 ms | 0.3 ms |
-  | Word diffs (all pairs) | 2.1 ms | 11 ms |
-  | Diff view (line diff, rows, word diffs) | 4.8 ms | 28 ms |
+  | Word diffs (all pairs) | 2.0 ms | 10 ms |
+  | Diff view (line diff, rows, word diffs) | 4.8 ms | 27 ms |
 
   On the same text `similar` took 7.6 ms (1 MB) and 106 ms (5 MB) for the
   line diff (Myers; patience 11 and 130 ms). On text with no blank lines
   and many lines that repeat, the histogram diff took 160 ms on 5 MB
   (`similar` Myers 68 ms). Both run on the background executor, so the
-UI thread does not wait.
+  UI thread does not wait.
 - Side by side (G-7): two columns, aligned rows (`LineDiff::side_by_side`:
   equal, changed pair, removed with a filler right, added with a filler
   left). Word-level changes inside changed line pairs are highlight runs.
@@ -1551,8 +1563,8 @@ After a debounce (300 ms) from a change, diff the buffer snapshot against
 the index blob (or HEAD if the file is not in the index) on the background
 executor. The result is a list of line ranges with `Added`, `Modified`,
 `Deleted` (a replaced block is `Modified`; `Deleted` is an empty range at
-the line below the removed lines): `LineDiff::gutter_marks` in `sprig-diff`
-(§9.5); `Lines::byte_range` gives their byte ranges. Drop a result whose snapshot is older
+the line below the removed lines): `LineDiff::gutter_marks` in
+`sprig-diff` (§9.5); `Lines::byte_range` gives their byte ranges. Drop a result whose snapshot is older
 than the buffer.
 
 Drawing:

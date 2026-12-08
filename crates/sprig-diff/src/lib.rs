@@ -33,4 +33,4 @@ mod tests;
 pub use line_diff::{GutterMark, Hunk, LineDiff, MarkKind};
 pub use lines::Lines;
 pub use rows::{InlineRow, SideRow};
-pub use words::{WORD_DIFF_MAX_LINE_CHARS, WordDiff, WordDiffs, diff_words};
+pub use words::{WORD_DIFF_MAX_LINE_CHARS, WORD_DIFF_MAX_WORK, WordDiff, WordDiffs, diff_words};
