@@ -1704,8 +1704,13 @@ translation is easy later (PRD §2.2).
   workspace would walk the whole disk). A
   file in a subfolder of an open workspace stays in that workspace (#89
   Q2). The setting is read at each open (also Open Recent), so a change
-  applies with no restart. `settings.json` and Default Settings always
-  open as tabs: their folder is the app's own, not a work folder.
+  applies with no restart.
+- `settings.json` and Default Settings are not files of a workspace: for
+  all ways to open them (⌘,, the menu, ⌘O, Open Recent, Finder, Dock, a
+  drop, the command line) and for all values of
+  `files.open_outside_workspace`, they open as tabs of a window with no
+  folder (the active one first), else of a new window with the sidebar
+  hidden (#89).
 - A window with no folder holds its tabs in the view (`loose_tabs`).
   A folder opens only in a window with no folder and no tabs; else it
   opens in a new window. So a file that opened alone (for example

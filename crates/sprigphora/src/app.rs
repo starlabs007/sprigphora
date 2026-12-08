@@ -236,14 +236,8 @@ fn open_when_ready(task: Task<io::Result<()>>, path: PathBuf, cx: &mut App) {
                 if !SettingsStore::global(cx).is_watching() {
                     SettingsStore::watch(cx);
                 }
-                // Always a tab: the folder of the app's own settings is not
-                // a folder that the user works in (#89).
-                open_paths_with(
-                    vec![path],
-                    cx.active_window(),
-                    OpenOutsideWorkspace::Tab,
-                    cx,
-                );
+                // Not in a workspace window: see `open_settings_file`.
+                open_paths(vec![path], cx);
             }
             Err(err) => {
                 tracing::error!(path = %path.display(), "cannot make the settings file: {err}");
@@ -386,28 +380,10 @@ pub fn open_paths(paths: Vec<PathBuf>, cx: &mut App) {
 }
 
 /// As [`open_paths`], with `target` as the window to use first (the window
-/// of a drop). The files that open in no workspace go to one window.
+/// of a drop). The files that open in no workspace go to one window. The
+/// app's own settings files do not: see [`open_settings_file`].
 fn open_paths_for(paths: Vec<PathBuf>, target: Option<AnyWindowHandle>, cx: &mut App) {
     let outside = open_outside_workspace(cx);
-    open_paths_with(paths, target, outside, cx);
-}
-
-/// The `files.open_outside_workspace` setting. It is read at each open, so
-/// a change applies with no restart.
-fn open_outside_workspace(cx: &App) -> OpenOutsideWorkspace {
-    SettingsStore::global(cx)
-        .settings()
-        .files
-        .open_outside_workspace
-}
-
-/// As [`open_paths_for`], with `outside` in place of the setting.
-fn open_paths_with(
-    paths: Vec<PathBuf>,
-    target: Option<AnyWindowHandle>,
-    outside: OpenOutsideWorkspace,
-    cx: &mut App,
-) {
     let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) = paths
         .into_iter()
         .filter_map(|path| match fs::canonicalize(&path) {
@@ -422,10 +398,21 @@ fn open_paths_with(
     open_folders_for(folders, target, cx);
     let mut file_target = target;
     for file in files {
-        if let Some(handle) = open_file_by_setting(file, file_target, outside, cx) {
+        if is_settings_file(&file, cx) {
+            open_settings_file(file, cx);
+        } else if let Some(handle) = open_file_by_setting(file, file_target, outside, cx) {
             file_target = Some(handle);
         }
     }
+}
+
+/// The `files.open_outside_workspace` setting. It is read at each open, so
+/// a change applies with no restart.
+fn open_outside_workspace(cx: &App) -> OpenOutsideWorkspace {
+    SettingsStore::global(cx)
+        .settings()
+        .files
+        .open_outside_workspace
 }
 
 /// The file paths of `file://` URLs from macOS (Finder "Open With",
@@ -546,6 +533,9 @@ fn open_recent(path: PathBuf, folder: bool, cx: &mut App) {
         let found = check.await;
         cx.update(|cx| match found {
             Some(found) if folder => open_folder(found, None, cx),
+            Some(found) if is_settings_file(&found, cx) => {
+                open_settings_file(found, cx);
+            }
             Some(found) => {
                 let outside = open_outside_workspace(cx);
                 open_file_by_setting(found, None, outside, cx);
@@ -595,6 +585,34 @@ fn open_file_by_setting(
     open_file(path, target, cx)
 }
 
+/// `true` if `path` (canonical) is `settings.json` or the Default Settings
+/// file (see [`AppPaths`]).
+fn is_settings_file(path: &Path, cx: &App) -> bool {
+    let paths = cx.global::<AppPaths>();
+    [&paths.settings, &paths.default_settings]
+        .into_iter()
+        .flatten()
+        .any(|own| fs::canonicalize(own).is_ok_and(|own| own == path))
+}
+
+/// Open the app's own settings file at `path` (canonical) in a tab of a
+/// window with no folder (the active one first), else of a new window with
+/// the sidebar hidden. This is so for all ways to open it, and for all
+/// values of `files.open_outside_workspace` (#89): the settings are not a
+/// file of a workspace. Returns the window of the tab.
+fn open_settings_file(path: PathBuf, cx: &mut App) -> Option<AnyWindowHandle> {
+    let active = cx.active_window();
+    let loose = live_workspaces(cx)
+        .into_iter()
+        .filter(|(_, view)| view.read(cx).root().is_none())
+        .min_by_key(|(handle, _)| Some(*handle) != active);
+    let (handle, view) = match loose {
+        Some(loose) => loose,
+        None => open_loose_window(cx)?,
+    };
+    open_in_window(path, handle, view, cx)
+}
+
 /// The folder that `parent_folder` opens for the file at `path`: its parent,
 /// but not the disk root (see [`open_file_by_setting`]).
 pub(crate) fn parent_workspace(path: &Path) -> Option<&Path> {
@@ -640,12 +658,27 @@ pub fn open_file(
         .or_else(|| front_window(&windows, cx));
     let (handle, view) = match chosen {
         Some(chosen) => chosen,
-        None => {
-            let (handle, view) = open_workspace_window(None, cx)?;
-            view.update(cx, |view, cx| view.set_sidebar_visible(false, cx));
-            (handle, view)
-        }
+        None => open_loose_window(cx)?,
     };
+    open_in_window(path, handle, view, cx)
+}
+
+/// Open a new window with no folder, for files alone: its sidebar is
+/// hidden.
+fn open_loose_window(cx: &mut App) -> Option<(AnyWindowHandle, Entity<WorkspaceView>)> {
+    let (handle, view) = open_workspace_window(None, cx)?;
+    view.update(cx, |view, cx| view.set_sidebar_visible(false, cx));
+    Some((handle, view))
+}
+
+/// Open the file at `path` (canonical) in a tab of the window `handle`
+/// (with `view`), and activate the window. Returns the window.
+fn open_in_window(
+    path: PathBuf,
+    handle: AnyWindowHandle,
+    view: Entity<WorkspaceView>,
+    cx: &mut App,
+) -> Option<AnyWindowHandle> {
     let result = handle.update(cx, |_, window, cx| {
         window.activate_window();
         view.update(cx, |view, cx| view.open_file(path, None, cx));

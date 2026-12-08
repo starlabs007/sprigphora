@@ -18,7 +18,7 @@ use sprig_ui::{
 use sprig_workspace::FsEvent;
 use tempfile::TempDir;
 
-use crate::app::{AppPaths, init_with, open_workspace_window};
+use crate::app::{AppPaths, init_with, live_workspaces, open_paths, open_workspace_window};
 
 pub(crate) struct Setup {
     dir: TempDir,
@@ -200,19 +200,87 @@ fn cmd_comma_creates_and_opens_settings_in_a_tab(cx: &mut TestAppContext) {
     assert_eq!(setup.tab_count(cx), 1);
 }
 
+/// The settings text of `files.open_outside_workspace` = `"parent_folder"`.
+const PARENT_FOLDER: &str = r#"{ "files": { "open_outside_workspace": "parent_folder" } }"#;
+
+impl Setup {
+    /// Open the folder `name` in the temporary folder as the workspace of
+    /// the window.
+    fn open_workspace(&self, name: &str, cx: &mut TestAppContext) {
+        let root = self.dir.path().join(name);
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let view = self.view.clone();
+        cx.update(|cx| {
+            self.handle
+                .update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| view.set_root(root, window, cx));
+                })
+                .unwrap();
+        });
+        self.draw(cx);
+    }
+
+    /// The windows other than the one of the setup, with their views.
+    fn other_windows(&self, cx: &TestAppContext) -> Vec<Entity<WorkspaceView>> {
+        cx.read(|cx| {
+            live_workspaces(cx)
+                .into_iter()
+                .filter(|(handle, _)| *handle != self.handle)
+                .map(|(_, view)| view)
+                .collect()
+        })
+    }
+}
+
 #[gpui::test]
 fn settings_open_as_tabs_with_parent_folder(cx: &mut TestAppContext) {
     // The folder of the app's own files is not a workspace (#89).
-    let setup = start(
-        Some(r#"{ "files": { "open_outside_workspace": "parent_folder" } }"#),
-        cx,
-    );
+    let setup = start(Some(PARENT_FOLDER), cx);
     setup.keys("cmd-,", cx);
     cx.dispatch_action(setup.handle, ShowDefaultSettings);
     setup.draw(cx);
     assert_eq!(setup.tab_count(cx), 2);
     assert!(cx.read(|cx| setup.view.read(cx).root().is_none()));
     assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+}
+
+#[gpui::test]
+fn settings_do_not_open_in_a_workspace_window(cx: &mut TestAppContext) {
+    // The settings are not a file of the workspace: they open in a new
+    // window with no folder (#89), and the next one uses that window.
+    let setup = start(None, cx);
+    setup.open_workspace("work", cx);
+    setup.keys("cmd-,", cx);
+    cx.dispatch_action(setup.handle, ShowDefaultSettings);
+    setup.draw(cx);
+    assert_eq!(setup.tab_count(cx), 0);
+    let others = setup.other_windows(cx);
+    assert_eq!(others.len(), 1);
+    cx.read(|cx| {
+        let view = others[0].read(cx);
+        assert!(view.root().is_none());
+        assert_eq!(view.tab_documents(cx).len(), 2);
+    });
+}
+
+#[gpui::test]
+fn settings_open_by_path_ignore_the_setting(cx: &mut TestAppContext) {
+    // ⌘O, Finder, Dock, a drop and the command line: the same rule as ⌘,
+    // for all values of `files.open_outside_workspace` (#89).
+    let setup = start(Some(PARENT_FOLDER), cx);
+    setup.open_workspace("work", cx);
+    let path = setup.settings_path();
+    cx.update(|cx| open_paths(vec![path], cx));
+    setup.draw(cx);
+    assert_eq!(setup.tab_count(cx), 0);
+    let others = setup.other_windows(cx);
+    assert_eq!(others.len(), 1);
+    cx.read(|cx| {
+        let view = others[0].read(cx);
+        assert!(view.root().is_none());
+        assert_eq!(view.tab_documents(cx).len(), 1);
+    });
 }
 
 #[gpui::test]
