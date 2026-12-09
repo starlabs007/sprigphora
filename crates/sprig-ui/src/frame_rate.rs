@@ -24,7 +24,7 @@ use std::{
 
 use gpui::{
     AnyView, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Stateful, Styled as _, Task, Window, canvas, div,
+    ParentElement as _, Render, Stateful, Styled as _, Subscription, Task, Window, canvas, div,
     prelude::FluentBuilder as _,
 };
 
@@ -32,6 +32,9 @@ use crate::strings;
 
 /// The frames counted are the ones of this last time span.
 pub const FRAME_RATE_WINDOW: Duration = Duration::from_secs(1);
+
+/// The element id and debug selector of the [`counter`].
+pub const FRAME_RATE_ID: &str = "frame-rate";
 
 /// The frame rate of the last [`FRAME_RATE_WINDOW`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +129,7 @@ impl FrameRate {
     }
 
     /// The render of a frame starts (the root view's render).
-    pub fn frame_started(&mut self, now: Instant) {
+    fn frame_started(&mut self, now: Instant) {
         self.frame_start = Some(now);
     }
 
@@ -196,8 +199,8 @@ pub fn counter(frame_rate: &Entity<FrameRate>, cx: &App) -> Stateful<gpui::Div> 
     let label = frame_rate.read(cx).summary(now).label();
     let frame_rate = frame_rate.clone();
     div()
-        .id("frame-rate")
-        .debug_selector(|| "frame-rate".into())
+        .id(FRAME_RATE_ID)
+        .debug_selector(|| FRAME_RATE_ID.into())
         .relative()
         .child(label)
         .child(
@@ -219,7 +222,9 @@ pub fn counter(frame_rate: &Entity<FrameRate>, cx: &App) -> Stateful<gpui::Div> 
 /// a frame with the counter off and on.
 pub struct WithFrameRate {
     content: AnyView,
-    frame_rate: Option<Entity<FrameRate>>,
+    /// The counter and the observer that draws the view when its timer
+    /// ends, as in the workspace window.
+    frame_rate: Option<(Entity<FrameRate>, Subscription)>,
 }
 
 impl WithFrameRate {
@@ -234,19 +239,23 @@ impl WithFrameRate {
     /// Show the counter or not. A counter that shows again starts with no
     /// frames.
     pub fn set_counter(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.frame_rate = on.then(|| cx.new(|_| FrameRate::default()));
+        self.frame_rate = on.then(|| {
+            let frame_rate = cx.new(|_| FrameRate::default());
+            let observer = cx.observe(&frame_rate, |_, _, cx| cx.notify());
+            (frame_rate, observer)
+        });
         cx.notify();
     }
 
     /// The counter while it shows.
     pub fn frame_rate(&self) -> Option<&Entity<FrameRate>> {
-        self.frame_rate.as_ref()
+        self.frame_rate.as_ref().map(|(frame_rate, _)| frame_rate)
     }
 }
 
 impl Render for WithFrameRate {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(frame_rate) = &self.frame_rate {
+        if let Some(frame_rate) = self.frame_rate() {
             FrameRate::start_frame(frame_rate, cx);
         }
         div()
@@ -254,7 +263,7 @@ impl Render for WithFrameRate {
             .flex()
             .flex_col()
             .child(div().flex_1().min_h_0().child(self.content.clone()))
-            .when_some(self.frame_rate.as_ref(), |this, frame_rate| {
+            .when_some(self.frame_rate(), |this, frame_rate| {
                 this.child(counter(frame_rate, cx))
             })
     }

@@ -10,7 +10,7 @@ use gpui::{Entity, TestAppContext};
 use sprig_ui::{
     MenuChecks, SettingsStore,
     actions::ToggleFrameRate,
-    frame_rate::{FRAME_RATE_WINDOW, FrameRate, FrameSummary},
+    frame_rate::{FRAME_RATE_ID, FRAME_RATE_WINDOW, FrameRate, FrameSummary},
 };
 
 use crate::split_flow_tests::{Flow, disk_state, open, open_with_settings};
@@ -28,7 +28,7 @@ const IDLE: Duration = Duration::from_secs(10);
 
 impl Flow {
     fn shows_fps(&self, cx: &TestAppContext) -> bool {
-        self.visual(cx).debug_bounds("frame-rate").is_some()
+        self.visual(cx).debug_bounds(FRAME_RATE_ID).is_some()
     }
 
     fn frame_rate(&self, cx: &TestAppContext) -> Entity<FrameRate> {

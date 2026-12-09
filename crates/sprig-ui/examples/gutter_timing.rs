@@ -40,6 +40,9 @@ const LINES: usize = 100_000;
 const CHANGE_EVERY: usize = 20;
 /// Keystrokes per variant; the median counts.
 const RUNS: usize = 41;
+/// Runs of [`RUNS`] frames each with the frame rate counter on: the
+/// keystrokes and the split costs.
+const COUNTER_RUNS: usize = 2;
 /// Window size in points: the default window size of the app.
 const WINDOW_WIDTH: f32 = 1100.;
 const WINDOW_HEIGHT: f32 = 760.;
@@ -240,7 +243,10 @@ fn main() {
         let frame_rate = wrapper.read(cx).frame_rate().expect("the counter shows");
         frame_rate.read(cx).frames_counted()
     });
-    assert!(counted >= 2 * RUNS as u64, "the counter counts the frames");
+    assert!(
+        counted >= (COUNTER_RUNS * RUNS) as u64,
+        "the counter counts the frames"
+    );
 
     println!(
         "{} lines, {:.1} MB, {} marks, {ruler} scrollbar marks",
