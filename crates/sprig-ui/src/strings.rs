@@ -117,6 +117,8 @@ pub const MENU_TOGGLE_SIDEBAR: &str = "Toggle Sidebar";
 pub const MENU_SHOW_GIT_PANEL: &str = "Git";
 /// View menu: Cycle View Mode.
 pub const MENU_CYCLE_VIEW_MODE: &str = "Cycle View Mode";
+/// View menu: side by side ↔ inline in the active diff tab.
+pub const MENU_TOGGLE_DIFF_LAYOUT: &str = "Toggle Diff Layout";
 /// View menu: Swap the editor and the preview in a split (E-2c).
 pub const MENU_SWAP_SPLIT_SIDES: &str = "Swap Split Sides";
 /// View menu: turn split-mode scroll sync off or on (E-3), with a

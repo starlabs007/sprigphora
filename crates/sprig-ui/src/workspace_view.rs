@@ -34,10 +34,11 @@ use crate::{
         ActivateTab, CloseTab, CompareWithHead, CycleViewMode, Find, FindAndReplace, FindNext,
         FindPrevious, NewFile, NextTab, OpenFolder, OpenPaths, OpenSettings, PreviousTab,
         QuickOpen, RefreshPreview, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace,
-        ShowGitPanel, SwapSplitSides, ToggleScrollSync, ToggleSidebar, ZoomIn, ZoomOut,
+        ShowGitPanel, SwapSplitSides, ToggleDiffLayout, ToggleScrollSync, ToggleSidebar, ZoomIn,
+        ZoomOut,
     },
     assets::icons,
-    diff_view::{DiffView, DiffViewEvent},
+    diff_view::{self, DiffView, DiffViewEvent},
     document_view::{
         DocumentEvent, DocumentView, MatchTarget, OtherTabCheck, ViewMode, ViewState,
         loading_spinner,
@@ -971,6 +972,13 @@ impl WorkspaceView {
             DiffViewEvent::OpenFile(path) => self.open_file(path.clone(), None, cx),
             // The layout is part of the session.
             DiffViewEvent::LayoutChanged => cx.notify(),
+        }
+    }
+
+    /// View ▸ Toggle Diff Layout (⌘E in a diff tab).
+    fn toggle_diff_layout(&mut self, _: &ToggleDiffLayout, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(diff) = self.active_diff.clone() {
+            diff.update(cx, DiffView::toggle);
         }
     }
 
@@ -2625,6 +2633,11 @@ impl Render for WorkspaceView {
                         .on_action(cx.listener(Self::activate_tab))
                 },
             )
+            // A diff tab: ⌘E and View ▸ Toggle Diff Layout (#126).
+            .when(self.active_diff.is_some(), |this| {
+                this.key_context(diff_view::TAB_KEY_CONTEXT)
+                    .on_action(cx.listener(Self::toggle_diff_layout))
+            })
             // A file of a document tab can be compared with HEAD (G-10).
             .when(has_file, |this| {
                 this.on_action(cx.listener(Self::compare_with_head))

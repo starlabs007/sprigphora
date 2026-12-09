@@ -14,10 +14,10 @@ use sprig_ui::{
         NextTab, OpenFile, OpenFolder, OpenSelected, OpenSettings, PreviousTab, QuickOpen, Quit,
         RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace,
         SelectNext, SelectPrevious, SetHeading, ShowGitPanel, SwapSplitSides, ToggleBold,
-        ToggleBulletList, ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList,
-        ToggleQuote, ToggleSidebar, ToggleTaskList, ZoomIn, ZoomOut,
+        ToggleBulletList, ToggleDiffLayout, ToggleFullScreen, ToggleInlineCode, ToggleItalic,
+        ToggleNumberedList, ToggleQuote, ToggleSidebar, ToggleTaskList, ZoomIn, ZoomOut,
     },
-    file_tree, find_bar, git_panel, quick_open, search_panel,
+    diff_view, file_tree, find_bar, git_panel, quick_open, search_panel,
 };
 
 /// Bind the default keys.
@@ -47,6 +47,8 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("cmd-{", PreviousTab, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("cmd-e", CycleViewMode, None),
+        // A diff tab has no view modes: ⌘E changes its layout (#126).
+        KeyBinding::new("cmd-e", ToggleDiffLayout, Some(diff_view::TAB_KEY_CONTEXT)),
         KeyBinding::new("alt-cmd-e", SwapSplitSides, None),
         KeyBinding::new("cmd-r", RefreshPreview, None),
         // Zoom (E-12). ⌘+ is ⌘⇧= on a US layout, and macOS can report it

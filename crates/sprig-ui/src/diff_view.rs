@@ -67,6 +67,10 @@ pub const KEY_CONTEXT: &str = "DiffView";
 /// executor, and both texts stay in memory.
 pub const DIFF_MAX_MB: u64 = 20;
 
+/// Key context of the window while a diff tab is the active tab: ⌘E then
+/// toggles the layout, also when the focus is in the sidebar.
+pub const TAB_KEY_CONTEXT: &str = "DiffTab";
+
 /// Time from the last edit of the buffer to the new diff: the same as the
 /// gutter marks (#126, TDD §9.6), so both update together.
 pub const DIFF_UPDATE_DEBOUNCE: Duration = GUTTER_DIFF_DEBOUNCE;
@@ -690,6 +694,11 @@ impl DiffView {
     }
 
     fn toggle_layout(&mut self, _: &ToggleDiffLayout, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle(cx);
+    }
+
+    /// Side by side ↔ inline, in this tab only.
+    pub fn toggle(&mut self, cx: &mut Context<Self>) {
         let layout = match self.layout {
             DiffLayout::SideBySide => DiffLayout::Inline,
             DiffLayout::Inline => DiffLayout::SideBySide,

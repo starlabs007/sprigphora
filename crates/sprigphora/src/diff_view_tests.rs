@@ -567,3 +567,19 @@ fn the_layout_toggle_keeps_the_top_line(cx: &mut TestAppContext) {
     });
     assert_eq!(line, "line 199");
 }
+
+#[gpui::test]
+fn cmd_e_toggles_the_layout_of_the_active_diff_tab(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let diff = flow.open_diff(DiffTarget::IndexToWorkingTree, cx);
+    let layout = |cx: &TestAppContext| cx.read(|cx| diff.read(cx).layout());
+    cx.simulate_keystrokes(flow.handle, "cmd-e");
+    draw_all(cx);
+    assert_eq!(layout(cx), DiffLayout::Inline);
+    // The focus in the Git panel list: ⌘E still acts on the diff tab.
+    cx.simulate_keystrokes(flow.handle, "ctrl-shift-g");
+    draw_all(cx);
+    cx.simulate_keystrokes(flow.handle, "cmd-e");
+    draw_all(cx);
+    assert_eq!(layout(cx), DiffLayout::SideBySide);
+}
