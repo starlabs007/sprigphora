@@ -330,6 +330,32 @@ pub fn tab_details(paths: &[Option<&Path>]) -> Vec<Option<String>> {
     details
 }
 
+/// [`tab_details`] for the tab bar. Document tabs and the diff tabs of each
+/// target have other titles ("a.md (HEAD ↔ Index)"): only tabs of one kind
+/// and target can show the same title, so each such group tells its names
+/// apart. Two diff tabs of one file with other targets get no detail.
+pub fn tab_bar_details(tabs: &[Tab]) -> Vec<Option<String>> {
+    let mut kinds: Vec<Option<DiffTarget>> = Vec::new();
+    for tab in tabs {
+        if !kinds.contains(&tab.diff) {
+            kinds.push(tab.diff);
+        }
+    }
+    let mut details = vec![None; tabs.len()];
+    for kind in kinds {
+        let paths: Vec<Option<&Path>> = tabs
+            .iter()
+            .map(|t| t.path.as_deref().filter(|_| t.diff == kind))
+            .collect();
+        for (detail, found) in details.iter_mut().zip(tab_details(&paths)) {
+            if found.is_some() {
+                *detail = found;
+            }
+        }
+    }
+    details
+}
+
 /// The folder names of `dir`, from the top.
 fn folder_names(dir: Option<&Path>) -> Vec<String> {
     dir.map(|dir| {
@@ -452,6 +478,26 @@ mod tests {
         // With no document tab of the file, a new one opens.
         state.close(a);
         assert!(state.open_file("a".into()).1);
+    }
+
+    #[test]
+    fn tab_bar_details_compare_only_tabs_with_the_same_title() {
+        let mut state = state(&["docs/a.md", "notes/a.md"]);
+        state.open_diff("docs/a.md".into(), DiffTarget::IndexToWorkingTree);
+        state.open_diff("docs/a.md".into(), DiffTarget::HeadToIndex);
+        let details = tab_bar_details(state.tabs());
+        // The two documents have the same name; the two diff tabs have
+        // other targets, so other titles: no detail.
+        assert_eq!(
+            details,
+            [Some("docs".into()), Some("notes".into()), None, None]
+        );
+        // Two diff tabs with one target and the same name: a detail.
+        state.open_diff("notes/a.md".into(), DiffTarget::HeadToIndex);
+        let details = tab_bar_details(state.tabs());
+        assert_eq!(details[2], None);
+        assert_eq!(details[3], Some("docs".into()));
+        assert_eq!(details[4], Some("notes".into()));
     }
 
     #[test]

@@ -26,7 +26,7 @@ use ropey::Rope;
 use sprig_settings::{DiffLayout, ModeSwitch};
 use sprig_workspace::{
     ClosedTabs, DiffTarget, FsEvent, Tab, TabId, TabSession, WindowFrame, WindowSession, Workspace,
-    WorkspaceState, changed_targets, same_file, tab_details,
+    WorkspaceState, changed_targets, same_file, tab_bar_details,
 };
 
 use crate::{
@@ -2109,19 +2109,7 @@ impl WorkspaceView {
         if state.tabs().is_empty() {
             return None;
         }
-        // Document tabs and diff tabs have other titles: each kind tells
-        // its same names apart.
-        let paths = |diff: bool| -> Vec<Option<&Path>> {
-            state
-                .tabs()
-                .iter()
-                .map(|t| t.path.as_deref().filter(|_| t.diff.is_some() == diff))
-                .collect()
-        };
-        let details = tab_details(&paths(false))
-            .into_iter()
-            .zip(tab_details(&paths(true)))
-            .map(|(document, diff)| document.or(diff));
+        let details = tab_bar_details(state.tabs());
         let active = state.active_index();
         let tabs: Vec<_> = state
             .tabs()

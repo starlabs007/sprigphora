@@ -36,7 +36,7 @@ pub use session::{
 pub use sort::{compare_entries, natural_cmp};
 pub use tabs::{
     ClosedTabs, DiffSide, DiffTarget, MAX_CLOSED_TABS, MAX_TAB_NUMBER, Tab, TabId, WorkspaceState,
-    same_file, tab_details,
+    same_file, tab_bar_details, tab_details,
 };
 pub use tree::{
     Entry, FileTree, Node, NodeId, NodeKind, RestoredFolder, Row, kind_of, read_folder,

@@ -1671,29 +1671,37 @@ Diff tab (M3-06, #126, `sprig-ui/src/diff_view.rs`):
 - A tab kind of its own: `Tab.diff = Some(DiffTarget)`. A file can have a
   document tab and diff tabs at the same time; `find_path` and the file
   commands skip diff tabs. Read only: the view has no editor and writes
-  nothing (F-11). The title is "name (Old ↔ New)".
+  nothing (F-11). The title is "name (Old ↔ New)". The tab bar adds a
+  folder detail only between tabs with the same title: documents with
+  the same name, or diff tabs with the same name and target
+  (`tab_bar_details`).
 - Opens from the Git panel (§9.4) and from File ▸ Compare with HEAD (the
   file of the active document tab, working tree ↔ HEAD). A second open of
   the same file and target goes to the tab that is open.
 - Layout: the `diff.layout` setting (`side_by_side` or `inline`) is the
   layout of a new tab. The two header buttons and the
-  `ToggleDiffLayout` action change only that tab; the top line stays at
-  the top (`DiffModel::row_in`). The header button `file-text` opens the
+  `ToggleDiffLayout` action (⌘E and View ▸ Toggle Diff Layout while a
+  diff tab is active: key context `DiffTab` on the window, so also with
+  the focus in the sidebar; a diff tab has no view modes) change only
+  that tab; the top line stays at the top (`DiffModel::row_in`). The header button `file-text` opens the
   file.
 - Sides: the working tree is the text of a dirty tab of the file (a
   `Rope` clone; the string is made on the background executor), else the
   disk. HEAD and index come from `GitBackend::blob`. A missing side is
   empty (an untracked file, a deleted file). A side over `DIFF_MAX_MB`
   (20, the search limit) shows "too large"; a side with a NUL byte shows
-  "binary"; equal sides show "No changes."; a file outside a repository
-  shows "No git repository.". The old diff stays until the new one is
+  "binary"; equal sides show "No changes."; an empty file with no other
+  version shows "New empty file." or "Empty file deleted."; a file
+  outside a repository shows "No git repository.". The old diff stays until the new one is
   ready, so the view does not flash.
 - Rows: one `uniform_list` with a fixed row height (`DIFF_LINE_HEIGHT_EM`
   of the editor font), no wrap. Old and new line numbers (two columns
   inline, one per side side by side). A tab shows as `DIFF_TAB_WIDTH`
   spaces; a line shows its first `DIFF_MAX_SHOWN_LINE_CHARS` chars.
-  Horizontal scroll moves all text columns together, up to the longest
-  line. Colors: the `diff.*` theme keys.
+  Horizontal scroll moves all text columns together, up to the widest
+  line: its columns (`unicode-width`: CJK and emoji count two) and the
+  marker. The scroll is clamped again after a layout change, a new diff,
+  a zoom or a new width. Colors: the `diff.*` theme keys.
 - "No newline at end of file" marker on the last line of the side that has
   no final newline, only when that line is in a hunk (as git).
 - Updates: an edit in a tab of the file diffs again after
