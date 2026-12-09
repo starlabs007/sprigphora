@@ -423,6 +423,44 @@ fn messages_for_no_changes_and_a_binary_file(cx: &mut TestAppContext) {
         DiffContent::Binary
     ));
     assert!(flow.bounds("diff-message", cx).is_some());
+    // `touch new.md`: no index version, an empty file on disk.
+    flow.git.set_blob(&flow.repo, BlobRev::Index, FILE, None);
+    fs::write(flow.file(), "").unwrap();
+    diff.update(cx, |diff, cx| diff.reload(cx));
+    draw_all(cx);
+    assert!(matches!(
+        cx.read(|cx| diff.read(cx).content().clone()),
+        DiffContent::EmptyFileAdded
+    ));
+}
+
+#[gpui::test]
+fn the_left_scroll_stays_in_range_after_a_toggle_and_a_new_diff(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let long = "x".repeat(400);
+    flow.set_texts(b"title\nend\n", format!("title\n{long}\nend\n").as_bytes());
+    let diff = flow.open_diff(DiffTarget::IndexToWorkingTree, cx);
+    let scroll_x = |cx: &TestAppContext| cx.read(|cx| diff.read(cx).scroll_x());
+    // Scroll far to the right: the scroll stops at the end of the line.
+    let list = flow.bounds("diff-list", cx).expect("the rows show");
+    VisualTestContext::from_window(flow.handle, cx).simulate_event(gpui::ScrollEvent {
+        position: list.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(-100_000.), gpui::px(0.))),
+        ..gpui::ScrollEvent::default()
+    });
+    draw_all(cx);
+    let side_by_side = scroll_x(cx);
+    assert!(side_by_side < gpui::px(0.), "the text scrolled");
+    // Inline has a wider text column, so a smaller largest scroll.
+    diff.update(cx, |diff, cx| diff.set_layout(DiffLayout::Inline, cx));
+    draw_all(cx);
+    assert!(scroll_x(cx) > side_by_side, "the scroll is clamped");
+    assert!(scroll_x(cx) < gpui::px(0.));
+    // A new diff with short lines: no scroll.
+    flow.set_texts(b"title\nend\n", b"title\nshort\nend\n");
+    diff.update(cx, |diff, cx| diff.reload(cx));
+    draw_all(cx);
+    assert_eq!(scroll_x(cx), gpui::px(0.));
 }
 
 #[gpui::test]

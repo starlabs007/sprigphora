@@ -7156,6 +7156,7 @@ dependencies = [
  "tree-sitter-swift",
  "tree-sitter-typescript",
  "tree-sitter-xml",
+ "unicode-width",
  "xxhash-rust",
 ]
 

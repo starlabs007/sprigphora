@@ -136,6 +136,7 @@ imara-diff = "0.2.0"
 # Word tokens of the word diff: Unicode word boundaries (UAX #29, #122).
 # Same version as gpui uses (through `convert_case`).
 unicode-segmentation = "1.13.3"
+unicode-width = "0.2.3"
 
 # Tests and benchmarks (TDD §13.1, §11.5).
 # Golden images of the screenshot tests (TDD §13.5): PNG only. Same

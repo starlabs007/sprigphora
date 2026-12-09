@@ -44,6 +44,7 @@ use sprig_git::{BlobRev, GitBackend, GitError, RepoId, RepoStatus};
 use sprig_settings::{BYTES_PER_MB, DiffLayout};
 use sprig_theme::DiffColor;
 use sprig_workspace::{DiffSide, DiffTarget};
+use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use crate::{
     actions::ToggleDiffLayout,
@@ -119,6 +120,10 @@ pub enum DiffContent {
     NoFile,
     /// The two versions have the same text.
     NoChanges,
+    /// Only the new version has the file, and it is empty.
+    EmptyFileAdded,
+    /// Only the old version has the file, and it is empty.
+    EmptyFileDeleted,
     /// The rows of the diff.
     Diff(Arc<DiffModel>),
 }
@@ -138,7 +143,8 @@ pub struct DiffModel {
     words: WordDiffs,
     old_no_newline: Option<usize>,
     new_no_newline: Option<usize>,
-    /// The chars of the longest shown line, tabs as spaces.
+    /// The columns of the widest shown line: tabs as spaces, wide chars
+    /// as two, with the "No newline at end of file" marker.
     longest_line: usize,
 }
 
@@ -163,7 +169,8 @@ impl DiffModel {
         };
         let old_no_newline = changed(last_line_without_newline(&old, old_lines.len()), true);
         let new_no_newline = changed(last_line_without_newline(&new, new_lines.len()), false);
-        let longest_line = longest_shown_line(&old).max(longest_shown_line(&new));
+        let longest_line = longest_shown_line(&old, &old_lines, old_no_newline)
+            .max(longest_shown_line(&new, &new_lines, new_no_newline));
         Self {
             side_rows: diff.side_by_side(),
             inline_rows: diff.inline(),
@@ -278,13 +285,38 @@ fn last_line_without_newline(text: &str, line_count: usize) -> Option<usize> {
     (!text.is_empty() && !text.ends_with('\n')).then(|| line_count - 1)
 }
 
-/// The chars of the longest line of `text` as shown: tabs as
-/// [`DIFF_TAB_WIDTH`] spaces, at most [`DIFF_MAX_SHOWN_LINE_CHARS`].
-fn longest_shown_line(text: &str) -> usize {
-    text.split('\n')
-        .map(|line| {
-            let tabs = line.bytes().filter(|&byte| byte == b'\t').count();
-            (line.chars().count() + tabs * (DIFF_TAB_WIDTH - 1)).min(DIFF_MAX_SHOWN_LINE_CHARS)
+/// The columns of a line as shown: tabs as [`DIFF_TAB_WIDTH`] spaces, wide
+/// chars (CJK, emoji) as two, at most [`DIFF_MAX_SHOWN_LINE_CHARS`] chars.
+fn shown_columns(line: &str) -> usize {
+    line.chars()
+        .take(DIFF_MAX_SHOWN_LINE_CHARS)
+        .map(|ch| match ch {
+            '\t' => DIFF_TAB_WIDTH,
+            ch => ch.width().unwrap_or(0),
+        })
+        .sum()
+}
+
+/// The columns of the "No newline at end of file" marker with its gap.
+fn no_newline_columns() -> usize {
+    layout::DIFF_NO_NEWLINE_GAP_CHARS + strings::DIFF_NO_NEWLINE.width()
+}
+
+/// The columns of the widest line of `text` as shown, with the marker on
+/// line `no_newline`. The columns are a little more than the real width
+/// when a fallback font is narrower: then the scroll goes a little past the
+/// line end, never short of it.
+fn longest_shown_line(text: &str, lines: &[Range<usize>], no_newline: Option<usize>) -> usize {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(ix, range)| {
+            let marker = if no_newline == Some(ix) {
+                no_newline_columns()
+            } else {
+                0
+            };
+            shown_columns(&text[range.clone()]) + marker
         })
         .max()
         .unwrap_or(0)
@@ -300,6 +332,8 @@ pub fn compute(old: SideText, new: SideText, word_limit_bytes: usize) -> DiffCon
         (SideText::Binary, _) | (_, SideText::Binary) => DiffContent::Binary,
         (SideText::TooLarge, _) | (_, SideText::TooLarge) => DiffContent::TooLarge,
         (SideText::Missing, SideText::Missing) => DiffContent::NoFile,
+        (SideText::Missing, SideText::Text(new)) if new.is_empty() => DiffContent::EmptyFileAdded,
+        (SideText::Text(old), SideText::Missing) if old.is_empty() => DiffContent::EmptyFileDeleted,
         (old, new) => {
             let (old, new) = (text(old), text(new));
             if old == new {
@@ -731,8 +765,8 @@ impl DiffView {
         };
         self.read_for = file_status.as_ref().map(|(_, status)| status.clone());
         let repo = file_status.map(|(repo, _)| repo);
-        let needs_git = self.target.old_side() != DiffSide::WorkingTree;
-        if needs_git && repo.is_none() {
+        // Every target has a git version (HEAD or the index) as its old side.
+        if repo.is_none() {
             // Wait for the store: it notifies when it knows the repository.
             self.load_task = None;
             self.set_content(
@@ -772,7 +806,14 @@ impl DiffView {
 
     fn set_content(&mut self, content: DiffContent, cx: &mut Context<Self>) {
         self.content = content;
+        self.clamp_scroll_x();
         cx.notify();
+    }
+
+    /// Keep the left scroll in its range: a layout, a new diff, a zoom or a
+    /// new width can make the largest scroll smaller.
+    fn clamp_scroll_x(&mut self) {
+        self.scroll_x = self.scroll_x.max(-self.max_scroll_x()).min(Pixels::ZERO);
     }
 
     fn open_file(&mut self, cx: &mut Context<Self>) {
@@ -806,12 +847,14 @@ impl DiffView {
             DiffLayout::SideBySide => (width - px(layout::DIFF_DIVIDER_WIDTH)) / 2. - number,
             DiffLayout::Inline => width - number * 2. - self.sign_width(),
         };
+        // The padding on the left and on the right of the text.
         let padding = px(2. * layout::DIFF_CELL_PADDING_X);
         (self.char_width * model.longest_line as f32 + padding - text_width).max(Pixels::ZERO)
     }
 
     fn number_width(&self, model: &DiffModel) -> Pixels {
         let digits = model.line_count().max(1).ilog10() as f32 + 1.;
+        // The padding on the left and on the right of the number.
         self.char_width * digits + px(2. * layout::DIFF_CELL_PADDING_X)
     }
 
@@ -889,11 +932,16 @@ impl DiffView {
             .border_color(theme.border)
             .text_sm()
             .text_color(theme.muted_foreground)
-            .child(div().flex_1().min_w_0().truncate().child(format!(
-                "{} ↔ {}",
-                side_name(self.target.old_side()),
-                side_name(self.target.new_side())
-            )))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(strings::diff_sides(
+                        side_name(self.target.old_side()),
+                        side_name(self.target.new_side()),
+                    )),
+            )
             .child(layout_button(
                 "diff-side-by-side",
                 icons::DIFF_SIDE_BY_SIDE,
@@ -927,6 +975,8 @@ impl DiffView {
             DiffContent::TooLarge => strings::diff_too_large(DIFF_MAX_MB).into(),
             DiffContent::NoFile => strings::DIFF_NO_FILE.into(),
             DiffContent::NoChanges => strings::DIFF_NO_CHANGES.into(),
+            DiffContent::EmptyFileAdded => strings::DIFF_EMPTY_FILE_ADDED.into(),
+            DiffContent::EmptyFileDeleted => strings::DIFF_EMPTY_FILE_DELETED.into(),
         })
     }
 }
@@ -996,7 +1046,7 @@ fn text_cell(
                     this.child(
                         div()
                             .debug_selector(|| "diff-no-newline".into())
-                            .ml(style.char_width * 2.)
+                            .ml(style.char_width * layout::DIFF_NO_NEWLINE_GAP_CHARS as f32)
                             .text_color(style.muted)
                             .italic()
                             .child(strings::DIFF_NO_NEWLINE),
@@ -1131,6 +1181,7 @@ fn inline_row(
 
 impl Render for DiffView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.clamp_scroll_x();
         let theme = cx.theme();
         let message = self.message();
         let rows = self.model().map(|model| model.row_count(self.layout));
@@ -1238,6 +1289,31 @@ mod tests {
             panic!("expected a diff");
         };
         assert_eq!(model.side_rows(), [SideRow::Added { new: 0 }]);
+        // An empty file with no other version: a message, not "No changes".
+        let empty = || SideText::Text(String::new());
+        assert_eq!(
+            kind(compute(SideText::Missing, empty(), NO_WORD_LIMIT)),
+            kind(DiffContent::EmptyFileAdded)
+        );
+        assert_eq!(
+            kind(compute(empty(), SideText::Missing, NO_WORD_LIMIT)),
+            kind(DiffContent::EmptyFileDeleted)
+        );
+        assert_eq!(
+            kind(compute(empty(), empty(), NO_WORD_LIMIT)),
+            kind(DiffContent::NoChanges)
+        );
+    }
+
+    #[test]
+    fn the_longest_line_counts_wide_chars_tabs_and_the_marker() {
+        // 3 wide chars (2 columns each), a tab, one char: 11 columns.
+        let model = DiffModel::new("a\n".into(), "日本語\tx\n".into(), NO_WORD_LIMIT);
+        assert_eq!(model.longest_line, 11);
+        // The same line with no final newline gets the marker columns.
+        let model = DiffModel::new("a\n".into(), "日本語\tx".into(), NO_WORD_LIMIT);
+        assert_eq!(model.new_no_newline(), Some(0));
+        assert_eq!(model.longest_line, 11 + no_newline_columns());
     }
 
     #[test]
@@ -1307,7 +1383,7 @@ mod tests {
         let (shown, marks) = shown_line(&long, &[2..4, DIFF_MAX_SHOWN_LINE_CHARS + 1..long.len()]);
         assert_eq!(shown.len(), DIFF_MAX_SHOWN_LINE_CHARS);
         assert_eq!(marks, [2..4]);
-        assert_eq!(longest_shown_line("a\n\tb\n"), DIFF_TAB_WIDTH + 1);
+        assert_eq!(shown_columns("\tb"), DIFF_TAB_WIDTH + 1);
     }
 
     #[test]

@@ -201,6 +201,10 @@ pub const DIFF_DIVIDER_WIDTH: f32 = 1.;
 /// Diff view: padding around a message (no changes, binary).
 pub const DIFF_MESSAGE_PADDING: f32 = 16.;
 
+/// Diff view: space before the "No newline at end of file" marker, in
+/// chars of the editor font.
+pub const DIFF_NO_NEWLINE_GAP_CHARS: usize = 2;
+
 #[cfg(test)]
 mod tests {
     use super::*;

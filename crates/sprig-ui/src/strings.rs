@@ -736,6 +736,17 @@ pub fn diff_tab_title(name: &str, old: &str, new: &str) -> String {
     format!("{name} ({old} ↔ {new})")
 }
 
+/// The versions in the header of a diff tab.
+pub fn diff_sides(old: &str, new: &str) -> String {
+    format!("{old} ↔ {new}")
+}
+
+/// Diff view: the file is new and empty (no rows to show).
+pub const DIFF_EMPTY_FILE_ADDED: &str = "New empty file.";
+
+/// Diff view: an empty file was deleted (no rows to show).
+pub const DIFF_EMPTY_FILE_DELETED: &str = "Empty file deleted.";
+
 /// The VoiceOver label of the diff rows.
 pub const DIFF_LIST_LABEL: &str = "Diff";
 
@@ -783,6 +794,7 @@ mod tests {
             diff_tab_title("a.md", DIFF_SIDE_INDEX, DIFF_SIDE_WORKING_TREE),
             "a.md (Index ↔ Working Tree)"
         );
+        assert_eq!(diff_sides(DIFF_SIDE_HEAD, DIFF_SIDE_INDEX), "HEAD ↔ Index");
         assert_eq!(
             diff_too_large(20),
             "This file is larger than 20 MB: no diff."
