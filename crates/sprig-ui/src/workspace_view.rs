@@ -30,11 +30,11 @@ use sprig_workspace::{
 
 use crate::{
     actions::{
-        ActivateTab, CloseTab, CompareWithHead, CycleViewMode, Find, FindAndReplace, FindNext,
-        FindPrevious, NewFile, NextTab, OpenFolder, OpenPaths, OpenSettings, PreviousTab,
-        QuickOpen, RefreshPreview, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace,
-        ShowGitPanel, SwapSplitSides, ToggleDiffLayout, ToggleFrameRate, ToggleScrollSync,
-        ToggleSidebar, ZoomIn, ZoomOut,
+        ActivateTab, CloseTab, CompareWithHead, CycleViewMode, DiscardChanges, Find,
+        FindAndReplace, FindNext, FindPrevious, NewFile, NextTab, OpenFolder, OpenPaths,
+        OpenSettings, PreviousTab, QuickOpen, RefreshPreview, ReopenClosedTab, ResetZoom, Save,
+        SaveAs, SearchWorkspace, ShowGitPanel, StageFile, SwapSplitSides, ToggleDiffLayout,
+        ToggleFrameRate, ToggleScrollSync, ToggleSidebar, UnstageFile, ZoomIn, ZoomOut,
     },
     assets::icons,
     diff_view::{self, BufferText, DiffView, DiffViewEvent},
@@ -45,6 +45,7 @@ use crate::{
     file_tree::{FileTreeEvent, FileTreeView},
     find_bar::FindMemory,
     frame_rate::{self, FrameRate},
+    git_actions::{ActionError, FileAction, FileActionKind},
     git_panel::{GitPanel, GitPanelEvent},
     git_store::{GitGroup, GitStore, GitStoreEvent, branch_status_text},
     layout,
@@ -324,7 +325,8 @@ impl WorkspaceView {
         // Branch and ahead/behind show in the status bar.
         let git_changed = cx.observe(&git, |_, _, cx| cx.notify());
         let git_panel = cx.new(|cx| GitPanel::new(git.clone(), cx));
-        let git_panel_events = cx.subscribe(&git_panel, Self::on_git_panel_event);
+        // In the window: a discard asks the user first (#148).
+        let git_panel_events = cx.subscribe_in(&git_panel, window, Self::on_git_panel_event);
         // The focused element is gone (it does not draw any more, or it is
         // an element of another window): keys and menu checks would go to
         // the window root, which has none of our actions (#118). Take the
@@ -519,8 +521,9 @@ impl WorkspaceView {
 
     fn on_git_panel_event(
         &mut self,
-        _: Entity<GitPanel>,
+        _: &Entity<GitPanel>,
         event: &GitPanelEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -533,8 +536,142 @@ impl WorkspaceView {
                 None => self.open_file(path.clone(), None, cx),
             },
             GitPanelEvent::OpenFile(path) => self.open_file(path.clone(), None, cx),
+            GitPanelEvent::Action(action) => self.run_file_action(action.clone(), window, cx),
             // The top row is part of the session.
             GitPanelEvent::SessionChanged => cx.notify(),
+        }
+    }
+
+    /// Stage, unstage or discard (#148). A discard or a move to the Trash
+    /// asks first (G-14); Cancel does nothing. The write runs in the write
+    /// queue of the repository; a failure shows an alert with git's text.
+    /// The app does not change an open buffer: a clean tab reloads when the
+    /// watcher reports the change, a tab with unsaved changes shows the
+    /// disk bar (F-5).
+    pub fn run_file_action(
+        &mut self,
+        action: FileAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(confirm) = action.confirm() else {
+            self.start_file_action(action, window, cx);
+            return;
+        };
+        let answers = [
+            PromptButton::new(confirm.button),
+            PromptButton::cancel(strings::CANCEL),
+        ];
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &confirm.message,
+            Some(&confirm.detail),
+            &answers,
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() != Some(0) {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.start_file_action(action, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn start_file_action(
+        &mut self,
+        action: FileAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kind = action.kind;
+        let (repo, rows, op) = action.into_write(cx);
+        let Some(task) = self
+            .git
+            .update(cx, |git, cx| git.write_files(&repo, rows, op, cx))
+        else {
+            return;
+        };
+        cx.spawn_in(window, async move |_, cx| {
+            let Err(err) = ActionError::from_result(task.await) else {
+                return;
+            };
+            tracing::warn!(?kind, "git write failed: {err:?}");
+            if !err.shows() {
+                return;
+            }
+            let (title, detail) = err.alert(kind);
+            let _ = cx.update(|window, cx| {
+                // The answer is not needed: there is only OK.
+                drop(window.prompt(
+                    PromptLevel::Warning,
+                    title,
+                    Some(&detail),
+                    &[strings::OK],
+                    cx,
+                ));
+            });
+        })
+        .detach();
+    }
+
+    /// The action of `kind` on the file of the active tab (Git menu, when
+    /// the Git panel list does not have focus). `None` when the file has
+    /// no change that `kind` acts on, or a write of it is pending.
+    fn active_file_action(&self, kind: FileActionKind, cx: &App) -> Option<FileAction> {
+        let document = self.active_document.as_ref()?.read(cx);
+        let git = self.git.read(cx);
+        let (repo, relative) = git.repo_path(document.path()?)?;
+        if git.pending_files(&repo).contains(&relative) {
+            return None;
+        }
+        let groups = git.groups(&repo)?;
+        groups.rows_of(&relative).find_map(|(group, entry)| {
+            [false, true]
+                .into_iter()
+                .filter_map(|discard| FileActionKind::of_row(group, discard))
+                .find(|found| {
+                    *found == kind
+                        || (kind == FileActionKind::Discard && *found == FileActionKind::Trash)
+                })
+                .map(|found| FileAction {
+                    kind: found,
+                    repo: repo.clone(),
+                    files: vec![entry.clone()],
+                })
+        })
+    }
+
+    /// Git ▸ Stage File for the active tab.
+    fn stage_active_file(&mut self, _: &StageFile, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(action) = self.active_file_action(FileActionKind::Stage, cx) {
+            self.run_file_action(action, window, cx);
+        }
+    }
+
+    /// Git ▸ Unstage File for the active tab.
+    fn unstage_active_file(
+        &mut self,
+        _: &UnstageFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(action) = self.active_file_action(FileActionKind::Unstage, cx) {
+            self.run_file_action(action, window, cx);
+        }
+    }
+
+    /// Git ▸ Discard Changes… for the active tab.
+    fn discard_active_file(
+        &mut self,
+        _: &DiscardChanges,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(action) = self.active_file_action(FileActionKind::Discard, cx) {
+            self.run_file_action(action, window, cx);
         }
     }
 
@@ -2707,10 +2844,18 @@ impl Render for WorkspaceView {
             .active_document
             .as_ref()
             .is_some_and(|d| d.read(cx).preview_on_save(cx));
-        let has_file = self
+        let active_path = self
             .active_document
             .as_ref()
-            .is_some_and(|document| document.read(cx).path().is_some());
+            .and_then(|document| document.read(cx).path().map(Path::to_path_buf));
+        let has_file = active_path.is_some();
+        // The Git menu acts on the active tab's file when it has a change
+        // (a badge), and the Git panel list does not have focus: there the
+        // list handles the items for its selected row (#148).
+        let git_file = active_path
+            .as_deref()
+            .is_some_and(|path| self.git.read(cx).badge(path).is_some())
+            && !self.git_panel.read(cx).contains_focus(window, cx);
         let theme = cx.theme();
         v_flex()
             .id("workspace")
@@ -2748,6 +2893,11 @@ impl Render for WorkspaceView {
             // A file of a document tab can be compared with HEAD (G-10).
             .when(has_file, |this| {
                 this.on_action(cx.listener(Self::compare_with_head))
+            })
+            .when(git_file, |this| {
+                this.on_action(cx.listener(Self::stage_active_file))
+                    .on_action(cx.listener(Self::unstage_active_file))
+                    .on_action(cx.listener(Self::discard_active_file))
             })
             // Enabled only for a document tab: a diff tab is read-only.
             .when(self.active_document.is_some(), |this| {

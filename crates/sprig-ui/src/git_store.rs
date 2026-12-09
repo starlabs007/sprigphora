@@ -256,6 +256,8 @@ pub struct PanelEntry {
     pub folder: SharedString,
     /// The badge of the change of this group.
     pub badge: Badge,
+    /// The old path of a staged rename: unstage needs both paths (G-12).
+    pub from: Option<PathBuf>,
 }
 
 impl PanelEntry {
@@ -272,7 +274,14 @@ impl PanelEntry {
             name: name.into_owned().into(),
             folder: folder.into(),
             badge,
+            from: None,
         }
+    }
+
+    /// The paths to give git for this row, relative to the root: the old
+    /// path of a staged rename too.
+    pub fn git_paths(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(self.path.as_path()).chain(self.from.as_deref())
     }
 }
 
@@ -298,10 +307,19 @@ impl RepoGroups {
                 continue;
             }
             let mut add = |group: GitGroup, badge: Badge| {
-                by_group
-                    .entry(group)
-                    .or_default()
-                    .push(PanelEntry::new(&entry.path, badge));
+                let mut row = PanelEntry::new(&entry.path, badge);
+                if let (
+                    GitGroup::Staged,
+                    EntryKind::Renamed {
+                        index: Change::Renamed,
+                        from,
+                        ..
+                    },
+                ) = (group, &entry.kind)
+                {
+                    row.from = Some(from.clone());
+                }
+                by_group.entry(group).or_default().push(row);
             };
             match &entry.kind {
                 EntryKind::Unmerged { .. } => add(GitGroup::Conflicts, Badge::Conflict),
@@ -331,6 +349,29 @@ impl RepoGroups {
     pub fn is_empty(&self) -> bool {
         self.groups.is_empty()
     }
+
+    /// The files of `group` (none if the group has no files).
+    pub fn files(&self, group: GitGroup) -> &[PanelEntry] {
+        self.groups
+            .iter()
+            .find(|(g, _)| *g == group)
+            .map_or(&[], |(_, files)| files.as_slice())
+    }
+
+    /// The groups that have the file at `path` (relative to the root),
+    /// with its row in each. Linear in the number of files: for a menu
+    /// command, not for each frame.
+    pub fn rows_of<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> impl Iterator<Item = (GitGroup, &'a PanelEntry)> + 'a {
+        self.groups.iter().filter_map(move |(group, files)| {
+            files
+                .iter()
+                .find(|file| file.path == path)
+                .map(|file| (*group, file))
+        })
+    }
 }
 
 /// A repository as the Git panel shows it.
@@ -346,6 +387,10 @@ pub struct PanelRepo {
     pub groups: Option<Arc<RepoGroups>>,
     /// The last status failed: there is no status to wait for.
     pub failed: bool,
+    /// The files (relative to the root) with a write that the window
+    /// asked for, until the status after it shows them (#148 OQ-1): the
+    /// panel dims their rows.
+    pub pending: Arc<HashSet<PathBuf>>,
 }
 
 /// Why git features are off: the app found no usable git (TDD §10.2). The
@@ -367,6 +412,18 @@ pub enum GitStoreEvent {
     /// status can stay equal (a file that stays `MM` after `git add -p`),
     /// so the gutter reads its base again on this event (G-4, #138).
     BaseChanged(RepoId),
+}
+
+/// The files of a write, which show as pending until a status that
+/// started after the write ended (#148 OQ-1).
+struct PendingWrite {
+    /// The number of the write ([`GitStore::write_files`]).
+    write: u64,
+    /// The files, relative to the repository root.
+    paths: Vec<PathBuf>,
+    /// Set when the write ends: the first status job with this number or
+    /// a higher one ends the pending state.
+    until_job: Option<usize>,
 }
 
 /// A new status of a repository, made on the background executor.
@@ -401,6 +458,9 @@ struct Repo {
     ignore: Option<Arc<RepoIgnore>>,
     /// Reads `ignore`. A new read drops (stops) the old one.
     ignore_task: Option<Task<()>>,
+    /// The number of the running status job ([`GitStore::jobs_started`]
+    /// when it started).
+    job_number: usize,
 }
 
 /// The writes of one repository that the window asked for and that have
@@ -430,6 +490,7 @@ impl Repo {
             dirty: false,
             ignore: None,
             ignore_task: None,
+            job_number: 0,
         }
     }
 
@@ -459,6 +520,11 @@ pub struct GitStore {
     /// The writes that have not ended, by repository. A line goes when its
     /// last write ends.
     writes: HashMap<RepoId, WriteLine>,
+    /// The files of writes whose new status has not come yet, by
+    /// repository.
+    pending: HashMap<RepoId, Vec<PendingWrite>>,
+    /// The number of the last write of [`GitStore::write_files`].
+    last_write: u64,
     _git: gpui::Subscription,
 }
 
@@ -478,6 +544,8 @@ impl GitStore {
             outside_generation: 0,
             jobs_started: 0,
             writes: HashMap::new(),
+            pending: HashMap::new(),
+            last_write: 0,
             _git: git,
         }
     }
@@ -550,6 +618,44 @@ impl GitStore {
         op: impl FnOnce(&dyn GitBackend) -> Result<T, GitError> + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Option<Task<Result<T, GitError>>> {
+        self.queue_write(id, None, op, cx)
+    }
+
+    /// [`GitStore::write`] for a write that changes the files `paths`
+    /// (relative to the root of `id`): stage, unstage, discard (#148). The
+    /// files are pending ([`PanelRepo::pending`]) from now until the first
+    /// status that starts after the write ends (OQ-1).
+    pub fn write_files<T: Send + 'static>(
+        &mut self,
+        id: &RepoId,
+        paths: Vec<PathBuf>,
+        op: impl FnOnce(&dyn GitBackend) -> Result<T, GitError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<T, GitError>>> {
+        if Git::get(cx).is_none() || !self.repos.contains_key(id) {
+            return None;
+        }
+        self.last_write += 1;
+        let write = self.last_write;
+        self.pending
+            .entry(id.clone())
+            .or_default()
+            .push(PendingWrite {
+                write,
+                paths,
+                until_job: None,
+            });
+        cx.notify();
+        self.queue_write(id, Some(write), op, cx)
+    }
+
+    fn queue_write<T: Send + 'static>(
+        &mut self,
+        id: &RepoId,
+        write: Option<u64>,
+        op: impl FnOnce(&dyn GitBackend) -> Result<T, GitError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<T, GitError>>> {
         let backend = Git::get(cx)?;
         if !self.repos.contains_key(id) {
             return None;
@@ -568,7 +674,7 @@ impl GitStore {
                 let result = cx
                     .background_spawn(async move { op(backend.as_ref()) })
                     .await;
-                let _ = this.update(cx, |this, cx| this.write_done(&id, parents, cx));
+                let _ = this.update(cx, |this, cx| this.write_done(&id, write, parents, cx));
                 // The caller can have dropped its task: no one waits.
                 let _ = sender.send(result);
             }
@@ -582,11 +688,51 @@ impl GitStore {
         self.writes.contains_key(id)
     }
 
+    /// The pending files of `id` ([`GitStore::write_files`]).
+    pub fn pending_files(&self, id: &RepoId) -> HashSet<PathBuf> {
+        self.pending
+            .get(id)
+            .into_iter()
+            .flatten()
+            .flat_map(|write| write.paths.iter().cloned())
+            .collect()
+    }
+
+    /// The changed files of `id` in the groups of the Git panel. `None`
+    /// until its first status, and after a status that failed.
+    pub fn groups(&self, id: &RepoId) -> Option<Arc<RepoGroups>> {
+        let repo = self.repos.get(id)?;
+        repo.status.as_ref().map(|_| repo.groups.clone())
+    }
+
+    /// The repository of the file at `path` (a full path), and the path
+    /// relative to its root.
+    pub fn repo_path(&self, path: &Path) -> Option<(RepoId, PathBuf)> {
+        let repo = self.repo_of(path)?;
+        let relative = path.strip_prefix(repo.info.id.root()).ok()?;
+        Some((repo.info.id.clone(), relative.to_path_buf()))
+    }
+
     /// A write of `id` ended (also with an error: git can have changed
     /// something before it failed). The parents that have `id` as a
     /// submodule were found when the write was asked for, so they refresh
     /// also when `id` left the window meanwhile (#154 review).
-    fn write_done(&mut self, id: &RepoId, parents: Vec<RepoId>, cx: &mut Context<Self>) {
+    fn write_done(
+        &mut self,
+        id: &RepoId,
+        write: Option<u64>,
+        parents: Vec<RepoId>,
+        cx: &mut Context<Self>,
+    ) {
+        // The status that shows the result starts after now: the next job
+        // number or a higher one.
+        let next_job = self.jobs_started + 1;
+        if let Some(pending) = write
+            .zip(self.pending.get_mut(id))
+            .and_then(|(write, list)| list.iter_mut().find(|p| p.write == write))
+        {
+            pending.until_job = Some(next_job);
+        }
         if let Some(line) = self.writes.get_mut(id) {
             line.pending -= 1;
             if line.pending == 0
@@ -740,6 +886,7 @@ impl GitStore {
                     .map(|status| branch_name_text(&status.branch).into()),
                 groups: repo.status.as_ref().map(|_| repo.groups.clone()),
                 failed: repo.failed,
+                pending: Arc::new(self.pending_files(&repo.info.id)),
             })
             .collect()
     }
@@ -925,6 +1072,7 @@ impl GitStore {
             repo.dirty = false;
         }
         self.repos.clear();
+        self.pending.clear();
         let folders: HashSet<PathBuf> = self.outside_folders.drain().map(|(f, _)| f).collect();
         self.outside_task = None;
         cx.emit(GitStoreEvent::ReposChanged);
@@ -1063,6 +1211,8 @@ impl GitStore {
         let before = self.repos.len();
         self.repos
             .retain(|_, repo| repo.in_workspace || repo.outside);
+        let repos = &self.repos;
+        self.pending.retain(|id, _| repos.contains_key(id));
         if self.repos.len() != before || !new.is_empty() {
             cx.emit(GitStoreEvent::ReposChanged);
             cx.notify();
@@ -1095,6 +1245,7 @@ impl GitStore {
             return;
         }
         self.jobs_started += 1;
+        repo.job_number = self.jobs_started;
         // The smoke check of #132 counts these lines (`SPRIG_LOG`).
         tracing::debug!(root = %id.root().display(), "git status");
         let id = id.clone();
@@ -1149,6 +1300,7 @@ impl GitStore {
             _ => None,
         };
         self.apply_status(id, result, cx);
+        self.end_pending(id, cx);
         if ok {
             let ms = background.as_millis();
             let ui_us = started.elapsed().as_micros();
@@ -1159,6 +1311,26 @@ impl GitStore {
             && std::mem::take(&mut repo.dirty)
         {
             self.refresh(id, cx);
+        }
+    }
+
+    /// A status job of `id` ended (also when it failed, or gave an equal
+    /// status): the writes that ended before it started are not pending
+    /// any more.
+    fn end_pending(&mut self, id: &RepoId, cx: &mut Context<Self>) {
+        let Some(job) = self.repos.get(id).map(|repo| repo.job_number) else {
+            return;
+        };
+        let Some(list) = self.pending.get_mut(id) else {
+            return;
+        };
+        let before = list.len();
+        list.retain(|write| write.until_job.is_none_or(|until| until > job));
+        if list.len() != before {
+            if list.is_empty() {
+                self.pending.remove(id);
+            }
+            cx.notify();
         }
     }
 

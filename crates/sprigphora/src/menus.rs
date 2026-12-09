@@ -13,14 +13,15 @@ use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType};
 use sprig_ui::{
     MAX_HEADING_LEVEL, MenuChecks, RecentItems,
     actions::{
-        About, ClearRecentItems, CloseTab, CloseWindow, CompareWithHead, CycleViewMode, Find,
-        FindAndReplace, FindNext, FindPrevious, Hide, HideOthers, InsertLink, Minimize, NewFile,
-        NextTab, OpenFile, OpenFolder, OpenRecentFile, OpenRecentWorkspace, OpenSettings,
-        PreviousTab, QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom,
-        Save, SaveAs, SearchWorkspace, SetHeading, ShowAll, ShowDefaultSettings, ShowGitPanel,
-        ShowHelp, SwapSplitSides, ToggleBold, ToggleBulletList, ToggleDiffLayout, ToggleFrameRate,
-        ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote,
-        ToggleScrollSync, ToggleSidebar, ToggleTaskList, Zoom, ZoomIn, ZoomOut,
+        About, ClearRecentItems, CloseTab, CloseWindow, CompareWithHead, CycleViewMode,
+        DiscardChanges, Find, FindAndReplace, FindNext, FindPrevious, Hide, HideOthers, InsertLink,
+        Minimize, NewFile, NextTab, OpenFile, OpenFolder, OpenRecentFile, OpenRecentWorkspace,
+        OpenSettings, PreviousTab, QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab,
+        ResetZoom, Save, SaveAs, SearchWorkspace, SetHeading, ShowAll, ShowDefaultSettings,
+        ShowGitPanel, ShowHelp, StageFile, SwapSplitSides, ToggleBold, ToggleBulletList,
+        ToggleDiffLayout, ToggleFrameRate, ToggleFullScreen, ToggleInlineCode, ToggleItalic,
+        ToggleNumberedList, ToggleQuote, ToggleScrollSync, ToggleSidebar, ToggleTaskList,
+        UnstageFile, Zoom, ZoomIn, ZoomOut,
     },
     strings,
 };
@@ -60,8 +61,6 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action(strings::MENU_SAVE, Save),
             MenuItem::action(strings::MENU_SAVE_AS, SaveAs),
-            MenuItem::separator(),
-            MenuItem::action(strings::MENU_COMPARE_WITH_HEAD, CompareWithHead),
             MenuItem::separator(),
             MenuItem::action(strings::MENU_CLOSE_TAB, CloseTab),
             MenuItem::action(strings::MENU_REOPEN_CLOSED_TAB, ReopenClosedTab),
@@ -106,7 +105,6 @@ pub fn set_menus(cx: &mut App) {
         ]),
         Menu::new(strings::MENU_VIEW).items([
             MenuItem::action(strings::MENU_TOGGLE_SIDEBAR, ToggleSidebar),
-            MenuItem::action(strings::MENU_SHOW_GIT_PANEL, ShowGitPanel),
             MenuItem::action(strings::MENU_CYCLE_VIEW_MODE, CycleViewMode),
             MenuItem::action(strings::MENU_TOGGLE_DIFF_LAYOUT, ToggleDiffLayout),
             MenuItem::action(strings::MENU_SWAP_SPLIT_SIDES, SwapSplitSides),
@@ -122,6 +120,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action(strings::MENU_TOGGLE_FULL_SCREEN, ToggleFullScreen),
         ]),
+        git_menu(),
         Menu::new(strings::MENU_WINDOW).items([
             MenuItem::action(strings::MENU_MINIMIZE, Minimize),
             MenuItem::action(strings::MENU_ZOOM, Zoom),
@@ -131,6 +130,21 @@ pub fn set_menus(cx: &mut App) {
         ]),
         Menu::new(strings::MENU_HELP).items([MenuItem::action(strings::menu_help(), ShowHelp)]),
     ]);
+}
+
+/// The Git menu (#148 OQ-5), between View and Window. Its file items act
+/// on the selected Git panel row while the panel list has focus, else on
+/// the active tab's file; each is enabled only when that file has a
+/// change it acts on. Later M4 issues add commit, branch and remote items.
+pub fn git_menu() -> Menu {
+    Menu::new(strings::MENU_GIT).items([
+        MenuItem::action(strings::MENU_SHOW_GIT_PANEL, ShowGitPanel),
+        MenuItem::action(strings::MENU_COMPARE_WITH_HEAD, CompareWithHead),
+        MenuItem::separator(),
+        MenuItem::action(strings::MENU_STAGE_FILE, StageFile),
+        MenuItem::action(strings::MENU_UNSTAGE_FILE, UnstageFile),
+        MenuItem::action(strings::MENU_DISCARD_CHANGES, DiscardChanges),
+    ])
 }
 
 /// File ▸ Open Recent (F-7): the recent workspaces, the recent files, then

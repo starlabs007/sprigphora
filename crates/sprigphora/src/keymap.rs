@@ -9,13 +9,14 @@ use sprig_ui::{
     MAX_HEADING_LEVEL, MAX_TAB_NUMBER,
     actions::{
         ActivateTab, CloseFindBar, CloseQuickOpen, CloseTab, CloseWindow, CollapseSelected,
-        CycleViewMode, ExpandSelected, Find, FindAndReplace, FindNext, FindPrevious,
-        FocusSearchField, FocusSearchResults, Hide, HideOthers, InsertLink, Minimize, NewFile,
-        NextTab, OpenFile, OpenFolder, OpenSelected, OpenSettings, PreviousTab, QuickOpen, Quit,
-        RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace,
-        SelectNext, SelectPrevious, SetHeading, ShowGitPanel, SwapSplitSides, ToggleBold,
-        ToggleBulletList, ToggleDiffLayout, ToggleFullScreen, ToggleInlineCode, ToggleItalic,
-        ToggleNumberedList, ToggleQuote, ToggleSidebar, ToggleTaskList, ZoomIn, ZoomOut,
+        CycleViewMode, DiscardChanges, ExpandSelected, Find, FindAndReplace, FindNext,
+        FindPrevious, FocusSearchField, FocusSearchResults, Hide, HideOthers, InsertLink, Minimize,
+        NewFile, NextTab, OpenFile, OpenFolder, OpenSelected, OpenSettings, PreviousTab, QuickOpen,
+        Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs,
+        SearchWorkspace, SelectNext, SelectPrevious, SetHeading, ShowGitPanel, SwapSplitSides,
+        ToggleBold, ToggleBulletList, ToggleDiffLayout, ToggleFullScreen, ToggleInlineCode,
+        ToggleItalic, ToggleNumberedList, ToggleQuote, ToggleSidebar, ToggleStaged, ToggleTaskList,
+        ZoomIn, ZoomOut,
     },
     diff_view, file_tree, find_bar, git_panel, quick_open, search_panel,
 };
@@ -121,6 +122,14 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("left", CollapseSelected, Some(git_panel::KEY_CONTEXT)),
         KeyBinding::new("right", ExpandSelected, Some(git_panel::KEY_CONTEXT)),
         KeyBinding::new("enter", OpenSelected, Some(git_panel::KEY_CONTEXT)),
+        // Stage or unstage, and discard, only while the list has focus: no
+        // global key (#148 OQ-2).
+        KeyBinding::new("space", ToggleStaged, Some(git_panel::KEY_CONTEXT)),
+        KeyBinding::new(
+            "cmd-backspace",
+            DiscardChanges,
+            Some(git_panel::KEY_CONTEXT),
+        ),
     ]);
     // Format (E-10, #52 Q1). ⌘B is Toggle Sidebar and ⌘1–⌘9 are tabs, so
     // bold and headings use other keys. macOS can report a shifted key as

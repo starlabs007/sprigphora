@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.63 (M4-02: fetch, pull and push with progress and cancel §10.1, §10.3, §13.4, #147) |
+| Status | Draft v0.64 (M4-03: stage, unstage and discard in the Git panel, the Git menu §9.4, §9.5, §10.3, #148) |
 | Date | 2026-12-09 |
 | Based on | `docs/PRD.md` v0.23 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1524,8 +1524,7 @@ and the status bar read from it.
   also with an error (git can change something before it fails), the
   status of the repository and of its submodule parents runs again, and
   `GitStoreEvent::BaseChanged` tells the gutter to read its base again.
-  `is_writing(repo)` is true from the ask to the end (M4-03 dims rows with
-  it). The writes are kept apart from the repositories of the window: a
+  `is_writing(repo)` is true from the ask to the end. The writes are kept apart from the repositories of the window: a
   write that the user asked for runs to its end also when its repository
   leaves the window meanwhile (the last tab of an outside file closes),
   and its submodule parents (found when it was asked for) still refresh
@@ -1602,7 +1601,7 @@ and the status bar read from it.
   has no branch (PRD G-3 changed in #123: the same text twice, and a
   workspace folder that is not in a repository had none).
 - **Git panel (G-2, #124):** `GitPanel` (`sprig-ui/src/git_panel.rs`),
-  the third sidebar panel ("Git", ⌃⇧G, View ▸ Git; ⌘⇧G stays Find
+  the third sidebar panel ("Git", ⌃⇧G, Git ▸ Git Panel; ⌘⇧G stays Find
   Previous, Q4). ⌃⇧G shows the sidebar and the panel and focuses its
   list. One section per repository (folder name and branch name):
   workspace repositories first, then the ones of open files outside it,
@@ -1632,8 +1631,57 @@ and the status bar read from it.
   for git, the `GitOff` reason with an Open Settings button, "No git
   repository." (the store notifies when its search for repositories
   ends, also with none found). A repository whose status failed shows
-  only its title. The panel lives as long as the window. No stage, unstage
-  or commit (M4).
+  only its title. The panel lives as long as the window.
+- **Stage, unstage, discard (G-12, G-14, #148):** each file row has
+  buttons (on hover and on the selected row, as Open File, with a
+  VoiceOver label): Staged Changes → Unstage (Lucide `minus`); Changes →
+  Discard Changes (`undo-2`) and Stage (`plus`); Untracked → Move to
+  Trash (`trash`) and Stage; Merge Conflicts → Stage (it marks the file
+  resolved). Group titles: Staged Changes → Unstage All; Changes →
+  Discard All and Stage All; Untracked → Move All to Trash and Stage All;
+  Merge Conflicts none (OQ-3: the owner chose Discard All, with a confirm
+  that lists the files). Keys while the list has focus (OQ-2): Space
+  stages or unstages the selected file row, ⌘⌫ discards it. The Git menu
+  (below) acts on the selected row while the list has focus, else on the
+  file of the active tab; an item is enabled only when that file has a
+  change it acts on (for the active tab: any badge, and the action looks
+  up the file's rows when it runs). The panel sends
+  `GitPanelEvent::Action(FileAction)` (`sprig-ui/src/git_actions.rs`: a
+  kind and the rows of one repository); the workspace view runs it. A
+  staged rename gives git both paths (`PanelEntry::from`).
+  - **Confirm:** a discard or a move to the Trash asks first (native
+    alert, Warning, as the F-6 guard): "Discard changes to “name”? / This
+    cannot be undone." or "Move “name” to the Trash? / Git does not track
+    this file.". For more than one file the detail lists the paths
+    (`CONFIRM_MAX_LISTED_FILES`, 10; then "and N more files"). Cancel
+    (Esc) does nothing. Stage and unstage do not ask.
+  - **Run:** `GitStore::write_files(repo, rows, op)` queues the write as
+    `write` does, and marks the rows' paths pending (`PanelRepo::pending`)
+    from the ask until the first status job that starts after the write
+    ends (a job that ran meanwhile can show the old state): each job has a
+    number, and the write records the next one when it ends. Pending rows
+    are dimmed (`GIT_PENDING_ROW_OPACITY`) and have no buttons; Space and
+    ⌘⌫ skip them (OQ-1: the row moves to its new group with the status,
+    not before). A failed write ends the pending state the same way.
+  - **Trash (OQ-4):** an untracked file goes to the macOS Trash through
+    the `Trash` global (`sprigphora/src/trash.rs`: the `trash` crate, MIT,
+    with `NSFileManager trashItemAtURL:`; its default Finder method runs
+    `osascript`, and macOS asks to let the app control Finder). The move
+    runs in the write queue too, so the status after it runs. Finder may
+    show no "Put Back" for the file (a macOS bug). Tests set a fake.
+  - **Errors:** an alert (Warning, OK) with the title of the action
+    ("Could not stage the changes." …) and, as the detail, a hint for a
+    known `Refusal` (`Locked` in M4-03) and git's text. A write that a
+    closed window stopped (`Cancelled`) shows nothing.
+  - **Open buffers (F-5, F-11):** the app does not change a buffer. After
+    a discard the watcher reports the file: a clean tab reloads, a tab
+    with unsaved changes shows the disk bar. Stage and unstage change no
+    file in the work tree.
+- **Git menu (#148 OQ-5):** a top-level menu between View and Window: Git
+  Panel (⌃⇧G, was View ▸ Git), Compare with HEAD (was in File, owner
+  comment on #148), Stage File, Unstage File, Discard Changes… (⌘⌫ shows
+  only while the Git panel list has focus). Later M4 issues add commit,
+  branch and remote items.
 - **F-11:** git runs with `GIT_OPTIONAL_LOCKS=0` (§10.3), so a status does
   not write the index, also when a file's time changed but its content did
   not (a plain `git status` writes the index then). Test:
@@ -1769,7 +1817,7 @@ Diff tab (M3-06, #126, `sprig-ui/src/diff_view.rs`):
   folder detail only between tabs with the same title: documents with
   the same name, or diff tabs with the same name and target
   (`tab_bar_details`).
-- Opens from the Git panel (§9.4) and from File ▸ Compare with HEAD (the
+- Opens from the Git panel (§9.4) and from Git ▸ Compare with HEAD (the
   file of the active document tab, working tree ↔ HEAD), and from Compare
   in the disk-change bar (§8.3). A second open of the same file and target
   goes to the tab that is open. A new tab of a dirty file gets the buffer
@@ -2182,7 +2230,7 @@ profiling shows a need (PRD §5).
     (#155 review).
 - Discard (G-14) after confirm: tracked file → `git restore --worktree`
   (back to the index; a staged change stays staged); untracked file →
-  move to Trash, not delete (M4-03).
+  move to Trash, not delete (M4-03, §9.4). The UI asks first.
 
 ### 10.4 Repository discovery (G-1)
 
@@ -2738,7 +2786,7 @@ Flow 9 (#128, read part): after flows 2–5 the scratch file differs from
 the commit, so it has the `M` badge and is the only row of the Git panel;
 no corpus file has a badge; the status bar branch is `main`; a click on
 the row opens its Index ↔ Working Tree diff; the scratch file has gutter
-marks and `bom-crlf.md` none; File ▸ Compare with HEAD on `bom-crlf.md`
+marks and `bom-crlf.md` none; Git ▸ Compare with HEAD on `bom-crlf.md`
 shows "No changes." (BOM and CRLF through `cat-file` and decode). At the
 end of flow 9 the git index has the same bytes and modification time as
 before the app started (`GIT_OPTIONAL_LOCKS=0`, §10.3). M4 adds stage,

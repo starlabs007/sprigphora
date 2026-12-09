@@ -105,9 +105,23 @@ sprig_actions!(
     /// Diff view: switch the layout of the active diff tab between side
     /// by side and inline (G-7, G-8, #126 Q2).
     ToggleDiffLayout,
-    /// File ▸ Compare with HEAD: open the diff of the file of the active
-    /// tab against the last commit (G-10, #126).
+    /// Git ▸ Compare with HEAD: open the diff of the file of the active
+    /// tab against the last commit (G-10, #126). In the Git menu since
+    /// #148 (was in File).
     CompareWithHead,
+    /// Git ▸ Stage File (G-12, #148): stage the file of the selected Git
+    /// panel row when the panel has focus, else of the active tab.
+    StageFile,
+    /// Git ▸ Unstage File: unstage the file of the selected row, or of the
+    /// active tab.
+    UnstageFile,
+    /// Git ▸ Discard Changes… (G-14, ⌘⌫ in the Git panel): discard the work
+    /// tree changes of the file of the selected row, or of the active tab,
+    /// after a confirm. An untracked file goes to the Trash.
+    DiscardChanges,
+    /// Git panel (Space): stage the selected row, or unstage it in Staged
+    /// Changes (#148 OQ-2).
+    ToggleStaged,
     /// Search panel: move from the result list to the query field (Esc).
     FocusSearchField,
     /// Enter or exit full screen.

@@ -22,6 +22,7 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
+trash.workspace = true
 
 [dev-dependencies]
 sprig-test-support.workspace = true

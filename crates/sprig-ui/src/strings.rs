@@ -113,8 +113,18 @@ pub const MENU_SEARCH_WORKSPACE: &str = "Search Workspace…";
 
 /// View menu: Toggle Sidebar.
 pub const MENU_TOGGLE_SIDEBAR: &str = "Toggle Sidebar";
-/// View menu: show the Git panel (⌃⇧G, G-2).
-pub const MENU_SHOW_GIT_PANEL: &str = "Git";
+/// Git menu (#148 OQ-5): between View and Window.
+pub const MENU_GIT: &str = "Git";
+/// Git menu: show the Git panel (⌃⇧G, G-2).
+pub const MENU_SHOW_GIT_PANEL: &str = "Git Panel";
+/// Git menu: stage the file of the selected Git panel row, or of the
+/// active tab (G-12).
+pub const MENU_STAGE_FILE: &str = "Stage File";
+/// Git menu: unstage the file (G-12).
+pub const MENU_UNSTAGE_FILE: &str = "Unstage File";
+/// Git menu: discard the work tree changes of the file, after a confirm
+/// (G-14).
+pub const MENU_DISCARD_CHANGES: &str = "Discard Changes\u{2026}";
 /// View menu: Cycle View Mode.
 pub const MENU_CYCLE_VIEW_MODE: &str = "Cycle View Mode";
 /// View menu: side by side ↔ inline in the active diff tab.
@@ -728,6 +738,68 @@ pub const GIT_OPEN_SETTINGS: &str = "Open Settings";
 pub const GIT_OPEN_FILE: &str = "Open File";
 /// Git panel: the VoiceOver label of the list.
 pub const GIT_LIST_LABEL: &str = "Changed files";
+/// Git panel (#148): the row button and tooltip that stages the file.
+pub const GIT_STAGE: &str = "Stage";
+/// Git panel: the row button that stages a conflicted file (it marks the
+/// conflict resolved).
+pub const GIT_MARK_RESOLVED: &str = "Stage (Mark Resolved)";
+/// Git panel: the row button that unstages the file.
+pub const GIT_UNSTAGE: &str = "Unstage";
+/// Git panel: the row button that discards the changes of the file.
+pub const GIT_DISCARD: &str = "Discard Changes";
+/// Git panel: the row button that moves an untracked file to the Trash.
+pub const GIT_MOVE_TO_TRASH: &str = "Move to Trash";
+/// Git panel: the group button that stages all files of the group.
+pub const GIT_STAGE_ALL: &str = "Stage All";
+/// Git panel: the group button that unstages all files of the group.
+pub const GIT_UNSTAGE_ALL: &str = "Unstage All";
+/// Git panel: the group button that discards all files of the group
+/// (#148 OQ-3), after a confirm that lists them.
+pub const GIT_DISCARD_ALL: &str = "Discard All";
+/// Git panel: the group button that moves all untracked files to the
+/// Trash, after a confirm that lists them.
+pub const GIT_TRASH_ALL: &str = "Move All to Trash";
+
+/// Alert (G-14): discard the changes of one file.
+pub fn git_discard_file(name: &str) -> String {
+    format!("Discard changes to \u{201C}{name}\u{201D}?")
+}
+/// Alert: discard the changes of more than one file.
+pub fn git_discard_files(count: usize) -> String {
+    format!("Discard changes to {}?", plural(count, "file", "files"))
+}
+/// Alert detail of a discard: the last line.
+pub const GIT_DISCARD_DETAIL: &str = "This cannot be undone.";
+/// Alert (#148 OQ-4): move one untracked file to the Trash.
+pub fn git_trash_file(name: &str) -> String {
+    format!("Move \u{201C}{name}\u{201D} to the Trash?")
+}
+/// Alert: move more than one untracked file to the Trash.
+pub fn git_trash_files(count: usize) -> String {
+    format!("Move {} to the Trash?", plural(count, "file", "files"))
+}
+/// Alert detail of a move to the Trash.
+pub const GIT_TRASH_DETAIL: &str = "Git does not track this file.";
+/// Alert detail of a move of more than one file to the Trash.
+pub const GIT_TRASH_FILES_DETAIL: &str = "Git does not track these files.";
+/// The last line of a file list in an alert, for the files that it does
+/// not show.
+pub fn git_more_files(count: usize) -> String {
+    let word = if count == 1 { "file" } else { "files" };
+    format!("and {} more {word}", group_digits(count))
+}
+/// Error alert: stage failed.
+pub const GIT_STAGE_FAILED: &str = "Could not stage the changes.";
+/// Error alert: unstage failed.
+pub const GIT_UNSTAGE_FAILED: &str = "Could not unstage the changes.";
+/// Error alert: discard failed.
+pub const GIT_DISCARD_FAILED: &str = "Could not discard the changes.";
+/// Error alert: the move to the Trash failed.
+pub const GIT_TRASH_FAILED: &str = "Could not move the file to the Trash.";
+/// Error alert hint: a git lock file exists (`Refusal::Locked`).
+pub const GIT_HINT_LOCKED: &str = "Another git command is running, or one stopped and left a lock file. Wait for the other command to end. If no git command runs, remove the lock file that git names below.";
+/// Error alert detail: the app has no Trash to move files to.
+pub const GIT_NO_TRASH: &str = "The Trash is not available.";
 /// The branch text of a detached `HEAD` with no commit id (git gave none).
 pub const GIT_DETACHED: &str = "HEAD";
 

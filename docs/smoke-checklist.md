@@ -2,7 +2,7 @@
 
 Checks that the automated tests cannot do (TDD §13.7): real FSEvents from
 other apps, Finder and Dock, real keyboards and system settings. Do the
-"M1", "M2" and "M3" parts at the end of their milestone and before each
+"M1", "M2", "M3" and "M4" parts at the end of their milestone and before each
 release. Do the "Before release" part before each release.
 
 ## How to run the checks
@@ -165,7 +165,7 @@ Real git, real menus and a real display only: the rest of the diff view is in `s
 | # | Step | Expected |
 | --- | --- | --- |
 | 9.23 | In a real repo, change a tracked file and stage a part of it (`git add -p`). In the Git panel, click the file in Staged Changes, then in Changes. Then run `git add` on the file in Terminal. | Two diff tabs, "staged" and "unstaged", with the real git versions. After `git add`, within a moment the "unstaged" tab shows "No changes." and the "staged" tab shows all changes. |
-| 9.24 | With a diff tab active, use View ▸ Toggle Diff Layout; with a document tab active, use File ▸ Compare with HEAD. | The menu item shows ⌘E and toggles the layout; Compare with HEAD opens a "HEAD" diff tab. In a document tab View ▸ Toggle Diff Layout is disabled. |
+| 9.24 | With a diff tab active, use View ▸ Toggle Diff Layout; with a document tab active, use Git ▸ Compare with HEAD. | The menu item shows ⌘E and toggles the layout; Compare with HEAD opens a "HEAD" diff tab. In a document tab View ▸ Toggle Diff Layout is disabled. |
 | 9.25 | Turn on View ▸ Show Frame Rate. Open the diff of a tracked 5 MB file with many changes. Scroll fast up and down, and left and right with a trackpad. Stop, and wait 2 s. | The scroll is smooth (no visible frame drops). While it scrolls, the counter in the status bar shows about the refresh rate of the display (for example "120 fps") and a slowest frame under its frame budget (8.3 ms at 120 Hz). After the stop it shows "0 fps" (P-4, P-8). |
 | 9.26 | Add a long line of Chinese or Japanese text to a tracked file; open its diff and scroll to the right end. | While it scrolls, a horizontal scrollbar shows at the bottom. The scroll stops when the end of the line reaches the right edge. |
 | 9.28 | In a folder that is not a git repo, type in a file (do not save). Change and save it in another editor. Click Compare in the bar. Change the file in the other editor again, then type more in the tab. Then click Reload (Discard). | A "disk" diff tab opens: Disk (left) and Editor (right). The bar stays in the document tab. The diff follows the second change and your typing. After Reload the diff tab shows "No changes." (F-5, #127). |
@@ -179,6 +179,21 @@ Real git, real menus and a real display only: the rest of the diff view is in `s
 | 9.31 | After 9.30, stop all input and wait 10 s. | The counter shows "0 fps": no redraw when the status did not change (P-8). |
 | 9.32 | Open a repo with a submodule that has a change (for example add a line to a file in the submodule). | The submodule folder has a dot and its own files have badges. The Git panel shows the submodule as its own section. |
 | 9.33 | Set `"appearance": "dark"` in the settings (Default Dark). Look at the badges, the Git panel, the gutter marks and a diff tab (both layouts). | All letters, marks and diff colors are easy to read on the dark background. |
+
+## M4
+
+### Stage, unstage and discard (G-12, G-14, #148)
+
+Real git, the real Trash, real alerts and VoiceOver only: the rest is in `sprigphora/src/git_write_tests.rs`.
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 10.1 | In a real repo, make an untracked file `scratch.md`. In the Git panel, move the pointer over its row and click Move to Trash (trash icon). Read the alert, then click Move to Trash. Open the Trash in Finder. | The alert reads "Move “scratch.md” to the Trash?" and "Git does not track this file.". macOS does not ask to let the app control Finder. The file is in the Finder Trash, and its row leaves the panel. |
+| 10.2 | Change a tracked file and save it. Open it in the app and type some text (do not save). In the Git panel, click Discard Changes (undo icon) on its Changes row. Click Cancel, then do it again and click Discard Changes. | Cancel changes nothing. After Discard Changes the file on disk has its staged (index) text again (check with `git diff` in Terminal). The tab keeps the text that you typed and shows the disk bar (F-5). |
+| 10.3 | Look at the menu bar. Select a row in Changes and press Space; select it in Staged Changes and press Space. Then click in a document tab of a changed file and use Git ▸ Stage File and Git ▸ Unstage File. | The Git menu is between View and Window: Git Panel (⌃⇧G), Compare with HEAD, Stage File, Unstage File, Discard Changes…. View and File have no Git items. Each row moves to its new group within a moment; while it waits it is dimmed. `git status` in Terminal agrees. |
+| 10.4 | Change two tracked files. On the Changes group title, click Discard All. Click Cancel. | The alert lists the two paths and says that this cannot be undone. Cancel changes nothing. |
+| 10.5 | In Terminal, run `touch .git/index.lock` in the repo. Stage a file in the Git panel. Then remove the lock file and stage it again. | An alert "Could not stage the changes." with the lock hint and git's text, which names the lock file. The second stage works. |
+| 10.6 | With VoiceOver on, move to a selected row of each group and to each group title, and to the row buttons. | VoiceOver reads a label for each button: Stage, Unstage, Discard Changes, Move to Trash, Stage (Mark Resolved), Stage All, Unstage All, Discard All, Move All to Trash, Open File. |
 
 ## Before release
 
