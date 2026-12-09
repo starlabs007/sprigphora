@@ -5,9 +5,9 @@ use crate::{
     CONTENT_WIDTH_RANGE, DEFAULT_BLOCK_REMOTE_IMAGES, DEFAULT_EDITOR_FONT_FAMILY,
     DEFAULT_EDITOR_FONT_SIZE, DEFAULT_LINE_NUMBERS, DEFAULT_MARKDOWN_HIGHLIGHTING,
     DEFAULT_PLAIN_SOURCE_MB, DEFAULT_PREVIEW_CONTENT_WIDTH, DEFAULT_PREVIEW_FONT_FAMILY,
-    DEFAULT_PREVIEW_FONT_SIZE, DEFAULT_PREVIEW_ON_SAVE_MB, DEFAULT_SCROLL_SYNC, DEFAULT_SOFT_WRAP,
-    DEFAULT_UI_FONT_FAMILY, DEFAULT_UI_FONT_SIZE, FONT_SIZE_RANGE, LARGE_FILE_MB_RANGE,
-    SYSTEM_FONT, Settings,
+    DEFAULT_PREVIEW_FONT_SIZE, DEFAULT_PREVIEW_ON_SAVE_MB, DEFAULT_SCROLL_SYNC, DEFAULT_SHOW_FPS,
+    DEFAULT_SOFT_WRAP, DEFAULT_UI_FONT_FAMILY, DEFAULT_UI_FONT_SIZE, FONT_SIZE_RANGE,
+    LARGE_FILE_MB_RANGE, SYSTEM_FONT, Settings,
 };
 
 /// Text of a new `settings.json`. The app writes it only when the user opens
@@ -63,7 +63,10 @@ pub fn default_settings_text() -> String {
     // The Read, Split and Source buttons in the title bar: "icons" (the
     // mode name shows when the pointer is on a button), or
     // "icons_and_labels".
-    "mode_switch": {mode_switch}
+    "mode_switch": {mode_switch},
+    // Show the frame rate in the status bar: frames drawn in the last
+    // second and the slowest frame. For checks of smooth scrolling.
+    "show_fps": {DEFAULT_SHOW_FPS}
   }},
 
   // The view of a tab.
