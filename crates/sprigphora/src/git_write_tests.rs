@@ -611,3 +611,45 @@ fn a_row_is_dimmed_until_the_status_shows_the_write(cx: &mut TestAppContext) {
     assert!(!flow.shows("git-pending-row", cx));
     assert!(flow.row("M guide.md docs", false, cx) < flow.row("Changes 1", false, cx));
 }
+
+#[gpui::test]
+fn a_button_acts_on_its_row_after_the_rows_move(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let panel = flow.panel(cx);
+    let ix = flow.row("M guide.md docs", false, cx);
+    // The Stage button of the guide.md row in the last frame. (A test
+    // click cannot hit an old frame: the test window draws first.)
+    let target = cx
+        .read(|cx| panel.read(cx).button_target(ix))
+        .expect("a row");
+    // A new status puts a.md before guide.md in Changes: `ix` is another
+    // row now.
+    let mut status = root_status();
+    status.entries.insert(
+        0,
+        entry("a.md", ordinary(Change::Unmodified, Change::Modified)),
+    );
+    flow.git.set_status(&flow.repo, status);
+    flow.watcher
+        .send(vec![FsEvent::Modified(flow.root.join(".git/index"))]);
+    cx.run_until_parked();
+    assert_ne!(flow.row("M guide.md docs", false, cx), ix);
+    panel.update(cx, |panel, cx| panel.press_button(&target, false, cx));
+    flow.draw(cx);
+    assert_eq!(flow.take_writes(), [flow.stage(&["docs/guide.md"])]);
+
+    // A row that is gone does nothing.
+    let staged = flow.row("M staged.md", false, cx);
+    let target = cx
+        .read(|cx| panel.read(cx).button_target(staged))
+        .expect("a row");
+    let mut status = root_status();
+    status.entries.retain(|e| e.path != Path::new("staged.md"));
+    flow.git.set_status(&flow.repo, status);
+    flow.watcher
+        .send(vec![FsEvent::Modified(flow.root.join(".git/index"))]);
+    flow.draw(cx);
+    panel.update(cx, |panel, cx| panel.press_button(&target, false, cx));
+    flow.draw(cx);
+    assert!(flow.take_writes().is_empty());
+}

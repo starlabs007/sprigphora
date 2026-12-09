@@ -134,8 +134,12 @@ pub fn set_menus(cx: &mut App) {
 
 /// The Git menu (#148 OQ-5), between View and Window. Its file items act
 /// on the selected Git panel row while the panel list has focus, else on
-/// the active tab's file; each is enabled only when that file has a
-/// change it acts on. Later M4 issues add commit, branch and remote items.
+/// the active tab's file. For a row, an item is enabled only when the row
+/// has its action. For the active tab, the items are enabled when the file
+/// has any change (a badge): the item finds the file's rows only when it
+/// runs, and does nothing if none has its action (a check of the status
+/// on each frame would cost too much in a large status, P-7). Later M4
+/// issues add commit, branch and remote items.
 pub fn git_menu() -> Menu {
     Menu::new(strings::MENU_GIT).items([
         MenuItem::action(strings::MENU_SHOW_GIT_PANEL, ShowGitPanel),

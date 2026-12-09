@@ -98,6 +98,11 @@ pub enum GitRow {
     NoChanges(usize),
 }
 
+/// The row of an action button, by what it shows: the click finds the
+/// same row again also when the rows changed after the last frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ButtonTarget(RowKey);
+
 /// A row by what it shows, not by its index: it finds the same row again
 /// after an update.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -695,8 +700,31 @@ impl GitPanel {
             .collect()
     }
 
+    /// The row at `ix`, for a button that acts on it later
+    /// ([`GitPanel::press_button`]).
+    pub fn button_target(&self, ix: usize) -> Option<ButtonTarget> {
+        Some(ButtonTarget(self.row_key(ix)?))
+    }
+
+    /// A click on an action button of the row `target`: its discard
+    /// (`discard`), else stage or unstage; for a group row, of all its
+    /// files. The row is found again by its key: a status can change the
+    /// rows after the last frame, and then the index of the frame is
+    /// another row (#156 review). A row that is gone does nothing.
+    pub fn press_button(&mut self, target: &ButtonTarget, discard: bool, cx: &mut Context<Self>) {
+        let Some(ix) = self.find_row(&target.0) else {
+            return;
+        };
+        if target.0.path.is_some() {
+            self.run_row_action(ix, discard, cx);
+        } else {
+            self.run_group_action(ix, discard, cx);
+        }
+    }
+
     /// One button of [`GitPanel::action_buttons`]. Its debug selector is
-    /// set only on the selected row (tests click it).
+    /// set only on the selected row (tests click it). The click acts on the
+    /// row that the button showed ([`GitPanel::press_button`]).
     fn row_button(
         &self,
         ix: usize,
@@ -711,6 +739,7 @@ impl GitPanel {
             icon,
             label,
         } = button;
+        let target = self.button_target(ix);
         let hover_group = if all {
             GIT_GROUP_ROW_GROUP
         } else {
@@ -736,10 +765,8 @@ impl GitPanel {
                     .accessibility_label(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        if all {
-                            this.run_group_action(ix, discard, cx);
-                        } else {
-                            this.run_row_action(ix, discard, cx);
+                        if let Some(target) = &target {
+                            this.press_button(target, discard, cx);
                         }
                     })),
             )
