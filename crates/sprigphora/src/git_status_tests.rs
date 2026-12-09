@@ -677,3 +677,34 @@ fn a_changed_gitignore_refreshes_and_applies_its_rules(cx: &mut TestAppContext) 
     flow.send(vec![FsEvent::Created(flow.root.join("docs/a.tmp"))], cx);
     assert_eq!(flow.jobs(cx), jobs);
 }
+
+#[gpui::test]
+fn a_gitignore_that_matches_its_own_name_still_reloads(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    // `.*` matches `.gitignore` itself; git still reads the file.
+    set_gitignore(&flow, ".*\ntarget/\n", cx);
+    let jobs = flow.jobs(cx);
+    flow.send(vec![FsEvent::Modified(flow.root.join("target/a.o"))], cx);
+    assert_eq!(flow.jobs(cx), jobs, "the rules apply");
+
+    // The edit is not skipped: it refreshes, and the rules load again.
+    set_gitignore(&flow, ".*\n", cx);
+    assert_eq!(flow.jobs(cx), jobs + 1);
+    let jobs = flow.jobs(cx);
+    flow.send(vec![FsEvent::Modified(flow.root.join("target/a.o"))], cx);
+    assert_eq!(flow.jobs(cx), jobs + 1, "`target/` is no longer ignored");
+}
+
+#[gpui::test]
+fn a_removed_gitignore_clears_its_rules(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    set_gitignore(&flow, "target/\n", cx);
+    let path = flow.root.join(".gitignore");
+    fs::remove_file(&path).unwrap();
+    let jobs = flow.jobs(cx);
+    flow.send(vec![FsEvent::Removed(path)], cx);
+    assert_eq!(flow.jobs(cx), jobs + 1, "the removal refreshes");
+    let jobs = flow.jobs(cx);
+    flow.send(vec![FsEvent::Modified(flow.root.join("target/a.o"))], cx);
+    assert_eq!(flow.jobs(cx), jobs + 1, "`target/` is no longer ignored");
+}

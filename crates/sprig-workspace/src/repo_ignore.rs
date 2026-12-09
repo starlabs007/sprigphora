@@ -46,10 +46,11 @@ pub struct RepoIgnore {
 
 impl RepoIgnore {
     /// Read the rules of the repository whose work tree is at `root` and
-    /// whose git folder is at `git_dir`. The walk that finds the
-    /// `.gitignore` files does not go into ignored folders or into nested
-    /// repositories (they have rules of their own). Files that cannot be
-    /// read give no rules.
+    /// whose git folder is at `git_dir`. The walk visits the folders that
+    /// are not ignored and reads the `.gitignore` of each, as git does: also
+    /// when a rule matches the name `.gitignore` (review of #132). It does
+    /// not go into nested repositories (they have rules of their own).
+    /// Files that cannot be read give no rules.
     ///
     /// This does blocking file I/O: call it on a background thread.
     pub fn load(root: &Path, git_dir: &Path) -> Self {
@@ -65,21 +66,19 @@ impl RepoIgnore {
                 if is_never_shown(entry.file_name()) {
                     return false;
                 }
-                let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
-                if !is_dir {
-                    return entry.file_name() == GITIGNORE_FILE_NAME;
-                }
-                // A nested repository or submodule.
-                entry.depth() == 0 || entry.path().join(GIT_DIR_NAME).symlink_metadata().is_err()
+                // Only folders; not a nested repository or submodule.
+                entry.file_type().is_some_and(|t| t.is_dir())
+                    && (entry.depth() == 0
+                        || entry.path().join(GIT_DIR_NAME).symlink_metadata().is_err())
             });
         let folders = builder
             .build()
             .flatten()
-            .filter(|entry| entry.file_type().is_some_and(|t| t.is_file()))
             .filter_map(|entry| {
-                let folder = entry.path().parent()?.to_path_buf();
-                let (rules, _errors) = Gitignore::new(entry.path());
-                (!rules.is_empty()).then_some((folder, rules))
+                let file = entry.path().join(GITIGNORE_FILE_NAME);
+                // No file (the common case) gives no rules.
+                let (rules, _errors) = Gitignore::new(file);
+                (!rules.is_empty()).then(|| (entry.into_path(), rules))
             })
             .collect();
         let exclude_path = GIT_INFO_EXCLUDE
@@ -136,6 +135,8 @@ impl RepoIgnore {
 }
 
 /// Whether `path` is a `.gitignore` file: a change to it changes the rules.
+/// git reads it when its folder is not ignored, also when a rule matches
+/// its name.
 pub fn is_gitignore(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|name| name == GITIGNORE_FILE_NAME)
@@ -196,6 +197,16 @@ mod tests {
         let rules = RepoIgnore::load(&root, &root.join(".git"));
         assert_eq!(rules.folders.len(), 1);
         assert!(!rules.is_ignored(&root.join("nested/a.md"), false));
+    }
+
+    #[test]
+    fn a_gitignore_that_matches_its_own_name_still_counts() {
+        let (_dir, root) = repo(&[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            (".gitignore", ".*\ntarget/\n"),
+        ]);
+        let rules = RepoIgnore::load(&root, &root.join(".git"));
+        assert!(rules.is_ignored(&root.join("target/a.o"), false));
     }
 
     #[test]

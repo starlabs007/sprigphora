@@ -1525,9 +1525,11 @@ and the status bar read from it.
   `info/exclude` of the git folder and the global excludes
   (`sprig-workspace` `RepoIgnore`, `ignore` crate matchers). Each
   repository of the workspace reads them on the background executor; the
-  walk does not go into ignored folders or nested repositories. Until they
-  are read, no event is skipped. A change of a `.gitignore` that is not
-  ignored, or of `info/exclude`, reads them again and refreshes. A
+  walk does not go into ignored folders or nested repositories, and reads
+  the `.gitignore` of each folder it visits, also when a rule matches the
+  name `.gitignore` (as git does). Until they are read, no event is
+  skipped. A change of a `.gitignore` in a folder that is not ignored, or
+  of `info/exclude`, reads them again and refreshes. A
   `Rescan` of an ignored folder refreshes nothing; another `Rescan` reads
   the rules again. The watcher does not say whether a path is a folder, so
   a rule for folders only (`target/`) matches the paths below the folder,
@@ -1535,7 +1537,11 @@ and the status bar read from it.
   removed). Known limits: a tracked file that matches a rule (`git add
   -f`) does not refresh on its events (#132 Q2: window focus and save
   still refresh); a change of the global excludes file is not seen until
-  the rules are read again.
+  the rules are read again. Rules that are not read (only extra statuses):
+  `info/exclude` of a linked worktree (git reads it from the common git
+  folder, not `.git/worktrees/<name>`), and a `core.excludesFile` set in
+  the repository's own config (the `ignore` crate reads only the user's
+  config).
   A git folder outside the
   workspace (a workspace inside a repository, an outside file) gets its own
   recursive watch (`WindowWatches::set_git_dirs`). The watcher drops events

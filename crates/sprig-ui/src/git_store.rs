@@ -573,12 +573,22 @@ impl GitStore {
                 // The watcher does not say whether a path is a folder, so
                 // a rule for folders only (`target/`) matches the paths
                 // below the folder, not the folder itself.
-                let Some(repo) = self.repo_of(path).filter(|repo| !repo.ignores(path, false))
-                else {
+                let Some(repo) = self.repo_of(path) else {
                     continue;
                 };
+                // git reads the `.gitignore` of each folder that is not
+                // ignored, also when a rule matches its name: check its
+                // folder, not the file (review of #132).
+                let gitignore = is_gitignore(path);
+                let ignored = match path.parent() {
+                    Some(folder) if gitignore => repo.ignores(folder, true),
+                    _ => repo.ignores(path, false),
+                };
+                if ignored {
+                    continue;
+                }
                 let id = repo.info.id.clone();
-                if is_gitignore(path) {
+                if gitignore {
                     rules.insert(id.clone());
                 }
                 refresh.insert(id);
