@@ -197,6 +197,17 @@ Real git, the real Trash, real alerts and VoiceOver only: the rest is in `sprigp
 | 10.7 | Change a tracked file `a.md` and save it. Press ⌃⇧G to show the Git panel; the list has focus. Press ↓ until the `a.md` row under Changes is selected, then press Space. Press ↓ or ↑ until the `a.md` row under Staged Changes is selected, then press Space. After each Space, run `git status` in Terminal. | The first Space moves `a.md` to Staged Changes, and the second moves it back to Changes. The row can be dim for a moment until the panel shows the new state. `git status` agrees each time. The file on disk does not change. |
 | 10.8 | Open the changed `a.md` in a tab and click in its text. Open the Git menu. Use Git ▸ Stage File. Open the Git menu again, then use Git ▸ Unstage File. After each item, look at the Git panel and run `git status` in Terminal. | Before the stage, Stage File and Discard Changes… are enabled and Unstage File is disabled. Stage File moves `a.md` to Staged Changes; then only Unstage File is enabled. Unstage File moves it back to Changes. `git status` agrees each time. The tab keeps its text. |
 
+### Commit and amend (G-15, #149)
+
+Real git, hooks, signing, real keys and the real menu bar only: the rest is in `sprigphora/src/commit_flow_tests.rs`.
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 10.9 | In a real repo, add `.git/hooks/pre-commit` with the text `#!/bin/sh` and `echo "hook says no" >&2; sleep 3; exit 1`, and run `chmod +x` on it. Stage a file. Type a summary and press ⌘⏎. Then remove the hook and press ⌘⏎ again. | While the hook runs (3 s), the button says "Committing…" and the fields do not take typing. Then an alert "Could not commit." with the hook hint and "hook says no"; the fields keep the message. After the hook is gone, the commit works and the fields clear. `git log -1` shows the message. |
+| 10.10 | In a repo where commits are signed (`commit.gpgsign = true` and a key), stage a file and commit from the box. Then set `user.signingkey` to a key that does not exist, and commit again. | The first commit works and `git log --show-signature -1` shows a good signature. The second shows an alert "Could not commit." with git's signing error; the fields keep the message. |
+| 10.11 | Type a summary and a description in the box (do not commit). Quit the app (⌘Q) and start it again. Open the Git panel. | The fields show the same summary and description. "Amend last commit" is off. |
+| 10.12 | Open the Git menu. Use Git ▸ Amend Last Commit, then open the Git menu again. Use Git ▸ Amend Last Commit again. | Commit and Amend Last Commit are after Discard Changes…, after a separator. The first use shows the Git panel, checks "Amend last commit", puts the last commit's message in the fields and the focus in Summary; the menu item has a checkmark. The second use takes the checkmark away and gives the draft back. |
+
 ## Before release
 
 | # | Check |

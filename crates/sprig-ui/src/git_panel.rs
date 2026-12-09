@@ -23,12 +23,14 @@
 //!   asks the workspace view to run them ([`GitPanelEvent::Action`]),
 //!   which asks the user first for a discard. A row with a write that its
 //!   status does not show yet is dimmed (OQ-1).
+//! - The commit box at the top (#149, [`CommitBox`]) commits to the
+//!   repository of the selected row, else to the first repository.
 
 use std::{collections::HashSet, ops::Range, path::PathBuf};
 
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder as _, px, uniform_list,
 };
@@ -47,6 +49,7 @@ use crate::{
         SelectPrevious, StageFile, ToggleStaged, UnstageFile,
     },
     assets::icons,
+    commit_box::{CommitBox, CommitBoxEvent, CommitTarget},
     git_actions::{FileAction, FileActionKind},
     git_store::{Badge, Git, GitGroup, GitOff, GitStore, PanelEntry, PanelRepo, RepoGroups},
     layout, strings,
@@ -81,7 +84,7 @@ pub enum GitPanelEvent {
     /// Stage, unstage or discard files (#148). The workspace view asks the
     /// user first for a discard.
     Action(FileAction),
-    /// The top row changed: the session must be saved.
+    /// The top row or a commit draft changed: the session must be saved.
     SessionChanged,
 }
 
@@ -143,6 +146,7 @@ pub struct GitPanel {
     pending_top: Option<GitRowSession>,
     list_focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    commit_box: Entity<CommitBox>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -156,8 +160,13 @@ impl Focusable for GitPanel {
 
 impl GitPanel {
     /// A panel on the git state `git` of its window.
-    pub fn new(git: Entity<GitStore>, cx: &mut Context<Self>) -> Self {
+    pub fn new(git: Entity<GitStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let commit_box = cx.new(|cx| CommitBox::new(git.clone(), window, cx));
         let subscriptions = vec![
+            // The drafts are part of the session (#149 OQ-4).
+            cx.subscribe(&commit_box, |_, _, event, cx| match event {
+                CommitBoxEvent::DraftChanged => cx.emit(GitPanelEvent::SessionChanged),
+            }),
             cx.observe(&git, |this, _, cx| this.update_rows(cx)),
             // The message follows the search for git (TDD §10.2).
             cx.observe_global::<Git>(|_, cx| cx.notify()),
@@ -174,6 +183,7 @@ impl GitPanel {
             pending_top: None,
             list_focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            commit_box,
             _subscriptions: subscriptions,
         };
         this.update_rows(cx);
@@ -189,12 +199,51 @@ impl GitPanel {
     pub fn focus_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected.is_none() && !self.rows.is_empty() {
             self.selected = Some(0);
+            self.update_commit_target(cx);
         }
         if let Some(ix) = self.selected {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         }
         window.focus(&self.list_focus, cx);
         cx.notify();
+    }
+
+    /// The commit box (#149).
+    pub fn commit_box(&self) -> &Entity<CommitBox> {
+        &self.commit_box
+    }
+
+    /// The repository that the commit box commits to: the repository of
+    /// the selected row, else the first one (#149 review).
+    pub fn commit_target(&self) -> Option<CommitTarget> {
+        let repo_ix = match self.selected.and_then(|ix| self.rows.get(ix)) {
+            Some(
+                GitRow::Repo(repo)
+                | GitRow::Group(repo, _)
+                | GitRow::File(repo, ..)
+                | GitRow::NoChanges(repo),
+            ) => *repo,
+            None => 0,
+        };
+        let repo = self.repos.get(repo_ix)?;
+        let groups = repo.groups.as_deref();
+        let count = |group| groups.map_or(0, |groups: &RepoGroups| groups.files(group).len());
+        Some(CommitTarget {
+            repo: repo.id.clone(),
+            name: repo_name(&repo.id).into(),
+            branch: repo.branch.clone(),
+            staged: count(GitGroup::Staged),
+            conflicts: count(GitGroup::Conflicts) > 0,
+            has_head: repo.has_head,
+        })
+    }
+
+    /// Give the commit box its target after a change of the rows or of
+    /// the selection.
+    fn update_commit_target(&self, cx: &mut Context<Self>) {
+        let target = self.commit_target();
+        self.commit_box
+            .update(cx, |commit_box, cx| commit_box.set_target(target, cx));
     }
 
     /// Whether a restored top row waits for its status.
@@ -274,15 +323,19 @@ impl GitPanel {
                 .and_then(|key| self.find_row(&key))
                 .or_else(|| self.rows.iter().position(|row| *row == GitRow::Repo(repo)))
                 .or(self.selected);
+            self.update_commit_target(cx);
             cx.notify();
         }
     }
 
-    /// The state of the panel for the session: the top row.
-    pub fn session(&self) -> GitSession {
+    /// The state of the panel for the session: the top row and the commit
+    /// drafts.
+    pub fn session(&self, cx: &App) -> GitSession {
+        let drafts = self.commit_box.read(cx).session_drafts();
         if let Some(top) = &self.pending_top {
             return GitSession {
                 top: Some(top.clone()),
+                drafts,
             };
         }
         let top = match self.top_row_ix() {
@@ -293,13 +346,16 @@ impl GitPanel {
                 path: key.path,
             }),
         };
-        GitSession { top }
+        GitSession { top, drafts }
     }
 
-    /// Restore the top row of a session. The rows come with the status, so
-    /// the list scrolls when that row is in it.
+    /// Restore the top row and the commit drafts of a session. The rows
+    /// come with the status, so the list scrolls when that row is in it.
     pub fn restore(&mut self, session: GitSession, cx: &mut Context<Self>) {
         self.pending_top = session.top.filter(|top| top.repo.is_absolute());
+        self.commit_box.update(cx, |commit_box, cx| {
+            commit_box.restore_drafts(session.drafts, cx);
+        });
         self.scroll_to_pending(cx);
     }
 
@@ -333,6 +389,7 @@ impl GitPanel {
             None => None,
         };
         self.scroll_to_pending(cx);
+        self.update_commit_target(cx);
         cx.notify();
     }
 
@@ -507,6 +564,7 @@ impl GitPanel {
     pub fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.selected = Some(ix);
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        self.update_commit_target(cx);
         cx.notify();
     }
 
@@ -1068,8 +1126,12 @@ impl Render for GitPanel {
             .id("git-panel")
             .debug_selector(|| "git-panel".into())
             .size_full()
-            .when_some(message, |this, message| {
+            .when_some(message.clone(), |this, message| {
                 this.child(self.render_message(message, cx))
+            })
+            // The commit box (#149) shows with a repository.
+            .when(message.is_none() && !self.repos.is_empty(), |this| {
+                this.child(self.commit_box.clone())
             })
             .child(
                 div()

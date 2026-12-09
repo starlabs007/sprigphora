@@ -122,6 +122,14 @@ sprig_actions!(
     /// Git panel (Space): stage the selected row, or unstage it in Staged
     /// Changes (#148 OQ-2).
     ToggleStaged,
+    /// Git ▸ Commit (G-15, #149): commit the staged changes with the
+    /// message of the commit box. When the box cannot commit, the Git panel
+    /// shows and the summary field gets the focus. ⌘⏎ in the box commits.
+    Commit,
+    /// Git ▸ Amend Last Commit: turn amend on or off in the commit box,
+    /// show the Git panel and focus the summary field. Enabled when the
+    /// target repository has a commit.
+    AmendLastCommit,
     /// Search panel: move from the result list to the query field (Esc).
     FocusSearchField,
     /// Enter or exit full screen.

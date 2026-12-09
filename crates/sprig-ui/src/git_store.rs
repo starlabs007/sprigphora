@@ -402,6 +402,9 @@ pub struct PanelRepo {
     pub groups: Option<Arc<RepoGroups>>,
     /// The last status failed: there is no status to wait for.
     pub failed: bool,
+    /// `HEAD` is a commit: there is a commit to amend (#149). `false`
+    /// before the first commit and until the first status arrives.
+    pub has_head: bool,
     /// The files (relative to the root) with a write that the window
     /// asked for, until the status after it shows them (#148 OQ-1): the
     /// panel dims their rows.
@@ -912,6 +915,10 @@ impl GitStore {
                     .map(|status| branch_name_text(&status.branch).into()),
                 groups: repo.status.as_ref().map(|_| repo.groups.clone()),
                 failed: repo.failed,
+                has_head: repo
+                    .status
+                    .as_ref()
+                    .is_some_and(|status| status.branch.oid.is_some()),
                 pending: Arc::new(self.pending_files(&repo.info.id)),
             })
             .collect()

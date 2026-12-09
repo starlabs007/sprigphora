@@ -125,6 +125,11 @@ pub const MENU_UNSTAGE_FILE: &str = "Unstage File";
 /// Git menu: discard the work tree changes of the file, after a confirm
 /// (G-14).
 pub const MENU_DISCARD_CHANGES: &str = "Discard Changes\u{2026}";
+/// Git menu: commit the staged changes with the message of the commit box
+/// (G-15, #149).
+pub const MENU_COMMIT: &str = "Commit";
+/// Git menu: turn amend on or off in the commit box (a checkmark).
+pub const MENU_AMEND_LAST_COMMIT: &str = "Amend Last Commit";
 /// View menu: Cycle View Mode.
 pub const MENU_CYCLE_VIEW_MODE: &str = "Cycle View Mode";
 /// View menu: side by side ↔ inline in the active diff tab.
@@ -802,6 +807,50 @@ pub const GIT_HINT_LOCKED: &str = "Another git command is running, or one stoppe
 pub const GIT_NO_TRASH: &str = "The Trash is not available.";
 /// The branch text of a detached `HEAD` with no commit id (git gave none).
 pub const GIT_DETACHED: &str = "HEAD";
+
+// Commit box (G-15, #149).
+
+/// The title of the commit box: the repository and its branch.
+pub fn git_commit_to(repo: &str, branch: Option<&str>) -> String {
+    match branch {
+        Some(branch) => format!("Commit to {repo} ({branch})"),
+        None => format!("Commit to {repo}"),
+    }
+}
+/// Placeholder of the summary field.
+pub const GIT_COMMIT_SUMMARY: &str = "Summary";
+/// Placeholder of the description field.
+pub const GIT_COMMIT_DESCRIPTION: &str = "Description";
+/// The commit button.
+pub const GIT_COMMIT: &str = "Commit";
+/// The commit button while the commit runs (hooks can be slow).
+pub const GIT_COMMITTING: &str = "Committing\u{2026}";
+/// The amend checkbox.
+pub const GIT_AMEND: &str = "Amend last commit";
+/// Tooltip of the commit button: nothing is staged.
+pub const GIT_COMMIT_NOTHING_STAGED: &str = "Stage the changes to commit first.";
+/// Tooltip of the commit button: the summary is empty.
+pub const GIT_COMMIT_NO_SUMMARY: &str = "Write a summary first.";
+/// Tooltip of the commit button: the repository has merge conflicts.
+pub const GIT_COMMIT_CONFLICTS: &str = "Resolve the merge conflicts and stage the files first.";
+/// Title of the alert when a commit fails.
+pub const GIT_COMMIT_FAILED: &str = "Could not commit.";
+/// Title of the alert when an amend fails.
+pub const GIT_AMEND_FAILED: &str = "Could not amend the last commit.";
+/// Title of the alert when the message of the last commit cannot be read.
+pub const GIT_AMEND_READ_FAILED: &str = "Could not read the message of the last commit.";
+/// Hint: git has no user name or email.
+pub const GIT_HINT_NO_IDENTITY: &str = "Git does not know your name and email. Set them in a terminal with \u{201C}git config --global user.name\u{201D} and \u{201C}git config --global user.email\u{201D}.";
+/// Hint: a hook stopped the commit.
+pub const GIT_HINT_HOOK_FAILED: &str =
+    "A hook of the repository stopped the commit. Its output is below.";
+/// Hint: nothing is staged (the status was old).
+pub const GIT_HINT_NOTHING_TO_COMMIT: &str = "Nothing is staged.";
+/// Hint: amend before the first commit.
+pub const GIT_HINT_NOTHING_TO_AMEND: &str = "The repository has no commit to amend.";
+/// Hint: git found the message empty (for example only comment lines with
+/// `commit.cleanup = strip`).
+pub const GIT_HINT_EMPTY_MESSAGE: &str = "Git found the commit message empty.";
 
 // Diff view (G-7, G-8, G-10).
 

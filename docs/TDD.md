@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.64 (M4-03: stage, unstage and discard in the Git panel, the Git menu §9.4, §9.5, §10.3, #148) |
+| Status | Draft v0.65 (M4-04: the commit box, commit and amend §9.4, the drafts in the session §12.3, #149) |
 | Date | 2026-12-09 |
 | Based on | `docs/PRD.md` v0.23 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1683,17 +1683,76 @@ and the status bar read from it.
     discard of a tracked file deletes nothing: its tabs stay and reload.
   - **Errors:** an alert (Warning, OK) with the title of the action
     ("Could not stage the changes." …) and, as the detail, a hint for a
-    known `Refusal` (`Locked` in M4-03) and git's text. A write that a
-    closed window stopped (`Cancelled`) shows nothing.
+    known `Refusal` (`Locked`; M4-04 adds the commit reasons) and git's
+    text (`git_actions::error_detail`). A write that a closed window
+    stopped (`Cancelled`) shows nothing.
   - **Open buffers (F-5, F-11):** the app does not change a buffer. After
     a discard the watcher reports the file: a clean tab reloads, a tab
     with unsaved changes shows the disk bar. Stage and unstage change no
     file in the work tree.
+- **Commit box (G-15, #149):** `CommitBox` (`sprig-ui/src/commit_box.rs`)
+  at the top of the Git panel, above the list (#149 OQ-1). It shows while
+  the panel has a repository.
+  - **Parts:** a title "Commit to <repo> (<branch>)" (a detached `HEAD`
+    shows its short commit id, as the section title), Summary (one line),
+    Description (many lines; it grows from
+    `COMMIT_DESCRIPTION_MIN_ROWS` (2) to `COMMIT_DESCRIPTION_MAX_ROWS`
+    (8) lines, then scrolls), the "Amend last commit" checkbox and the
+    Commit button.
+  - **Target repository:** the repository of the selected row, else the
+    first repository of the list (#149 review). `GitPanel::commit_target`
+    gives it to the box after each new status and each selection change
+    (`CommitTarget`: repository, name, branch, number of staged files,
+    conflicts, `has_head`). `set_value` of a field needs the window, so
+    the box takes a new target at its next draw, or at the next action
+    (commit, amend, focus). While a commit runs the target stays.
+  - **Message:** the summary; with a description, a blank line and the
+    description (`CommitDraft::message`). The app does not wrap or trim
+    it; git's `commit.cleanup` applies (`-F -`, "whitespace" mode: `#`
+    lines stay).
+  - **Commit is off** (`CommitBlock`), with a tooltip: merge conflicts in
+    the repository (git refuses then; #149 review), an empty summary
+    (only spaces is empty), nothing staged and amend off (#149 OQ-2: no
+    smart commit). While a commit runs or the amend message loads the
+    button is off with no tooltip. The staged count is the last status:
+    right after a stage the button can be off until the status shows the
+    file.
+  - **Keys:** ⏎ in Summary moves to Description. ⌘⏎ in either field
+    commits: gpui-component sends `InputEvent::PressEnter { secondary }`
+    for it, so the keymap has no binding of its own.
+  - **Commit:** `GitStore::write` runs `GitBackend::commit` in the write
+    queue of the repository (after the stages that the user asked for
+    first); the status runs again when it ends. While it runs the fields
+    are read-only and the button says "Committing…" (hooks can be slow).
+    On success the fields clear, amend goes off and the draft of the
+    repository ends. On an error: an alert (Warning, OK), title "Could
+    not commit." or "Could not amend the last commit.", detail a hint
+    for `NoIdentity`, `HookFailed`, `NothingToCommit`, `NothingToAmend`,
+    `EmptyMessage` (and `Locked`), then git's text; the fields keep the
+    message.
+  - **Amend:** the checkbox is off before the first commit (`has_head`).
+    On: the fields show the message of the last commit
+    (`GitBackend::last_commit_message` on the background executor; the
+    fields are read-only until it arrives; `CommitDraft::from_message`
+    splits it at the first line and the blank line). Off: the draft comes
+    back; edits of the amend message are lost (#149 review). With nothing
+    staged, amend changes only the message. A new target turns amend off.
+  - **Summary counter (#149 OQ-3):** over `COMMIT_SUMMARY_SOFT_LIMIT`
+    (50) characters the number of characters shows at the right of the
+    summary; over `COMMIT_SUMMARY_WARN_LIMIT` (72) it has the theme
+    `warning` color. No hard limit.
+  - **Drafts:** one per repository, kept in the box while the window is
+    open and in the session (§12.3). A change of the fields while amend is
+    off updates the draft of the target.
 - **Git menu (#148 OQ-5):** a top-level menu between View and Window: Git
   Panel (⌃⇧G, was View ▸ Git), Compare with HEAD (was in File, owner
   comment on #148), Stage File, Unstage File, Discard Changes… (⌘⌫ shows
-  only while the Git panel list has focus). Later M4 issues add commit,
-  branch and remote items.
+  only while the Git panel list has focus), then Commit and Amend Last
+  Commit (#149). Commit commits with the box; when the box cannot, the
+  Git panel shows and the summary field gets the focus. Amend Last Commit
+  turns amend on or off (a checkmark, `MenuChecks::amend`), shows the
+  panel and focuses the summary field; it is enabled when the target has
+  a commit. Later M4 issues add branch and remote items.
 - **F-11:** git runs with `GIT_OPTIONAL_LOCKS=0` (§10.3), so a status does
   not write the index, also when a file's time changed but its content did
   not (a plain `git status` writes the index then). Test:
@@ -2633,6 +2692,12 @@ pub struct TokenStyle {
   repository has its status (or its status failed) and the row is gone,
   the list stays at the top. While git is off the place is kept. A value of the wrong type is the top of the list. An older file
   has no `git` (the top of the list).
+- Commit drafts (#149 OQ-4): `git.drafts`, a list of `{repo, summary,
+  description}` (repository root, the fields as typed), sorted by root.
+  A repository with empty fields has no entry. The amend state is not
+  kept: after a start the fields show the draft. An entry that is not
+  valid (not an object, a relative root, a field of the wrong type) is
+  skipped; the other entries stay. An older file has no drafts.
 - Closed windows: when a workspace window closes (not on quit), its
   state (frame as last seen, sidebar, zoom, scroll sync, file tree, tabs) is kept
   for its folder, at most one per folder and 10 in all. When the folder

@@ -369,11 +369,106 @@ fn capture_git(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<image
 }
 
 /// The Git panel with each group, in the light theme (#124). The first
-/// file row is selected, so its Open File button shows.
+/// file row is selected, so its Open File button shows. The commit box is
+/// at the top (#149); with a merge conflict, Commit is off.
 fn capture_git_panel(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<image::RgbaImage> {
+    let (handle, view) = open_git_panel(cx, root, git_panel_status())?;
+    let panel = cx.update(|cx| view.read(cx).git_panel().clone());
+    cx.update(|cx| {
+        panel.update(cx, |panel, cx| {
+            if let Some(ix) = panel
+                .rows()
+                .iter()
+                .position(|row| matches!(row, GitRow::File(..)))
+            {
+                panel.select(ix, cx);
+            }
+        })
+    });
+    settle(cx, handle)?;
+    let image = cx.capture_screenshot(handle)?;
+    cx.update_window(handle, |_, window, _| window.remove_window())?;
+    Ok(image)
+}
+
+/// The commit box with a message (#149): a summary over
+/// `COMMIT_SUMMARY_WARN_LIMIT` characters (the counter in the warning
+/// color) and a description, with staged files, in the light theme.
+fn capture_git_panel_commit(
+    cx: &mut HeadlessAppContext,
+    root: &Path,
+) -> anyhow::Result<image::RgbaImage> {
+    let (handle, view) = open_git_panel(cx, root, git_commit_status())?;
+    let commit_box = cx.update(|cx| view.read(cx).git_panel().read(cx).commit_box().clone());
+    cx.update_window(handle, |_, window, cx| {
+        commit_box.update(cx, |commit_box, cx| {
+            commit_box.summary_input().clone().update(cx, |input, cx| {
+                input.set_value(COMMIT_GOLDEN_SUMMARY, window, cx);
+            });
+            commit_box
+                .description_input()
+                .clone()
+                .update(cx, |input, cx| {
+                    input.set_value(COMMIT_GOLDEN_DESCRIPTION, window, cx);
+                });
+        });
+    })?;
+    settle(cx, handle)?;
+    let image = cx.capture_screenshot(handle)?;
+    cx.update_window(handle, |_, window, _| window.remove_window())?;
+    Ok(image)
+}
+
+/// The summary of the commit box golden: longer than
+/// `COMMIT_SUMMARY_WARN_LIMIT` (72), so the counter has the warning color.
+const COMMIT_GOLDEN_SUMMARY: &str =
+    "Add the commit box to the Git panel, with amend and a summary counter too";
+
+/// The description of the commit box golden: two paragraphs and a `#`
+/// line (kept as typed).
+const COMMIT_GOLDEN_DESCRIPTION: &str =
+    "The draft of each repository is in the session.\n\n# This line is kept.";
+
+/// The status of the commit box golden: a staged file, a staged new file
+/// and an untracked file. No conflict: Commit is on.
+fn git_commit_status() -> RepoStatus {
+    let mut status = git_status();
+    let entry = |path: &str, kind| StatusEntry {
+        path: PathBuf::from(path),
+        kind,
+    };
+    status.entries = vec![
+        entry(
+            "images/sprig.png",
+            EntryKind::Ordinary {
+                index: Change::Added,
+                worktree: Change::Unmodified,
+                submodule: None,
+            },
+        ),
+        entry(
+            FIXTURE_FILE,
+            EntryKind::Ordinary {
+                index: Change::Modified,
+                worktree: Change::Unmodified,
+                submodule: None,
+            },
+        ),
+        entry(SECOND_TAB_FILE, EntryKind::Untracked),
+    ];
+    status
+}
+
+/// A window on `root` with the fake git backend and `status`, the fixture
+/// open, the Git panel shown, in the light theme.
+fn open_git_panel(
+    cx: &mut HeadlessAppContext,
+    root: &Path,
+    status: RepoStatus,
+) -> anyhow::Result<(AnyWindowHandle, gpui_kit::Entity<WorkspaceView>)> {
     let git = Arc::new(FakeGitBackend::new());
     let repo = git.add_repo(root);
-    git.set_status(&repo, git_panel_status());
+    git.set_status(&repo, status);
     cx.update(|cx| cx.set_global(Git(git)));
     let root = root.to_path_buf();
     let options = WindowOptions {
@@ -401,22 +496,7 @@ fn capture_git_panel(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result
         })
     });
     settle(cx, handle)?;
-    let panel = cx.update(|cx| view.read(cx).git_panel().clone());
-    cx.update(|cx| {
-        panel.update(cx, |panel, cx| {
-            if let Some(ix) = panel
-                .rows()
-                .iter()
-                .position(|row| matches!(row, GitRow::File(..)))
-            {
-                panel.select(ix, cx);
-            }
-        })
-    });
-    settle(cx, handle)?;
-    let image = cx.capture_screenshot(handle)?;
-    cx.update_window(handle, |_, window, _| window.remove_window())?;
-    Ok(image)
+    Ok((handle, view))
 }
 
 /// A diff tab of the fixture, `HEAD` against the working tree, in
@@ -567,6 +647,7 @@ fn main() -> ExitCode {
             capture_git as fn(&mut HeadlessAppContext, &Path) -> anyhow::Result<image::RgbaImage>,
         ),
         ("git-panel-light", capture_git_panel),
+        ("git-panel-commit-light", capture_git_panel_commit),
         ("diff-side-by-side-light", diff_side_by_side),
         ("diff-inline-light", diff_inline),
     ] {
