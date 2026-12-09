@@ -1,6 +1,7 @@
 //! The commit box at the top of the Git panel (G-15, #149, TDD §9.4).
 //!
-//! [`CommitBox`] has a summary field (one line), a description field
+//! [`CommitBox`] has a summary field (one line of text, which wraps and
+//! grows as the description does), a description field
 //! (many lines), an "Amend last commit" checkbox and a Commit button. It
 //! commits to one repository, its target: the repository of the selected
 //! Git panel row, else the first repository of the list (#149 review). The
@@ -13,7 +14,8 @@
 //!   (#149 OQ-4); the amend state is not kept.
 //! - Commit is off when nothing is staged, when the summary is empty, and
 //!   when the repository has merge conflicts; its tooltip says why
-//!   ([`CommitBlock`]). ⏎ in the summary moves to the description; ⌘⏎ in
+//!   ([`CommitBlock`]). ⏎ in the summary moves to the description, and a
+//!   line break that gets into it (⇧⏎, a paste) becomes a space; ⌘⏎ in
 //!   either field commits.
 //! - Amend puts the message of the last commit in the fields; off gives
 //!   the draft back (edits of the amend message are lost). Amend is off
@@ -35,7 +37,7 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{Enter, InputEvent, Textarea, TextareaState},
     v_flex,
 };
 use sprig_git::{GitError, RepoId};
@@ -53,6 +55,14 @@ pub const COMMIT_SUMMARY_SOFT_LIMIT: usize = 50;
 /// Above this many characters in the summary, the counter has the theme
 /// `warning` color (#149 OQ-3). No hard limit.
 pub const COMMIT_SUMMARY_WARN_LIMIT: usize = 72;
+
+/// The summary field grows with its text from this many lines (#159
+/// review: the summary wraps, as the description does).
+pub const COMMIT_SUMMARY_MIN_ROWS: usize = 1;
+
+/// The summary field grows with its text up to this many lines, then
+/// scrolls.
+pub const COMMIT_SUMMARY_MAX_ROWS: usize = 4;
 
 /// The description field grows with its text from this many lines.
 pub const COMMIT_DESCRIPTION_MIN_ROWS: usize = 2;
@@ -168,7 +178,7 @@ struct Amend {
 /// The commit box of a Git panel.
 pub struct CommitBox {
     git: Entity<GitStore>,
-    summary: Entity<InputState>,
+    summary: Entity<TextareaState>,
     description: Entity<TextareaState>,
     /// The target that the fields belong to.
     target: Option<CommitTarget>,
@@ -191,8 +201,14 @@ impl EventEmitter<CommitBoxEvent> for CommitBox {}
 impl CommitBox {
     /// A commit box that writes through `git`, the git state of its window.
     pub fn new(git: Entity<GitStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let summary =
-            cx.new(|cx| InputState::new(window, cx).placeholder(strings::GIT_COMMIT_SUMMARY));
+        // A text area, so that a long summary wraps. ⏎ does not add a line
+        // (`submit_on_enter`): it moves to the description.
+        let summary = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(strings::GIT_COMMIT_SUMMARY)
+                .submit_on_enter(true)
+                .auto_grow(COMMIT_SUMMARY_MIN_ROWS, COMMIT_SUMMARY_MAX_ROWS)
+        });
         let description = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(strings::GIT_COMMIT_DESCRIPTION)
@@ -200,13 +216,18 @@ impl CommitBox {
         });
         let subscriptions = vec![
             cx.subscribe_in(&summary, window, |this, _, event, window, cx| match event {
-                InputEvent::Change => this.fields_changed(cx),
+                InputEvent::Change => {
+                    this.keep_summary_one_line(window, cx);
+                    this.fields_changed(cx);
+                }
                 InputEvent::PressEnter {
                     secondary: true, ..
                 } => {
                     this.commit(window, cx);
                 }
-                InputEvent::PressEnter { .. } => this.focus_description(window, cx),
+                // ⇧⏎ added a line break, which is a space now: the focus
+                // stays.
+                InputEvent::PressEnter { shift: false, .. } => this.focus_description(window, cx),
                 _ => {}
             }),
             cx.subscribe_in(
@@ -238,7 +259,7 @@ impl CommitBox {
     }
 
     /// The summary field.
-    pub fn summary_input(&self) -> &Entity<InputState> {
+    pub fn summary_input(&self) -> &Entity<TextareaState> {
         &self.summary
     }
 
@@ -434,6 +455,21 @@ impl CommitBox {
             cx.emit(CommitBoxEvent::DraftChanged);
         }
         cx.notify();
+    }
+
+    /// The summary is one line: a line break (⇧⏎, a paste) becomes a
+    /// space, and the cursor stays at its place in the text.
+    fn keep_summary_one_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, cursor) = {
+            let input = self.summary.read(cx);
+            (input.value(), input.cursor())
+        };
+        if let Some((text, cursor)) = one_line(&text, cursor) {
+            self.summary.update(cx, |input, cx| {
+                input.set_value(text, window, cx);
+                input.set_selected_range(cursor..cursor, cx);
+            });
+        }
     }
 
     fn is_busy(&self) -> bool {
@@ -663,8 +699,12 @@ impl Render for CommitBox {
                             .flex_1()
                             .min_w_0()
                             .debug_selector(|| "commit-summary".into())
+                            // The field passes ⏎ on (`submit_on_enter`). It
+                            // ends here, so the key types no line break; the
+                            // field's `PressEnter` moves to the description.
+                            .on_action(|_: &Enter, _, _| {})
                             .child(
-                                Input::new(&self.summary)
+                                Textarea::new(&self.summary)
                                     .small()
                                     .readonly(busy)
                                     .aria_label(strings::GIT_COMMIT_SUMMARY),
@@ -716,9 +756,51 @@ impl Render for CommitBox {
     }
 }
 
+/// `text` with each line break (`\r\n`, `\r`, `\n`) as one space, and the
+/// byte offset `cursor` moved with the text. `None` when `text` has no line
+/// break.
+fn one_line(text: &str, cursor: usize) -> Option<(String, usize)> {
+    if !text.contains(['\n', '\r']) {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut new_cursor = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((ix, ch)) = chars.next() {
+        if ix >= cursor && new_cursor.is_none() {
+            new_cursor = Some(out.len());
+        }
+        match ch {
+            '\r' => {
+                if chars.peek().is_some_and(|(_, next)| *next == '\n') {
+                    chars.next();
+                }
+                out.push(' ');
+            }
+            '\n' => out.push(' '),
+            ch => out.push(ch),
+        }
+    }
+    let cursor = new_cursor.unwrap_or(out.len());
+    Some((out, cursor))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_breaks_in_the_summary_become_spaces_and_the_cursor_follows() {
+        assert_eq!(one_line("Fix ü", 3), None);
+        // A paste of two lines, the cursor at the end.
+        assert_eq!(
+            one_line("Fix\r\nmore\nend", 13),
+            Some(("Fix more end".to_owned(), 12))
+        );
+        // ⇧⏎ in the middle: the cursor stays after the new space.
+        assert_eq!(one_line("ab\ncd", 3), Some(("ab cd".to_owned(), 3)));
+        assert_eq!(one_line("ü\r", 0), Some(("ü ".to_owned(), 0)));
+    }
 
     #[test]
     fn the_message_is_the_summary_then_a_blank_line_and_the_description() {

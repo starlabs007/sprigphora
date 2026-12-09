@@ -540,6 +540,47 @@ fn the_box_is_read_only_while_the_commit_runs(cx: &mut TestAppContext) {
     assert_eq!(flow.take_commits(), [("Slow hook".to_owned(), false)]);
 }
 
+/// The summary wraps and grows as the description does, and stays one
+/// line of text (#159 review).
+#[gpui::test]
+fn the_summary_wraps_and_stays_one_line(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let height = |flow: &Flow, cx: &TestAppContext| {
+        flow.visual(cx)
+            .debug_bounds("commit-summary")
+            .expect("the summary shows")
+            .size
+            .height
+    };
+    flow.type_summary("Short", cx);
+    let one_line = height(&flow, cx);
+    flow.type_text(&" and long".repeat(COMMIT_SUMMARY_SOFT_LIMIT / 4), cx);
+    assert!(height(&flow, cx) > one_line, "a long summary wraps");
+
+    // ⇧⏎ adds a space, not a line, and the focus stays in the summary.
+    let commit_box = flow.commit_box(cx);
+    commit_box.update_in(&mut flow.visual(cx), |commit_box, window, cx| {
+        commit_box.summary_input().update(cx, |input, cx| {
+            input.set_value("Fix", window, cx);
+            input.set_selected_range(3..3, cx);
+        });
+    });
+    flow.draw(cx);
+    flow.keys("shift-enter", cx);
+    flow.type_text("bug", cx);
+    // Line breaks in typed text (`simulate_input` sends one character at a
+    // time; the unit test `line_breaks_in_the_summary_become_spaces_and_the_cursor_follows`
+    // has a paste with `\r\n`).
+    flow.type_text("\nin the\nbox", cx);
+    assert_eq!(flow.fields(cx), draft("Fix bug in the box", ""));
+    assert_eq!(height(&flow, cx), one_line);
+    flow.keys("cmd-enter", cx);
+    assert_eq!(
+        flow.take_commits(),
+        [("Fix bug in the box".to_owned(), false)]
+    );
+}
+
 #[gpui::test]
 fn the_counter_shows_over_the_soft_limit(cx: &mut TestAppContext) {
     let flow = open(cx);

@@ -1694,8 +1694,10 @@ and the status bar read from it.
   at the top of the Git panel, above the list (#149 OQ-1). It shows while
   the panel has a repository.
   - **Parts:** a title "Commit to <repo> (<branch>)" (a detached `HEAD`
-    shows its short commit id, as the section title), Summary (one line),
-    Description (many lines; it grows from
+    shows its short commit id, as the section title), Summary (one line
+    of text; it wraps and grows from `COMMIT_SUMMARY_MIN_ROWS` (1) to
+    `COMMIT_SUMMARY_MAX_ROWS` (4) lines, #159 review), Description (many
+    lines; it grows from
     `COMMIT_DESCRIPTION_MIN_ROWS` (2) to `COMMIT_DESCRIPTION_MAX_ROWS`
     (8) lines, then scrolls), the "Amend last commit" checkbox and the
     Commit button.
@@ -1717,9 +1719,13 @@ and the status bar read from it.
     button is off with no tooltip. The staged count is the last status:
     right after a stage the button can be off until the status shows the
     file.
-  - **Keys:** ⏎ in Summary moves to Description. ⌘⏎ in either field
-    commits: gpui-component sends `InputEvent::PressEnter { secondary }`
-    for it, so the keymap has no binding of its own.
+  - **Keys:** ⏎ in Summary moves to Description: the summary is a text
+    area with `submit_on_enter`, and the box takes the `Enter` action that
+    it passes on, so the key types no line break. A line break that gets
+    into the summary (⇧⏎, a paste) becomes a space, and the cursor stays
+    in place. ⌘⏎ in either field commits: gpui-component sends
+    `InputEvent::PressEnter { secondary }` for it, so the keymap has no
+    binding of its own.
   - **Commit:** `GitStore::write` runs `GitBackend::commit` in the write
     queue of the repository (after the stages that the user asked for
     first); the status runs again when it ends. While it runs the fields
