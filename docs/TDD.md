@@ -1702,9 +1702,16 @@ Diff tab (M3-06, #126, `sprig-ui/src/diff_view.rs`):
   of the editor font), no wrap. Old and new line numbers (two columns
   inline, one per side side by side). A tab shows as `DIFF_TAB_WIDTH`
   spaces; a line shows its first `DIFF_MAX_SHOWN_LINE_CHARS` chars.
-  Horizontal scroll moves all text columns together, up to the widest
-  line: its columns (`unicode-width`: CJK and emoji count two) and the
-  marker. The scroll is clamped again after a layout change, a new diff,
+  Horizontal scroll moves all text columns together, up to the end of
+  the widest line, with a horizontal overlay scrollbar (gpui-base
+  `ScrollbarHandle` on `TextScroll`; it shows while the text scrolls, as
+  the vertical one). The widest line: the model keeps the
+  `DIFF_WIDTH_SAMPLE_LINES` (16) lines with the most columns
+  (`unicode-width`: CJK and emoji count two, tabs, the marker); the view
+  lays them out with the text system and takes the widest, once per diff,
+  font and size. Columns alone are not enough: CJK in a fallback font is
+  about 1 em, two columns of SF Mono 1.2 em (300 chars overshot by about
+  840 pt). The scroll is clamped again after a layout change, a new diff,
   a zoom or a new width. Colors: the `diff.*` theme keys.
 - "No newline at end of file" marker on the last line of the side that has
   no final newline, only when that line is in a hunk (as git).
@@ -1724,11 +1731,11 @@ new rows, 200 frames):
 
 | Layout | Rows | Median frame | Worst frame |
 | --- | --- | --- | --- |
-| Side by side | 101,667 | 1.60 ms | 2.22 ms |
-| Inline | 103,334 | 1.23 ms | 1.52 ms |
+| Side by side | 101,667 | 1.62 ms | 2.32 ms |
+| Inline | 103,334 | 1.23 ms | 1.74 ms |
 
 Goal: a frame under 8.3 ms (120 Hz). Open (read, diff on the background
-executor, first frame): 525 ms.
+executor, first frame, widest-line layout): 524 ms.
 
 ### 9.6 Gutter marks (G-4)
 

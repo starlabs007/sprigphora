@@ -659,3 +659,38 @@ fn the_tab_tooltip_has_the_path_and_the_versions(cx: &mut TestAppContext) {
         assert_eq!(diff.tooltip(), format!("{} (HEAD ↔ Index)", path.display()));
     });
 }
+
+/// Layout rounds cells to whole pixels; the scroll limit uses the exact
+/// halves and the fractional number column, so they can differ by a pixel.
+const LAYOUT_ROUNDING_PX: f32 = 2.;
+
+#[gpui::test]
+fn the_scroll_stops_at_the_end_of_a_line_of_wide_chars(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    // One added line: the only cell with text. CJK chars are wider than
+    // one column of the editor font but narrower than two.
+    let line = "これは差分表示のテストです。".repeat(20);
+    flow.set_texts(b"", format!("{line}\n").as_bytes());
+    let diff = flow.open_diff(DiffTarget::IndexToWorkingTree, cx);
+    for layout in [DiffLayout::SideBySide, DiffLayout::Inline] {
+        diff.update(cx, |diff, cx| diff.set_layout(layout, cx));
+        draw_all(cx);
+        let list = flow.bounds("diff-list", cx).expect("the rows show");
+        VisualTestContext::from_window(flow.handle, cx).simulate_event(gpui::ScrollEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(-100_000.), gpui::px(0.))),
+            ..gpui::ScrollEvent::default()
+        });
+        draw_all(cx);
+        let cell = flow.bounds("diff-cell", cx).expect("the cell shows");
+        let text = flow.bounds("diff-text", cx).expect("the text shows");
+        // At the largest scroll the end of the text is at the end of the
+        // cell: not short of it, not past it.
+        assert!(
+            (text.right() - cell.right()).abs() <= gpui::px(LAYOUT_ROUNDING_PX),
+            "{layout:?}: text ends at {:?}, cell at {:?}",
+            text.right(),
+            cell.right()
+        );
+    }
+}

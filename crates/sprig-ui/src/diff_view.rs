@@ -10,7 +10,8 @@
 //!
 //! All rows have one height and no soft wrap, so the rows are a gpui
 //! `uniform_list` (P-4). The text of both sides scrolls left and right
-//! together with one offset ([`DiffView::scroll_x`]).
+//! together with one offset ([`DiffView::scroll_x`]), with a horizontal
+//! scrollbar ([`TextScroll`]).
 //!
 //! The view only reads (F-11): no write to disk or to git.
 
@@ -25,17 +26,18 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, IsZero as _, ParentElement as _,
-    Pixels, Render, ScrollEvent, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Subscription, Task, UniformListScrollHandle, Window, canvas, div,
-    font, prelude::FluentBuilder as _, px, uniform_list,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Font, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, IsZero as _,
+    ParentElement as _, Pixels, Point, Render, ScrollEvent, ScrollStrategy, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, TextRun,
+    UniformListScrollHandle, Window, canvas, div, font, point, prelude::FluentBuilder as _, px,
+    size, uniform_list,
 };
 use gpui_component::{
     ActiveTheme as _, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    scroll::ScrollableElement as _,
+    scroll::{ScrollableElement as _, ScrollbarHandle},
     v_flex,
 };
 use ropey::Rope;
@@ -70,6 +72,11 @@ pub const DIFF_MAX_MB: u64 = 20;
 /// Key context of the window while a diff tab is the active tab: ⌘E then
 /// toggles the layout, also when the focus is in the sidebar.
 pub const TAB_KEY_CONTEXT: &str = "DiffTab";
+
+/// The lines with the most columns that the view lays out with the text
+/// system to find the widest line in pixels. The column count only ranks
+/// the lines: a fallback font (CJK, emoji) has other widths.
+pub const DIFF_WIDTH_SAMPLE_LINES: usize = 16;
 
 /// Time from the last edit of the buffer to the new diff: the same as the
 /// gutter marks (#126, TDD §9.6), so both update together.
@@ -147,9 +154,9 @@ pub struct DiffModel {
     words: WordDiffs,
     old_no_newline: Option<usize>,
     new_no_newline: Option<usize>,
-    /// The columns of the widest shown line: tabs as spaces, wide chars
-    /// as two, with the "No newline at end of file" marker.
-    longest_line: usize,
+    /// The [`DIFF_WIDTH_SAMPLE_LINES`] lines with the most columns, the
+    /// widest first: the candidates for the widest line.
+    wide_lines: Vec<WideLine>,
 }
 
 impl DiffModel {
@@ -173,8 +180,13 @@ impl DiffModel {
         };
         let old_no_newline = changed(last_line_without_newline(&old, old_lines.len()), true);
         let new_no_newline = changed(last_line_without_newline(&new, new_lines.len()), false);
-        let longest_line = longest_shown_line(&old, &old_lines, old_no_newline)
-            .max(longest_shown_line(&new, &new_lines, new_no_newline));
+        let wide_lines = wide_lines(
+            [
+                (&old, old_lines.as_slice(), old_no_newline),
+                (&new, new_lines.as_slice(), new_no_newline),
+            ],
+            DIFF_WIDTH_SAMPLE_LINES,
+        );
         Self {
             side_rows: diff.side_by_side(),
             inline_rows: diff.inline(),
@@ -183,7 +195,7 @@ impl DiffModel {
             new_lines,
             old_no_newline,
             new_no_newline,
-            longest_line,
+            wide_lines,
             old,
             new,
         }
@@ -222,6 +234,11 @@ impl DiffModel {
     /// The old line that shows the "No newline at end of file" marker.
     pub fn old_no_newline(&self) -> Option<usize> {
         self.old_no_newline
+    }
+
+    /// The candidates for the widest line, the most columns first.
+    pub fn wide_lines(&self) -> &[WideLine] {
+        &self.wide_lines
     }
 
     /// The new line that shows the "No newline at end of file" marker.
@@ -306,24 +323,103 @@ fn no_newline_columns() -> usize {
     layout::DIFF_NO_NEWLINE_GAP_CHARS + strings::DIFF_NO_NEWLINE.width()
 }
 
-/// The columns of the widest line of `text` as shown, with the marker on
-/// line `no_newline`. The columns are a little more than the real width
-/// when a fallback font is narrower: then the scroll goes a little past the
-/// line end, never short of it.
-fn longest_shown_line(text: &str, lines: &[Range<usize>], no_newline: Option<usize>) -> usize {
-    lines
-        .iter()
+/// A line that can be the widest of a diff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WideLine {
+    /// A line of the old side, else of the new side.
+    pub old: bool,
+    /// The line index.
+    pub line: usize,
+    /// The line has the "No newline at end of file" marker.
+    pub no_newline: bool,
+    /// Its columns with the marker (the rank).
+    columns: usize,
+}
+
+/// One side of a diff for [`wide_lines`]: its text, its line ranges and
+/// its marker line.
+type SideLines<'a> = (&'a str, &'a [Range<usize>], Option<usize>);
+
+/// The `count` lines of both sides with the most columns, the most first.
+fn wide_lines(sides: [SideLines<'_>; 2], count: usize) -> Vec<WideLine> {
+    let mut lines: Vec<WideLine> = sides
+        .into_iter()
         .enumerate()
-        .map(|(ix, range)| {
-            let marker = if no_newline == Some(ix) {
-                no_newline_columns()
-            } else {
-                0
-            };
-            shown_columns(&text[range.clone()]) + marker
+        .flat_map(|(side, (text, ranges, no_newline))| {
+            ranges.iter().enumerate().map(move |(line, range)| {
+                let no_newline = no_newline == Some(line);
+                let marker = if no_newline { no_newline_columns() } else { 0 };
+                WideLine {
+                    old: side == 0,
+                    line,
+                    no_newline,
+                    columns: shown_columns(&text[range.clone()]) + marker,
+                }
+            })
         })
-        .max()
-        .unwrap_or(0)
+        .collect();
+    if lines.len() > count {
+        lines.select_nth_unstable_by(count, |a, b| b.columns.cmp(&a.columns));
+        lines.truncate(count);
+    }
+    lines.sort_by_key(|line| std::cmp::Reverse(line.columns));
+    lines
+}
+
+/// The left and right scroll of the text, shared with the horizontal
+/// scrollbar: the bar reads and sets the offset; the view sets the
+/// viewport (the rows) and the largest scroll.
+#[derive(Clone, Default)]
+pub struct TextScroll(Rc<TextScrollState>);
+
+#[derive(Default)]
+struct TextScrollState {
+    /// Zero or less (as gpui).
+    x: Cell<Pixels>,
+    viewport: Cell<Bounds<Pixels>>,
+    max: Cell<Pixels>,
+}
+
+impl TextScroll {
+    fn x(&self) -> Pixels {
+        self.0.x.get()
+    }
+
+    /// Set the offset, kept in its range. Whether it changed.
+    fn set_x(&self, x: Pixels) -> bool {
+        let x = x.max(-self.0.max.get()).min(Pixels::ZERO);
+        let changed = x != self.0.x.get();
+        self.0.x.set(x);
+        changed
+    }
+
+    fn set_max(&self, max: Pixels) {
+        self.0.max.set(max.max(Pixels::ZERO));
+        self.set_x(self.x());
+    }
+
+    fn width(&self) -> Pixels {
+        self.0.viewport.get().size.width
+    }
+}
+
+impl ScrollbarHandle for TextScroll {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.0.viewport.get()
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        point(self.x(), Pixels::ZERO)
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        self.set_x(offset.x);
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        let viewport = self.0.viewport.get().size;
+        size(viewport.width + self.0.max.get(), viewport.height)
+    }
 }
 
 /// The content of two versions: a message, or the diff.
@@ -509,6 +605,14 @@ struct RowStyle {
     filler: Hsla,
 }
 
+/// What the widest line of the shown diff was measured with (a new diff
+/// clears the width).
+#[derive(Clone, PartialEq)]
+struct WidthKey {
+    font_size: Pixels,
+    family: SharedString,
+}
+
 /// A diff tab (G-7, G-8).
 pub struct DiffView {
     path: PathBuf,
@@ -524,11 +628,11 @@ pub struct DiffView {
     zoom: Zoom,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
-    /// The left and right scroll of the text, zero or less (as gpui).
-    scroll_x: Pixels,
-    /// The width of the rows at the last frame (for the largest
-    /// [`Self::scroll_x`]).
-    rows_width: Rc<Cell<Pixels>>,
+    /// The left and right scroll of the text and its scrollbar.
+    text_scroll: TextScroll,
+    /// The width of the widest line in pixels (marker included), and the
+    /// font and size it was measured with. `None` until measured.
+    widest: Option<(WidthKey, Pixels)>,
     /// The width of one char at the last frame.
     char_width: Pixels,
     load_task: Option<Task<()>>,
@@ -585,8 +689,8 @@ impl DiffView {
             zoom: Zoom::default(),
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
-            scroll_x: Pixels::ZERO,
-            rows_width: Rc::new(Cell::new(Pixels::ZERO)),
+            text_scroll: TextScroll::default(),
+            widest: None,
             char_width: Pixels::ZERO,
             load_task: None,
             loads: 0,
@@ -631,7 +735,7 @@ impl DiffView {
 
     /// The left and right scroll of the text, zero or less.
     pub fn scroll_x(&self) -> Pixels {
-        self.scroll_x
+        self.text_scroll.x()
     }
 
     /// The file name, as the tab bar shows it.
@@ -832,14 +936,75 @@ impl DiffView {
 
     fn set_content(&mut self, content: DiffContent, cx: &mut Context<Self>) {
         self.content = content;
-        self.clamp_scroll_x();
+        // Measure the new diff at the next frame.
+        self.widest = None;
         cx.notify();
     }
 
-    /// Keep the left scroll in its range: a layout, a new diff, a zoom or a
-    /// new width can make the largest scroll smaller.
-    fn clamp_scroll_x(&mut self) {
-        self.scroll_x = self.scroll_x.max(-self.max_scroll_x()).min(Pixels::ZERO);
+    /// Measure the widest line (if the diff, font or size is new) and keep
+    /// the left scroll in its range: a layout, a new diff, a zoom or a new
+    /// width can make the largest scroll smaller.
+    fn update_text_scroll(&mut self, window: &Window, cx: &App) {
+        self.measure_widest(window, cx);
+        self.text_scroll.set_max(self.max_scroll_x());
+    }
+
+    /// The width in pixels of the widest of the [`DiffModel::wide_lines`],
+    /// laid out as the rows show them.
+    fn measure_widest(&mut self, window: &Window, cx: &App) {
+        let Some(model) = self.model().cloned() else {
+            return;
+        };
+        let settings = SettingsStore::global(cx);
+        let family = settings.fonts().editor.clone();
+        let font_size = self.zoom.apply(px(settings.settings().editor.font_size));
+        let text = window.text_system();
+        let font_id = text.resolve_font(&font(family.clone()));
+        self.char_width = text.ch_advance(font_id, font_size).unwrap_or(font_size);
+        let key = WidthKey {
+            font_size,
+            family: family.clone(),
+        };
+        if self.widest.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        let width = |shown: String, font: Font| {
+            if shown.is_empty() {
+                return Pixels::ZERO;
+            }
+            let run = TextRun {
+                len: shown.len(),
+                font,
+                color: Hsla::default(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            text.shape_line(shown.into(), font_size, &[run], None).width
+        };
+        let mono = font(family);
+        let marker = self.char_width * layout::DIFF_NO_NEWLINE_GAP_CHARS as f32
+            + width(strings::DIFF_NO_NEWLINE.into(), mono.clone().italic());
+        let widest = model
+            .wide_lines()
+            .iter()
+            .map(|wide| {
+                let line = if wide.old {
+                    model.old_line(wide.line)
+                } else {
+                    model.new_line(wide.line)
+                };
+                let (shown, _) = shown_line(line, &[]);
+                width(shown, mono.clone())
+                    + if wide.no_newline {
+                        marker
+                    } else {
+                        Pixels::ZERO
+                    }
+            })
+            .max()
+            .unwrap_or(Pixels::ZERO);
+        self.widest = Some((key, widest));
     }
 
     fn open_file(&mut self, cx: &mut Context<Self>) {
@@ -853,11 +1018,7 @@ impl DiffView {
         if delta.is_zero() {
             return;
         }
-        let x = (self.scroll_x + delta)
-            .min(Pixels::ZERO)
-            .max(-self.max_scroll_x());
-        if x != self.scroll_x {
-            self.scroll_x = x;
+        if self.text_scroll.set_x(self.text_scroll.x() + delta) {
             cx.notify();
         }
     }
@@ -868,14 +1029,15 @@ impl DiffView {
             return Pixels::ZERO;
         };
         let number = self.number_width(model);
-        let width = self.rows_width.get();
+        let width = self.text_scroll.width();
         let text_width = match self.layout {
             DiffLayout::SideBySide => (width - px(layout::DIFF_DIVIDER_WIDTH)) / 2. - number,
             DiffLayout::Inline => width - number * 2. - self.sign_width(),
         };
         // The padding on the left and on the right of the text.
         let padding = px(2. * layout::DIFF_CELL_PADDING_X);
-        (self.char_width * model.longest_line as f32 + padding - text_width).max(Pixels::ZERO)
+        let widest = self.widest.as_ref().map_or(Pixels::ZERO, |(_, w)| *w);
+        (widest + padding - text_width).max(Pixels::ZERO)
     }
 
     fn number_width(&self, model: &DiffModel) -> Pixels {
@@ -926,7 +1088,7 @@ impl DiffView {
             return Vec::new();
         };
         let style = self.row_style(window, cx);
-        let scroll_x = self.scroll_x;
+        let scroll_x = self.text_scroll.x();
         range
             .map(|ix| match self.layout {
                 DiffLayout::SideBySide => side_row(&model, model.side_rows[ix], &style, scroll_x),
@@ -1064,7 +1226,9 @@ fn text_cell(
             .collect();
         StyledText::new(shown).with_highlights(highlights)
     });
+    let has_text = text.is_some();
     div()
+        .when(has_text, |cell| cell.debug_selector(|| "diff-cell".into()))
         .flex_1()
         .min_w_0()
         .h_full()
@@ -1072,7 +1236,7 @@ fn text_cell(
         .overflow_hidden()
         .child(
             h_flex()
-                .debug_selector(|| "diff-text".into())
+                .when(has_text, |text| text.debug_selector(|| "diff-text".into()))
                 .absolute()
                 .left(scroll_x)
                 .h_full()
@@ -1218,12 +1382,12 @@ fn inline_row(
 }
 
 impl Render for DiffView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.clamp_scroll_x();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update_text_scroll(window, cx);
         let theme = cx.theme();
         let message = self.message();
         let rows = self.model().map(|model| model.row_count(self.layout));
-        let width = self.rows_width.clone();
+        let text_scroll = self.text_scroll.clone();
         v_flex()
             .id("diff-view")
             .debug_selector(|| "diff-view".into())
@@ -1256,7 +1420,7 @@ impl Render for DiffView {
                         .on_scroll(cx.listener(Self::scroll_wheel))
                         .child(
                             canvas(
-                                move |bounds, _, _| width.set(bounds.size.width),
+                                move |bounds, _, _| text_scroll.0.viewport.set(bounds),
                                 |_, _, _, _| {},
                             )
                             .absolute()
@@ -1277,7 +1441,8 @@ impl Render for DiffView {
                             list.style().restrict_scroll_to_axis = Some(true);
                             list
                         })
-                        .vertical_scrollbar(&self.scroll),
+                        .vertical_scrollbar(&self.scroll)
+                        .horizontal_scrollbar(&self.text_scroll),
                 )
             })
     }
@@ -1344,14 +1509,27 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_line_counts_wide_chars_tabs_and_the_marker() {
-        // 3 wide chars (2 columns each), a tab, one char: 11 columns.
-        let model = DiffModel::new("a\n".into(), "日本語\tx\n".into(), NO_WORD_LIMIT);
-        assert_eq!(model.longest_line, 11);
-        // The same line with no final newline gets the marker columns.
+    fn wide_lines_rank_by_columns_with_wide_chars_tabs_and_the_marker() {
+        // New line 0: 3 wide chars (2 columns each), a tab, one char: 11
+        // columns, more than the 10 chars of old line 0.
+        let model = DiffModel::new("abcdefghij\n".into(), "日本語\tx\n".into(), NO_WORD_LIMIT);
+        let first = model.wide_lines()[0];
+        assert_eq!((first.old, first.line, first.columns), (false, 0, 11));
+        // With no final newline, the marker columns count.
         let model = DiffModel::new("a\n".into(), "日本語\tx".into(), NO_WORD_LIMIT);
-        assert_eq!(model.new_no_newline(), Some(0));
-        assert_eq!(model.longest_line, 11 + no_newline_columns());
+        let first = model.wide_lines()[0];
+        assert!(first.no_newline);
+        assert_eq!(first.columns, 11 + no_newline_columns());
+        // Only the lines with the most columns are kept.
+        let old: String = (1..=40).map(|n| format!("{}\n", "x".repeat(n))).collect();
+        let model = DiffModel::new(old, String::new(), NO_WORD_LIMIT);
+        let columns: Vec<_> = model.wide_lines().iter().map(|w| w.columns).collect();
+        assert_eq!(columns.len(), DIFF_WIDTH_SAMPLE_LINES);
+        assert_eq!(columns[0], 40);
+        assert_eq!(
+            columns[DIFF_WIDTH_SAMPLE_LINES - 1],
+            40 - DIFF_WIDTH_SAMPLE_LINES + 1
+        );
     }
 
     #[test]

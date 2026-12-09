@@ -166,7 +166,7 @@ Real git, real menus and a real display only: the rest of the diff view is in `s
 | 9.23 | In a real repo, change a tracked file and stage a part of it (`git add -p`). In the Git panel, click the file in Staged Changes, then in Changes. Then run `git add` on the file in Terminal. | Two diff tabs, "staged" and "unstaged", with the real git versions. After `git add`, within a moment the "unstaged" tab shows "No changes." and the "staged" tab shows all changes. |
 | 9.24 | With a diff tab active, use View ▸ Toggle Diff Layout; with a document tab active, use File ▸ Compare with HEAD. | The menu item shows ⌘E and toggles the layout; Compare with HEAD opens a "HEAD" diff tab. In a document tab View ▸ Toggle Diff Layout is disabled. |
 | 9.25 | Open the diff of a tracked 5 MB file with many changes. Scroll fast up and down, and left and right with a trackpad. | The scroll is smooth (no visible frame drops). |
-| 9.26 | Add a long line of Chinese or Japanese text to a tracked file; open its diff and scroll to the right end. | The end of the line can be seen, with no large empty space after it. |
+| 9.26 | Add a long line of Chinese or Japanese text to a tracked file; open its diff and scroll to the right end. | While it scrolls, a horizontal scrollbar shows at the bottom. The scroll stops when the end of the line reaches the right edge. |
 
 ## Before release
 
