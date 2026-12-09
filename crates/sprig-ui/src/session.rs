@@ -98,6 +98,7 @@ pub fn tab_session(path: PathBuf, view: &ViewState) -> TabSession {
             selection_end: editor.selection.1,
             scroll_y: editor.scroll_y,
         }),
+        diff: None,
     }
 }
 

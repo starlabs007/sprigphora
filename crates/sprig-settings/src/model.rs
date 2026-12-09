@@ -26,6 +26,9 @@ pub const DEFAULT_VIEW_MODE: DefaultMode = DefaultMode::Read;
 /// and no folder opens for it (#57 Q1).
 pub const DEFAULT_OPEN_OUTSIDE_WORKSPACE: OpenOutsideWorkspace = OpenOutsideWorkspace::Tab;
 
+/// Default layout of a new diff tab (G-7, #126 Q2): two columns.
+pub const DEFAULT_DIFF_LAYOUT: DiffLayout = DiffLayout::SideBySide;
+
 /// Default UI font: the system font.
 pub const DEFAULT_UI_FONT_FAMILY: &str = SYSTEM_FONT;
 /// Default UI font size in points: the macOS default for app text.
@@ -107,6 +110,8 @@ pub struct Settings {
     pub files: FileSettings,
     /// The git program (TDD §10.2).
     pub git: GitSettings,
+    /// The diff view (G-7, G-8).
+    pub diff: DiffSettings,
 }
 
 /// Appearance of the app (A-2).
@@ -198,6 +203,31 @@ pub struct GitSettings {
     /// The git program to use, instead of the one that the app finds
     /// (TDD §10.2). `None` (JSON `null`, the default): the app finds git.
     pub path: Option<PathBuf>,
+}
+
+/// The layout of a diff tab (G-7, G-8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffLayout {
+    /// Two columns with aligned rows (G-7).
+    SideBySide,
+    /// One column with `-` and `+` rows (G-8).
+    Inline,
+}
+
+impl Default for DiffLayout {
+    fn default() -> Self {
+        DEFAULT_DIFF_LAYOUT
+    }
+}
+
+/// Settings of the diff view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiffSettings {
+    /// The layout of a new diff tab. The toggle in a tab changes only that
+    /// tab (#126 Q2).
+    pub layout: DiffLayout,
 }
 
 /// Settings of the view of a tab.
