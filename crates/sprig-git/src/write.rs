@@ -83,7 +83,7 @@ pub(crate) fn pathspec_input(paths: &[PathBuf]) -> Result<Vec<u8>, GitError> {
 }
 
 /// The first character of a command line option.
-const OPTION_PREFIX: char = '-';
+pub(crate) const OPTION_PREFIX: char = '-';
 
 /// Refuse a branch name that git would read as an option. git checks the
 /// other rules ([`Refusal::InvalidName`] from its message).

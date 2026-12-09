@@ -50,6 +50,11 @@ url = "2.5.9"
 # delegate. Same version as gpui uses.
 objc2 = "0.6.5"
 
+# Cancel of a remote git command (G-17, TDD §10.3, #147): signals to its
+# process group and a wait that does not reap, with no `unsafe` in
+# sprig-git. Already in the tree through `tempfile`; same version.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }
+
 # Errors and logs.
 anyhow = "1"
 thiserror = "2"

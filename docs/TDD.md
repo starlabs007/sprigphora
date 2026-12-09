@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.62 (M4-01: local git writes and the write queue §10.1, §10.3, §9.4, #146) |
+| Status | Draft v0.63 (M4-02: fetch, pull and push with progress and cancel §10.1, §10.3, §13.4, #147) |
 | Date | 2026-12-09 |
 | Based on | `docs/PRD.md` v0.23 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1941,6 +1941,14 @@ pub trait GitBackend: Send + Sync {
     fn switch_branch(&self, repo: &RepoId, name: &str, kind: BranchKind)
         -> Result<(), GitError>;
     fn delete_branch(&self, repo: &RepoId, name: &str, force: bool) -> Result<(), GitError>;
+
+    // Remote (M4-02, #147)
+    fn fetch(&self, repo: &RepoId, progress: &mut dyn FnMut(GitProgress),
+        cancel: &CancelHandle) -> Result<(), GitError>;
+    fn pull(&self, repo: &RepoId, progress: &mut dyn FnMut(GitProgress),
+        cancel: &CancelHandle) -> Result<(), GitError>;
+    fn push(&self, repo: &RepoId, progress: &mut dyn FnMut(GitProgress),
+        cancel: &CancelHandle) -> Result<(), GitError>;
 }
 ```
 
@@ -1956,6 +1964,22 @@ async runtime, no `async_trait`, and the trait stays `dyn`-compatible.
 M3 has the read methods only (#121 Q2). M4-01 (#146) adds the local
 write methods above and the write queue (§10.3); M4-02 (#147) adds
 `fetch`, `pull` and `push` (with progress and cancel).
+
+- Remote methods (#147): `fetch` (git chooses the remote; the user's
+  `fetch.prune` applies), `pull` (the user's `pull.rebase` and `pull.ff`
+  choose merge or rebase) and `push` of the current branch. A branch with
+  no upstream is pushed with `-u` to `branch.<name>.pushRemote`, else
+  `remote.pushDefault`, else the only remote, else `origin`; with none,
+  `Refusal::NoPushRemote` with the remote names (OQ-2). No force push
+  (OQ-3). `progress` (a callback, OQ-1) gets each stderr line on the
+  calling thread as `GitProgress::Phase { name, remote, percent, done }`
+  or `GitProgress::Text`; the caller forwards it to the UI and keeps the
+  last value per frame; if it panics, git is killed and reaped, then the
+  panic goes on. `CancelHandle::cancel` (from another thread) stops the
+  command: `GitError::Cancelled`. A call that waits in the write queue
+  sees the cancel only when its turn comes (after the earlier write
+  ends). No timeout: a large fetch can take long, and the user can
+  cancel.
 
 - Paths of `stage`, `unstage`, `discard` are relative to the root, with no
   `.` or `..` parts (else `GitError::Path`). An empty list runs nothing
@@ -1978,8 +2002,15 @@ write methods above and the write queue (§10.3); M4-02 (#147) adds
   `Refusal`: `Locked` (a lock file such as `index.lock` exists),
   `NothingToCommit`, `NothingToAmend`, `EmptyMessage`, `NoIdentity`,
   `HookFailed`, `LocalChanges` (a switch would overwrite them),
-  `NotMerged`, `BranchExists`, `InvalidName`. `message` is git's text
-  (stderr, then stdout). Other failures stay `GitError::Failed` with git's
+  `NotMerged`, `BranchExists`, `InvalidName`; for remote commands (#147)
+  `AuthFailed`, `HostKeyUnknown` (not for a changed host key: that is
+  `Failed` with ssh's warning, so the UI gives no "accept the key" hint),
+  `RemoteNotFound`, `PushRejected` (only "non-fast-forward" and "fetch
+  first": "pull first"), `Conflicts` (the pull stopped in a merge or rebase),
+  `Diverged` (no `pull.rebase`, or `pull.ff=only`), `NoUpstream`,
+  `NoPushRemote`, and `Locked` and `LocalChanges` for a pull too.
+  `message` is git's text (stderr, then stdout; for a remote command the
+  stderr lines that are not progress). Other failures stay `GitError::Failed` with git's
   text. `GitError::Cancelled`: the write did not run (its window closed
   first).
 - `FakeGitBackend`: the write methods change the status in memory as git
@@ -1987,7 +2018,11 @@ write methods above and the write queue (§10.3); M4-02 (#147) adds
   and fail the next write with a given error (`fail_next_write`). Branches
   and the last message are set by the test (`set_branches`,
   `set_last_commit_message`); the fake has no merge state, so tests get
-  `NotMerged` with `fail_next_write`.
+  `NotMerged` with `fail_next_write`. Remote calls (`WriteCall::Fetch`,
+  `Pull`, `Push`) send the progress of `set_remote_script`, then set its
+  status. As the real backend: a cancel before the call gives `Cancelled`
+  and records no call; a cancel from the progress callback gives it before
+  the next line, not after the last one. `fail_next_write` fails them too.
 
 `RepoId` is the work tree root as git gives it (`--show-toplevel`:
 symbolic links resolved, for example `/private/var/...` for `/var/...`).
@@ -2100,10 +2135,51 @@ profiling shows a need (PRD §5).
   same repository (it would wait for itself). Reads
   do not wait for it and run in parallel with each other and with a
   write. The window keeps its own order too (`GitStore::write`, §9.4).
-- Remote commands: `--progress`; read stderr line by line (split on `\r`
-  and `\n`) and send progress to the UI. Cancel kills the process. (G-17,
-  G-18)
-- Pull uses the user's git config (`pull.rebase`, `pull.ff`).
+- Remote commands (#147, G-17, G-18): `git fetch --progress`, `git pull
+  --progress --no-edit` (the user's `pull.rebase` and `pull.ff` apply; a
+  merge commit gets git's message), `git push --progress` (first push of a
+  branch with no upstream: `git push --progress -u <remote> HEAD`, remote
+  as in §10.1; the push reads `symbolic-ref -q HEAD`, `config --get
+  branch.<name>.merge`, `branch.<name>.pushRemote`, `remote.pushDefault`
+  and `git remote` first). They have the environment of write commands,
+  go through the write queue (a pull changes the index and the work tree;
+  a local write waits for a running fetch or push, which the user can
+  cancel), and stdin is empty.
+  - Progress: stderr is read on the calling thread, cut into lines at `\r`
+    and `\n` (`progress.rs`). A line "<phase>: <n>% (<a>/<b>)[, ...][,
+    done.]" or "<phase>: <n>[, done.]", with or without "remote: " (and
+    the spaces or `ESC[K` that git adds after a remote line), is a phase;
+    other lines are text; ", completed with N local objects." also ends a
+    phase. A line longer than `MAX_LINE_BYTES` (64 KiB) is cut. stdout is
+    read on a second thread. The text lines and stdout are the error
+    message (no progress lines in it). If the callback panics, the backend
+    sends `SIGKILL` to the group before it waits for the stdout thread.
+  - Cancel (`CancelHandle`): the command runs in a process group of its
+    own (`process_group(0)`), so cancel reaches git and what it started
+    (`ssh`, credential helpers, hooks): `SIGTERM` to the group, so git
+    removes its lock files, then `SIGKILL` after `CANCEL_GRACE` (2 s) if
+    the group is still there (checked and sent under the handle's lock).
+    A cancel before the start keeps the command
+    from starting. The backend waits for git with `waitid(WNOWAIT)` (not
+    reaped yet, so its id cannot go to another process), tells the handle
+    that the command ended, then reaps it: a late cancel never signals
+    another process. `rustix` (`process` feature; already in the tree
+    through `tempfile`) gives the signal and the wait with no `unsafe`.
+  - Auth: the user's setup (`SSH_AUTH_SOCK`, credential helpers,
+    `core.sshCommand`, askpass programs) is inherited. With
+    `GIT_TERMINAL_PROMPT=0` and empty stdin, git never waits for a user
+    name or password: it fails at once (`AuthFailed`). An app started
+    from the Dock or Finder has no terminal, so ssh cannot ask either
+    (unknown host key: `HostKeyUnknown`). Known limit: an app started from
+    a terminal (development) gives ssh that terminal; as the process group
+    is not in front, an ssh prompt stops it until the user cancels.
+  - Known errors are read from git's and ssh's English text, per command
+    (`remote.rs` `REMOTE_REFUSALS`), as for the local writes;
+    `Conflicts` also from stdout ("CONFLICT ("). A pre-push hook cannot
+    give `Conflicts`, a fetch cannot give `PushRejected`. Lines that start
+    with "remote: " (server text, such as a hook's) are not read for a
+    reason. ssh's "REMOTE HOST IDENTIFICATION HAS CHANGED" gives no reason
+    (#155 review).
 - Discard (G-14) after confirm: tracked file → `git restore --worktree`
   (back to the index; a staged change stays staged); untracked file →
   move to Trash, not delete (M4-03).
@@ -2680,6 +2756,21 @@ bytes of each corpus file, not a hash.
   state (commits, branches, staged files, conflicts, renames, unicode
   paths), then calls `CliGitBackend`.
 - Remote tests use a local bare repo as `origin` (no network).
+  `tests/remote.rs` (#147): fetch with progress, pull fast-forward, merge
+  and rebase (`pull.rebase`), conflicts, local changes, diverged with no
+  config (git 2.33+ refuses; older git merges), no upstream; push with
+  progress, first push sets the upstream, the first push remote from the
+  config or `NoPushRemote`, push rejected; a remote that is gone. A script
+  as `GIT_SSH_COMMAND` gives the ssh errors (auth, host key) and a slow
+  ssh with a child process for cancel (both must be gone, within
+  `CANCEL_GRACE`), the same ssh that ignores `SIGTERM` (gone after
+  `SIGKILL`), and a progress callback that panics (git is stopped and the
+  write queue is free again). A remote helper script (`git-remote-<scheme>`) that runs
+  `git credential fill` checks that git fails at once instead of asking.
+- Progress parser tests use saved stderr of fetch, pull and push
+  (`fixtures/git/progress/<command>.<version>.txt`, made by
+  `scripts/git-progress-fixtures.sh <git>`), with the temp folder path
+  replaced by `/work`.
 - Write tests (`tests/write.rs`, #146) use `Sandbox::backend()`: the
   backend with the environment of the setup commands (`HOME` in the
   sandbox, no system config, fixed author and time; `CliGitBackend::
@@ -2859,5 +2950,5 @@ These choices were accepted on 2026-12-03.
 | M1 | Document load/save with F-11 tests, tabs, Quick Open, Source mode (E-1a), M-7 highlighting, code fences, highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), watcher and reload, unsaved-changes guard (F-6, C-13), settings tab and default view mode (K-1, K-2), large files (§11.4), session restore and recent items (F-7), open files (F-1) and the `.app` bundle (F-2), remote images in the preview (M-5, `sprig-images`). Close-out (#60): minimum macOS 14, F-11 UI-level test (§13.3), spot checks P-1, P-3, P-8 (start-up misses → #100, v1.0), manual smoke checklist (§13.7). |
 | M2 | Workspace search: engine (`sprig-search`, C-14), Search panel, open at match and current results (§8.4). Close-out (#109): F-11 flow 8 (§13.3), P-6 in the app (§8.4) and P-8 after a search (§11.3) met, manual smoke checklist M2 part (§13.7). |
 | M3 | `CliGitBackend` reads (§10), status, badges and the Git panel (§9.4), gutter marks (§9.6), source diff views and Compare in the disk-change bar (§9.5, §8.3), no status for events in ignored folders (#132), frame rate counter (#140). Close-out (#128): F-11 flow 9 read part (§13.3), P-7 in the app (§9.4), manual smoke checklist M3 part (§13.7). |
-| M4 | Git writes, progress, errors. M4-01 (#146): local write methods, `Refusal` errors, `WriteQueue` (§10.1, §10.3), `GitStore::write` (§9.4). |
+| M4 | Git writes, progress, errors. M4-01 (#146): local write methods, `Refusal` errors, `WriteQueue` (§10.1, §10.3), `GitStore::write` (§9.4). M4-02 (#147): `fetch`, `pull`, `push`, `GitProgress`, `CancelHandle`, remote `Refusal` errors (§10.1, §10.3, §13.4). |
 | v1.0 | Benchmarks against §8.1, accessibility pass, manual checklist, tagged source release. |

@@ -7024,6 +7024,7 @@ name = "sprig-git"
 version = "0.1.0"
 dependencies = [
  "insta",
+ "rustix",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
