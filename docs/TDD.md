@@ -1653,7 +1653,18 @@ Git panel shown:
 | `touch` of a file (no change) | 194 | 0 |
 | 10,000 files changed in a burst (11 jobs, 985 → 10,000 entries) | 196–295 | 21–303 |
 
-All UI-thread times are under 0.31 ms (goal < 2 ms), so a refresh does
+A real repository, same app and Mac: a shallow clone of the Linux
+kernel (`github.com/torvalds/linux`, commit `b83b037f9`, 97,399 files;
+13 files show as changed after the clone, because their names differ only
+in case on the case-insensitive disk):
+
+| Case | `ms` (background) | `ui_us` (UI thread) |
+| --- | --- | --- |
+| First status, 13 changed files | 401 | 16 |
+| One more changed file, then no change (5 jobs) | 336–375 | 0–14 |
+| 10,000 `.c` files changed in a burst (7 jobs, 721 → 10,014 entries) | 378–996 | 14–331 |
+
+All UI-thread times are under 0.34 ms (goal < 2 ms), so a refresh does
 not drop frames (P-7). Smoke steps 9.30 and 9.31 check the frame rate
 counter and P-8 after a refresh by hand.
 
