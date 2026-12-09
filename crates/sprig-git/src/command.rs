@@ -2,12 +2,20 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    io::Write as _,
+    io::{self, Read as _, Write as _},
     path::Path,
-    process::{Command, Output, Stdio},
+    process::{Child, Command, ExitStatus, Output, Stdio},
 };
 
-use crate::{GitError, Refusal, write::refusal};
+use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+
+use crate::{
+    CancelHandle, GitError, GitProgress, Refusal,
+    cancel::SpawnError,
+    progress::{ProgressReader, parse_line},
+    remote::remote_refusal,
+    write::refusal,
+};
 
 /// Options before the subcommand of every git command: no pager, no
 /// colors, and paths as raw bytes (no quotes, no octal escapes).
@@ -31,6 +39,15 @@ pub(crate) const LOG: &str = "log";
 pub(crate) const FOR_EACH_REF: &str = "for-each-ref";
 pub(crate) const SWITCH: &str = "switch";
 pub(crate) const BRANCH: &str = "branch";
+pub(crate) const FETCH: &str = "fetch";
+pub(crate) const PULL: &str = "pull";
+pub(crate) const PUSH: &str = "push";
+pub(crate) const CONFIG: &str = "config";
+pub(crate) const REMOTE: &str = "remote";
+pub(crate) const SYMBOLIC_REF: &str = "symbolic-ref";
+
+/// The size of each read of the stderr of a remote command.
+const STDERR_CHUNK: usize = 8 * 1024;
 
 /// English messages in a stable form, for the parsers and the error
 /// checks.
@@ -182,6 +199,120 @@ pub(crate) fn run_write(
     }
 }
 
+/// Run the remote `command` (`fetch`, `pull`, `push`) to its end, or until
+/// `cancel` stops it (TDD §10.3, issue #147). It runs in a process group of
+/// its own (see [`CancelHandle`]). Stdin is empty. Each stderr line goes to
+/// `progress` on the calling thread, as a phase or as text; the text lines
+/// (not the phases) and stdout are the message of an error. Gives stdout.
+pub(crate) fn run_remote(
+    name: &'static str,
+    mut command: Command,
+    progress: &mut dyn FnMut(GitProgress),
+    cancel: &CancelHandle,
+) -> Result<String, GitError> {
+    let io_error = |source| GitError::Io {
+        command: name,
+        source,
+    };
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match cancel.spawn(&mut command) {
+        Ok(child) => child,
+        Err(SpawnError::Cancelled) => return Err(GitError::Cancelled),
+        Err(SpawnError::Io(source)) => return Err(io_error(source)),
+    };
+    let mut text = Vec::new();
+    let (stdout, read) = {
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        // stdout on another thread: git can fill one pipe while this
+        // thread waits on the other.
+        std::thread::scope(|scope| {
+            let stdout = scope.spawn(move || {
+                let mut bytes = Vec::new();
+                if let Some(mut stdout) = stdout {
+                    stdout.read_to_end(&mut bytes)?;
+                }
+                io::Result::Ok(bytes)
+            });
+            let read = stderr.map_or(Ok(()), |stderr| {
+                read_progress(stderr, &mut |line| {
+                    if let Some(line) = parse_line(line) {
+                        if let GitProgress::Text(text_line) = &line {
+                            text.push(text_line.clone());
+                        }
+                        progress(line);
+                    }
+                })
+            });
+            (stdout.join().unwrap_or_else(|_| Ok(Vec::new())), read)
+        })
+    };
+    let status = wait_remote(&mut child, cancel).map_err(io_error)?;
+    if status.success() {
+        let stdout = stdout.map_err(io_error)?;
+        read.map_err(io_error)?;
+        return Ok(String::from_utf8_lossy(&stdout).trim().to_owned());
+    }
+    if cancel.is_cancelled() {
+        return Err(GitError::Cancelled);
+    }
+    let stdout = String::from_utf8_lossy(&stdout.map_err(io_error)?)
+        .trim()
+        .to_owned();
+    let stderr = text.join("\n");
+    match remote_refusal(name, &stdout, &stderr) {
+        Some(reason) => Err(refused(name, reason, &stderr, &stdout)),
+        None => Err(GitError::Failed {
+            command: name,
+            status: status.to_string(),
+            stderr: if stderr.is_empty() { stdout } else { stderr },
+        }),
+    }
+}
+
+/// Read `stderr` to its end and give each line to `line`.
+fn read_progress(mut stderr: impl io::Read, line: &mut impl FnMut(&str)) -> io::Result<()> {
+    let mut reader = ProgressReader::default();
+    let mut chunk = vec![0; STDERR_CHUNK];
+    loop {
+        match stderr.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(len) => reader.push(&chunk[..len], line),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => {
+                reader.finish(line);
+                return Err(err);
+            }
+        }
+    }
+    reader.finish(line);
+    Ok(())
+}
+
+/// Wait for the main process of a remote command. First a wait that does
+/// not reap it: until it is reaped no other process gets its id, so the
+/// cancel handle can still signal its group. Then tell the handle, then
+/// reap.
+fn wait_remote(child: &mut Child, cancel: &CancelHandle) -> io::Result<ExitStatus> {
+    let pid = Pid::from_child(child);
+    loop {
+        match waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        ) {
+            Err(rustix::io::Errno::INTR) => {}
+            Ok(_) => break,
+            // Should not happen; `child.wait` still reaps the process.
+            Err(err) => {
+                tracing::warn!(%err, "waitid for a remote git command");
+                break;
+            }
+        }
+    }
+    cancel.ended();
+    child.wait()
+}
+
 /// A [`GitError::Refused`] with git's text: stderr, then stdout.
 pub(crate) fn refused(name: &'static str, reason: Refusal, stderr: &str, stdout: &str) -> GitError {
     let message = [stderr, stdout]
@@ -209,6 +340,37 @@ pub(crate) fn run(name: &'static str, mut command: Command) -> Result<Vec<u8>, G
     })?;
     if status.success() {
         Ok(stdout)
+    } else {
+        Err(GitError::Failed {
+            command: name,
+            status: status.to_string(),
+            stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
+        })
+    }
+}
+
+/// Run `command` as [`run`], but exit status `missing` (`git config --get`
+/// of a key that is not set, `symbolic-ref -q` of a detached `HEAD`) is
+/// `None`. Their fatal errors end with another status (128). stderr is not
+/// checked: a wrapper such as Apple's `/usr/bin/git` can write a warning
+/// there.
+pub(crate) fn run_optional(
+    name: &'static str,
+    mut command: Command,
+    missing: i32,
+) -> Result<Option<Vec<u8>>, GitError> {
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = command.output().map_err(|source| GitError::Io {
+        command: name,
+        source,
+    })?;
+    if status.success() {
+        Ok(Some(stdout))
+    } else if status.code() == Some(missing) {
+        Ok(None)
     } else {
         Err(GitError::Failed {
             command: name,

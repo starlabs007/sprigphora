@@ -2,7 +2,8 @@
 //! backend ([`CliGitBackend`]) and the `porcelain=v2` status parser.
 //!
 //! The read methods came in M3 (issue #121); M4 adds the local write
-//! methods and the per-repository write queue (issue #146). The methods
+//! methods and the per-repository write queue (issue #146), then the
+//! remote methods with progress and cancel (issue #147). The methods
 //! are sync: each one blocks until git answers, so the caller runs them on
 //! the gpui background executor (issue #121 Q1).
 //!
@@ -12,10 +13,13 @@
 
 mod blob;
 mod branches;
+mod cancel;
 mod cli;
 mod command;
 mod find;
+mod progress;
 mod queue;
+mod remote;
 mod status;
 mod types;
 mod write;
@@ -25,6 +29,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use cancel::{CANCEL_GRACE, CancelHandle};
 pub use cli::CliGitBackend;
 pub use command::REPO_LOCAL_ENV;
 pub use find::{
@@ -33,8 +38,8 @@ pub use find::{
 };
 pub use status::parse_status;
 pub use types::{
-    AheadBehind, BlobRev, Branch, BranchKind, BranchStatus, Change, Conflict, EntryKind, Head,
-    RepoId, RepoInfo, RepoStatus, StatusEntry, SubmoduleState, Upstream,
+    AheadBehind, BlobRev, Branch, BranchKind, BranchStatus, Change, Conflict, EntryKind,
+    GitProgress, Head, RepoId, RepoInfo, RepoStatus, StatusEntry, SubmoduleState, Upstream,
 };
 
 /// The reason of [`GitError::Path`] for a relative path given to
@@ -114,10 +119,50 @@ pub trait GitBackend: Send + Sync {
     /// branch that is not merged ([`Refusal::NotMerged`]); the UI asks the
     /// user, then calls again with `force` (G-16).
     fn delete_branch(&self, repo: &RepoId, name: &str, force: bool) -> Result<(), GitError>;
+
+    /// Fetch from the remote that git chooses for the current branch
+    /// (`git fetch`; the user's `fetch.prune` applies). `progress` gets
+    /// each line of git's progress on the calling thread; `cancel` stops
+    /// the command from another thread ([`GitError::Cancelled`]). Auth is
+    /// the user's (SSH agent, credential helper); git never asks for a
+    /// password: an auth error is [`Refusal::AuthFailed`] at once (G-17,
+    /// G-18).
+    fn fetch(
+        &self,
+        repo: &RepoId,
+        progress: &mut dyn FnMut(GitProgress),
+        cancel: &CancelHandle,
+    ) -> Result<(), GitError>;
+
+    /// Pull into the current branch (`git pull --no-edit`): the user's
+    /// config chooses merge or rebase (`pull.rebase`, `pull.ff`). Stops
+    /// with [`Refusal::Conflicts`] when the merge or rebase has conflicts.
+    /// Progress, cancel and auth as [`fetch`](Self::fetch) (G-17).
+    fn pull(
+        &self,
+        repo: &RepoId,
+        progress: &mut dyn FnMut(GitProgress),
+        cancel: &CancelHandle,
+    ) -> Result<(), GitError>;
+
+    /// Push the current branch (`git push`). A branch with no upstream is
+    /// pushed with `-u` to `branch.<name>.pushRemote`, else
+    /// `remote.pushDefault`, else the only remote, else `origin`; with none
+    /// of these, [`Refusal::NoPushRemote`] (issue #147 OQ-2). No force push
+    /// (OQ-3): a push that is not a fast-forward is
+    /// [`Refusal::PushRejected`]. Progress, cancel and auth as
+    /// [`fetch`](Self::fetch) (G-17).
+    fn push(
+        &self,
+        repo: &RepoId,
+        progress: &mut dyn FnMut(GitProgress),
+        cancel: &CancelHandle,
+    ) -> Result<(), GitError>;
 }
 
-/// Why git refused a write: the cases that the UI explains with a hint
-/// (issue #146 OQ-2). git's own text is in [`GitError::Refused`] too.
+/// Why git refused or stopped a write: the cases that the UI explains with
+/// a hint (issue #146 OQ-2, issue #147). git's own text is in
+/// [`GitError::Refused`] too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// A lock file exists (`index.lock`, a ref lock): another git command
@@ -135,7 +180,7 @@ pub enum Refusal {
     /// is the message).
     HookFailed,
     /// Local changes (or untracked files) would be overwritten by the
-    /// switch.
+    /// switch or the pull.
     LocalChanges,
     /// The branch to delete is not merged.
     NotMerged,
@@ -143,6 +188,29 @@ pub enum Refusal {
     BranchExists,
     /// The name is not a valid branch name.
     InvalidName,
+    /// The remote refused the credentials, or git needed a user name or
+    /// password and may not ask (SSH key, credential helper).
+    AuthFailed,
+    /// ssh does not know the host key of the remote: the user connects
+    /// once in a terminal to accept it.
+    HostKeyUnknown,
+    /// The remote repository does not exist, or the user may not see it.
+    RemoteNotFound,
+    /// The remote has commits that the branch does not have: pull first
+    /// (no force push, issue #147 OQ-3).
+    PushRejected,
+    /// The pull stopped with conflicts: the merge or rebase waits for the
+    /// user to resolve them.
+    Conflicts,
+    /// The branch and its upstream both have new commits, and the user's
+    /// config does not say to merge or rebase (`pull.rebase`), or it allows
+    /// only a fast-forward (`pull.ff=only`).
+    Diverged,
+    /// The current branch has no upstream to pull from.
+    NoUpstream,
+    /// The branch has no upstream and no remote to push it to could be
+    /// chosen; the message names the remotes (issue #147 OQ-2).
+    NoPushRemote,
 }
 
 /// A git command failed.
@@ -194,8 +262,8 @@ pub enum GitError {
         /// What git wrote (stderr, then stdout), trimmed.
         message: String,
     },
-    /// The command was stopped before it ended, for example because the
-    /// window that asked for it closed.
+    /// The command was stopped before it ended: its window closed, or the
+    /// user cancelled a remote command ([`CancelHandle`]).
     #[error("the git command was stopped")]
     Cancelled,
     /// The path cannot be given to git, for example a path with a line

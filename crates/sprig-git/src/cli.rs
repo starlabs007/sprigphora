@@ -10,15 +10,21 @@ use std::{
 };
 
 use crate::{
-    BlobRev, Branch, BranchKind, GitBackend, GitError, GitExe, NOT_ABSOLUTE, RepoId, RepoInfo,
-    RepoStatus,
+    BlobRev, Branch, BranchKind, CancelHandle, GitBackend, GitError, GitExe, GitProgress,
+    NOT_ABSOLUTE, Refusal, RepoId, RepoInfo, RepoStatus,
     blob::{Answer, CatFile, object_name},
     branches::{BRANCHES, parse_branches},
     command::{
-        ADD, BRANCH, CAT_FILE, COMMIT, FOR_EACH_REF, LOG, RESET, RESTORE, REV_PARSE, STATUS,
-        SWITCH, read_command, run, run_write, with_env, write_command,
+        ADD, BRANCH, CAT_FILE, COMMIT, CONFIG, FETCH, FOR_EACH_REF, LOG, PULL, PUSH, REMOTE, RESET,
+        RESTORE, REV_PARSE, STATUS, SWITCH, SYMBOLIC_REF, read_command, refused, run, run_optional,
+        run_remote, run_write, with_env, write_command,
     },
     queue::WriteQueue,
+    remote::{
+        BRANCH_REF_PREFIX, CONFIG_GET, CONFIG_MISSING, FETCH_ARGS, HEAD_REF, PULL_ARGS, PUSH_ARGS,
+        PUSH_DEFAULT_KEY, PUSH_HEAD, REMOTES, SET_UPSTREAM, push_remote, push_remote_key,
+        upstream_key,
+    },
     status::parse_status,
     write::{
         AMEND, COMMIT_ARGS, CREATE_BRANCH, DELETE_BRANCH, DISCARD, FORCE_DELETE_BRANCH, HAS_HEAD,
@@ -151,6 +157,72 @@ impl CliGitBackend {
         }
         let input = pathspec_input(paths)?;
         self.write(repo, name, &with_paths_on_stdin(args), Some(&input))
+    }
+
+    /// Run the remote command `args` in `repo` through its queue (a pull
+    /// changes the index and the work tree; a fetch or a push changes refs).
+    /// `args` is made in the queue, when the command's turn comes.
+    fn remote(
+        &self,
+        repo: &RepoId,
+        name: &'static str,
+        args: impl FnOnce() -> Result<Vec<String>, GitError>,
+        progress: &mut dyn FnMut(GitProgress),
+        cancel: &CancelHandle,
+    ) -> Result<(), GitError> {
+        self.writes.run(repo, || {
+            if cancel.is_cancelled() {
+                return Err(GitError::Cancelled);
+            }
+            let command = with_env(
+                write_command(&self.git.path, repo.root(), args()?),
+                &self.env,
+            );
+            run_remote(name, command, progress, cancel).map(drop)
+        })
+    }
+
+    /// The config value `key` of `repo`; `None` when it is not set.
+    fn config(&self, repo: &RepoId, key: &str) -> Result<Option<String>, GitError> {
+        let args = CONFIG_GET.iter().copied().chain([key]);
+        Ok(
+            run_optional(CONFIG, self.read(repo.root(), args), CONFIG_MISSING)?
+                .map(|value| String::from_utf8_lossy(&value).trim_end().to_owned()),
+        )
+    }
+
+    /// The arguments of a push: with `-u <remote> HEAD` when the current
+    /// branch has no upstream (#147 OQ-2). Detached `HEAD`: a plain push,
+    /// and git says why it cannot.
+    fn push_args(&self, repo: &RepoId) -> Result<Vec<String>, GitError> {
+        let mut args = owned(PUSH_ARGS);
+        let head = run_optional(
+            SYMBOLIC_REF,
+            self.read(repo.root(), HEAD_REF),
+            CONFIG_MISSING,
+        )?
+        .map(|head| String::from_utf8_lossy(&head).trim_end().to_owned());
+        let Some(branch) = head
+            .as_deref()
+            .and_then(|head| head.strip_prefix(BRANCH_REF_PREFIX))
+        else {
+            return Ok(args);
+        };
+        if self.config(repo, &upstream_key(branch))?.is_some() {
+            return Ok(args);
+        }
+        let remotes = String::from_utf8_lossy(&run(REMOTE, self.read(repo.root(), REMOTES))?)
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let remote = push_remote(
+            self.config(repo, &push_remote_key(branch))?,
+            self.config(repo, PUSH_DEFAULT_KEY)?,
+            &remotes,
+        )
+        .map_err(|message| refused(PUSH, Refusal::NoPushRemote, &message, ""))?;
+        args.extend([SET_UPSTREAM.to_owned(), remote, PUSH_HEAD.to_owned()]);
+        Ok(args)
     }
 
     fn discover_folder(&self, folder: &Path) -> Result<Option<RepoInfo>, GitError> {
@@ -351,6 +423,38 @@ impl GitBackend for CliGitBackend {
         };
         self.write(repo, BRANCH, &[args, &[name]].concat(), None)
     }
+
+    fn fetch(
+        &self,
+        repo: &RepoId,
+        progress: &mut dyn FnMut(GitProgress),
+        cancel: &CancelHandle,
+    ) -> Result<(), GitError> {
+        self.remote(repo, FETCH, || Ok(owned(FETCH_ARGS)), progress, cancel)
+    }
+
+    fn pull(
+        &self,
+        repo: &RepoId,
+        progress: &mut dyn FnMut(GitProgress),
+        cancel: &CancelHandle,
+    ) -> Result<(), GitError> {
+        self.remote(repo, PULL, || Ok(owned(PULL_ARGS)), progress, cancel)
+    }
+
+    fn push(
+        &self,
+        repo: &RepoId,
+        progress: &mut dyn FnMut(GitProgress),
+        cancel: &CancelHandle,
+    ) -> Result<(), GitError> {
+        self.remote(repo, PUSH, || self.push_args(repo), progress, cancel)
+    }
+}
+
+/// `args` as owned strings.
+fn owned(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| (*arg).to_owned()).collect()
 }
 
 /// A path from raw bytes.

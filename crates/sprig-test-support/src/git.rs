@@ -1,6 +1,7 @@
 //! A fake [`GitBackend`] (TDD §10.1): repositories, status, blobs and
 //! branches in memory, for UI tests. The write methods change the status
-//! as git would in the usual cases, and record each call.
+//! as git would in the usual cases, and record each call. The remote
+//! methods send scripted progress and set a scripted status.
 
 use std::{
     collections::HashMap,
@@ -9,8 +10,8 @@ use std::{
 };
 
 use sprig_git::{
-    BlobRev, Branch, BranchKind, BranchStatus, Change, EntryKind, GitBackend, GitError, Head,
-    Refusal, RepoId, RepoInfo, RepoStatus, StatusEntry,
+    BlobRev, Branch, BranchKind, BranchStatus, CancelHandle, Change, EntryKind, GitBackend,
+    GitError, GitProgress, Head, Refusal, RepoId, RepoInfo, RepoStatus, StatusEntry,
 };
 
 /// The git folder of a fake repository, below its root.
@@ -88,6 +89,21 @@ pub enum WriteCall {
         /// Delete also when not merged.
         force: bool,
     },
+    /// [`GitBackend::fetch`].
+    Fetch {
+        /// The repository.
+        repo: RepoId,
+    },
+    /// [`GitBackend::pull`].
+    Pull {
+        /// The repository.
+        repo: RepoId,
+    },
+    /// [`GitBackend::push`].
+    Push {
+        /// The repository.
+        repo: RepoId,
+    },
 }
 
 /// The exit status text of the fake errors: the status of a fatal git
@@ -107,6 +123,10 @@ struct FakeRepo {
     last_message: Option<String>,
     /// Commits made by [`GitBackend::commit`], for new commit ids.
     commits: u64,
+    /// The progress that each remote call sends.
+    remote_progress: Vec<GitProgress>,
+    /// The status after the next remote call that does not fail.
+    status_after_remote: Option<RepoStatus>,
 }
 
 #[derive(Default)]
@@ -206,8 +226,9 @@ impl FakeGitBackend {
         self.lock().fail_next_blob = Some(stderr.into());
     }
 
-    /// Make the next write call (stage, unstage, discard, commit, or a
-    /// branch change) fail with `error`. The call is still recorded.
+    /// Make the next write call (stage, unstage, discard, commit, a
+    /// branch change, or a remote call) fail with `error`. The call is
+    /// still recorded.
     pub fn fail_next_write(&self, error: GitError) {
         self.lock().fail_next_write = Some(error);
     }
@@ -220,6 +241,25 @@ impl FakeGitBackend {
     /// Set the message that [`GitBackend::last_commit_message`] gives.
     pub fn set_last_commit_message(&self, repo: &RepoId, message: Option<&str>) {
         self.repo(repo, |fake| fake.last_message = message.map(str::to_owned));
+    }
+
+    /// Script the remote calls ([`GitBackend::fetch`], `pull`, `push`) of
+    /// `repo`: each one sends `progress`, one line at a time; the next one
+    /// that does not fail sets `status_after` (when given) as the status,
+    /// as a pull that brings new commits does. A cancel before the call or
+    /// during its progress (from the progress callback) gives
+    /// [`GitError::Cancelled`]. [`fail_next_write`](Self::fail_next_write)
+    /// fails a remote call too, after its progress.
+    pub fn set_remote_script(
+        &self,
+        repo: &RepoId,
+        progress: Vec<GitProgress>,
+        status_after: Option<RepoStatus>,
+    ) {
+        self.repo(repo, |fake| {
+            fake.remote_progress = progress;
+            fake.status_after_remote = status_after;
+        });
     }
 
     /// The write calls so far, in order.
@@ -265,7 +305,10 @@ impl FakeGitBackend {
             | WriteCall::Commit { repo, .. }
             | WriteCall::CreateBranch { repo, .. }
             | WriteCall::SwitchBranch { repo, .. }
-            | WriteCall::DeleteBranch { repo, .. } => repo.clone(),
+            | WriteCall::DeleteBranch { repo, .. }
+            | WriteCall::Fetch { repo }
+            | WriteCall::Pull { repo }
+            | WriteCall::Push { repo } => repo.clone(),
         };
         state.writes.push(call);
         if let Some(error) = state.fail_next_write.take() {
@@ -276,6 +319,51 @@ impl FakeGitBackend {
             .get_mut(&repo)
             .unwrap_or_else(|| panic!("no fake repository at {}", repo.root().display()));
         change(fake)
+    }
+}
+
+impl FakeGitBackend {
+    /// A remote call: record it, send the scripted progress (with no lock
+    /// held: the callback may call the fake), then fail or set the
+    /// scripted status.
+    fn remote(
+        &self,
+        call: WriteCall,
+        repo: &RepoId,
+        progress: &mut dyn FnMut(GitProgress),
+        cancel: &CancelHandle,
+    ) -> Result<(), GitError> {
+        let lines = {
+            let mut state = self.lock();
+            state.writes.push(call);
+            if cancel.is_cancelled() {
+                return Err(GitError::Cancelled);
+            }
+            state
+                .repos
+                .get(repo)
+                .unwrap_or_else(|| panic!("no fake repository at {}", repo.root().display()))
+                .remote_progress
+                .clone()
+        };
+        for line in lines {
+            progress(line);
+            if cancel.is_cancelled() {
+                return Err(GitError::Cancelled);
+            }
+        }
+        let mut state = self.lock();
+        if let Some(error) = state.fail_next_write.take() {
+            return Err(error);
+        }
+        let fake = state
+            .repos
+            .get_mut(repo)
+            .unwrap_or_else(|| panic!("no fake repository at {}", repo.root().display()));
+        if let Some(status) = fake.status_after_remote.take() {
+            fake.status = status;
+        }
+        Ok(())
     }
 }
 
@@ -764,6 +852,36 @@ impl GitBackend for FakeGitBackend {
             Ok(())
         })
     }
+
+    fn fetch(
+        &self,
+        repo: &RepoId,
+        progress: &mut dyn FnMut(GitProgress),
+        cancel: &CancelHandle,
+    ) -> Result<(), GitError> {
+        let call = WriteCall::Fetch { repo: repo.clone() };
+        self.remote(call, repo, progress, cancel)
+    }
+
+    fn pull(
+        &self,
+        repo: &RepoId,
+        progress: &mut dyn FnMut(GitProgress),
+        cancel: &CancelHandle,
+    ) -> Result<(), GitError> {
+        let call = WriteCall::Pull { repo: repo.clone() };
+        self.remote(call, repo, progress, cancel)
+    }
+
+    fn push(
+        &self,
+        repo: &RepoId,
+        progress: &mut dyn FnMut(GitProgress),
+        cancel: &CancelHandle,
+    ) -> Result<(), GitError> {
+        let call = WriteCall::Push { repo: repo.clone() };
+        self.remote(call, repo, progress, cancel)
+    }
 }
 
 #[cfg(test)]
@@ -968,5 +1086,71 @@ mod tests {
             })
         ));
         assert_eq!(git.write_calls().len(), 6);
+    }
+
+    #[test]
+    fn remote_calls_send_the_script_and_can_be_cancelled() {
+        let git = FakeGitBackend::new();
+        let repo = git.add_repo("/w");
+        let phase = |percent| GitProgress::Phase {
+            name: "Receiving objects".into(),
+            remote: false,
+            percent: Some(percent),
+            done: false,
+        };
+        let pulled = RepoStatus {
+            branch: BranchStatus {
+                oid: Some("2".into()),
+                ..git.status(&repo).unwrap().branch
+            },
+            entries: Vec::new(),
+        };
+        git.set_remote_script(&repo, vec![phase(50), phase(100)], Some(pulled.clone()));
+
+        let mut lines = Vec::new();
+        git.pull(&repo, &mut |line| lines.push(line), &CancelHandle::new())
+            .unwrap();
+        assert_eq!(lines, [phase(50), phase(100)]);
+        assert_eq!(git.status(&repo).unwrap(), pulled);
+
+        // A cancel from the progress callback stops the call.
+        let cancel = CancelHandle::new();
+        let mut seen = 0;
+        let result = git.fetch(
+            &repo,
+            &mut |_| {
+                seen += 1;
+                cancel.cancel();
+            },
+            &cancel,
+        );
+        assert!(matches!(result, Err(GitError::Cancelled)));
+        assert_eq!(seen, 1);
+        // A cancel before the call: no progress.
+        let result = git.push(&repo, &mut |_| panic!("no progress"), &cancel);
+        assert!(matches!(result, Err(GitError::Cancelled)));
+
+        git.fail_next_write(GitError::Refused {
+            command: "push",
+            reason: Refusal::PushRejected,
+            message: "rejected".into(),
+        });
+        let result = git.push(&repo, &mut |_| {}, &CancelHandle::new());
+        assert!(matches!(
+            result,
+            Err(GitError::Refused {
+                reason: Refusal::PushRejected,
+                ..
+            })
+        ));
+        assert_eq!(
+            git.write_calls()[..],
+            [
+                WriteCall::Pull { repo: repo.clone() },
+                WriteCall::Fetch { repo: repo.clone() },
+                WriteCall::Push { repo: repo.clone() },
+                WriteCall::Push { repo },
+            ]
+        );
     }
 }

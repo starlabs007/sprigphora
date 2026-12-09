@@ -220,3 +220,26 @@ pub enum BranchKind {
     /// A remote-tracking branch in `refs/remotes`.
     Remote,
 }
+
+/// A line of the progress of a remote command (`fetch`, `pull`, `push`):
+/// git writes it to stderr with `--progress` (TDD §10.3, issue #147).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitProgress {
+    /// A phase with its count, for example "Receiving objects:  45%
+    /// (450/1000)". git sends a new one each time the count goes up.
+    Phase {
+        /// The phase as git names it, for example `Receiving objects`.
+        name: String,
+        /// The other side of the connection does this phase (the line
+        /// starts with "remote: ").
+        remote: bool,
+        /// How far the phase is, 0 to 100. `None` when git knows no total
+        /// ("Enumerating objects: 5").
+        percent: Option<u8>,
+        /// The phase is complete (", done.").
+        done: bool,
+    },
+    /// Another line, as git wrote it: for example "From <url>", a ref that
+    /// changed, a hint or an error.
+    Text(String),
+}
