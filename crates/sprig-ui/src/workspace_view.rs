@@ -3,7 +3,6 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
 };
 
 use gpui::{
@@ -23,6 +22,7 @@ use gpui_component::{
 };
 
 use gpui_kit::assets::IconName;
+use ropey::Rope;
 use sprig_settings::{DiffLayout, ModeSwitch};
 use sprig_workspace::{
     ClosedTabs, DiffTarget, FsEvent, Tab, TabId, TabSession, WindowFrame, WindowSession, Workspace,
@@ -752,7 +752,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            DocumentEvent::TextChanged => self.search_text_changed(&document, cx),
+            DocumentEvent::TextChanged => {
+                self.search_text_changed(&document, cx);
+                self.document_text_changed(&document, cx);
+            }
             // A link in the preview opens another file (M-6).
             DocumentEvent::OpenFile { path, anchor } => {
                 self.open_file(path.clone(), anchor.clone(), cx);
@@ -765,13 +768,19 @@ impl WorkspaceView {
                 }
                 // A save in a tracked file changes its status (TDD §9.4).
                 self.git.update(cx, |git, cx| git.refresh_path(path, cx));
+                // The tab is clean: its diff tabs read the disk.
+                self.buffer_changed(path, cx);
             }
             // Save As: the user agreed to replace a file that another tab
             // shows (#46 Q3), so that tab closes. It does not go on the
             // stack of closed tabs: its file has new content now. A tab that
             // got unsaved changes during the write stays; its next save
             // finds that the file changed.
-            DocumentEvent::PathChanged { new, .. } => {
+            DocumentEvent::PathChanged { old, new } => {
+                // The tab text is now the file at `new`, not at `old`.
+                if let Some(old) = old {
+                    self.buffer_changed(old, cx);
+                }
                 let Some(id) = self.tab_of(&document) else {
                     return;
                 };
@@ -798,6 +807,7 @@ impl WorkspaceView {
                 for other in replaced {
                     self.documents.remove(&other);
                 }
+                self.buffer_changed(new, cx);
                 self.tab_changed(false, cx);
             }
         }
@@ -908,15 +918,47 @@ impl WorkspaceView {
     }
 
     /// The text of a tab of the file at `path` with unsaved changes: the
-    /// working tree of a diff (G-10).
-    fn dirty_text(&self, path: &Path, cx: &App) -> Option<Arc<str>> {
+    /// working tree of a diff (G-10). A rope clone is cheap; the diff makes
+    /// a string of it on the background executor.
+    fn dirty_text(&self, path: &Path, cx: &App) -> Option<Rope> {
         self.documents
             .values()
             .map(|document| document.read(cx))
             .filter(|document| document.is_dirty())
             .filter_map(DocumentView::document)
             .find(|doc| doc.path().is_some_and(|p| same_file(p, path)))
-            .map(|doc| doc.text().to_string().into())
+            .map(|doc| doc.text().clone())
+    }
+
+    /// The diff tabs of the file at `path`.
+    fn diffs_of(&self, path: &Path, cx: &App) -> Vec<Entity<DiffView>> {
+        self.diffs
+            .values()
+            .filter(|diff| same_file(diff.read(cx).path(), path))
+            .cloned()
+            .collect()
+    }
+
+    /// The text of the file at `path` changed in a tab, or a tab of it was
+    /// saved or closed: its diff tabs get the new working tree (G-10).
+    fn buffer_changed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let diffs = self.diffs_of(path, cx);
+        if diffs.is_empty() {
+            return;
+        }
+        let buffer = self.dirty_text(path, cx);
+        for diff in diffs {
+            let buffer = buffer.clone();
+            diff.update(cx, |diff, cx| diff.set_buffer(buffer, cx));
+        }
+    }
+
+    /// The working tree of the diff tabs of `document` changed: an edit, a
+    /// reload, a save, or a close with no save.
+    fn document_text_changed(&mut self, document: &Entity<DocumentView>, cx: &mut Context<Self>) {
+        if let Some(path) = document.read(cx).path().map(Path::to_path_buf) {
+            self.buffer_changed(&path, cx);
+        }
     }
 
     fn on_diff_event(
@@ -1042,6 +1084,19 @@ impl WorkspaceView {
             .collect();
         for document in documents {
             document.update(cx, |document, cx| document.check_disk(cx));
+        }
+        // A diff tab with the disk as its working tree diffs again.
+        let diffs: Vec<_> = self
+            .diffs
+            .values()
+            .filter(|diff| {
+                let path = self.watches.event_path(diff.read(cx).path());
+                batch.iter().any(|event| event.touches(&path))
+            })
+            .cloned()
+            .collect();
+        for diff in diffs {
+            diff.update(cx, DiffView::disk_changed);
         }
         if let Some(index) = &self.file_index {
             let batch = batch.clone();
@@ -1295,8 +1350,13 @@ impl WorkspaceView {
         if document.read(cx).is_dirty() {
             self.search_text_changed(&document, cx);
         }
+        let dirty = document.read(cx).is_dirty();
         self.update_state(cx, |state| state.close(id));
         self.documents.remove(&id);
+        // The diff tabs of the file read the disk again.
+        if dirty {
+            self.document_text_changed(&document, cx);
+        }
         if let Some(closed) = closed {
             self.closed_tabs.push(closed);
         }

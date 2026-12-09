@@ -1,5 +1,6 @@
 //! Diff tabs (issue #126, G-7, G-8, G-10, TDD §9.5): the versions of each
-//! target, close and ⌘⇧T, the session, and File ▸ Compare with HEAD. The
+//! target, close and ⌘⇧T, the session, File ▸ Compare with HEAD, and the
+//! updates after typing, a disk change and an index change. The
 //! fake git backend reads nothing and runs nothing; no test writes to the
 //! work tree (F-11).
 
@@ -9,7 +10,7 @@ use std::{
     sync::Arc,
 };
 
-use gpui::TestAppContext;
+use gpui::{TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_git::{BlobRev, BranchStatus, Change, EntryKind, Head, RepoId, RepoStatus, StatusEntry};
@@ -18,8 +19,9 @@ use sprig_test_support::{FakeGitBackend, FakeWatcher};
 use sprig_ui::{
     DiffContent, DiffView, FileWatcher, Git, WorkspaceView,
     actions::{CompareWithHead, ReopenClosedTab},
+    diff_view::DIFF_UPDATE_DEBOUNCE,
 };
-use sprig_workspace::{DiffTarget, read_session};
+use sprig_workspace::{DiffTarget, FsEvent, read_session};
 use tempfile::TempDir;
 
 use crate::{
@@ -39,10 +41,13 @@ struct Flow {
     view: Entity<WorkspaceView>,
     root: PathBuf,
     session_file: PathBuf,
+    watcher: FakeWatcher,
+    git: Arc<FakeGitBackend>,
+    repo: RepoId,
 }
 
 /// A repository with [`FILE`] staged and changed again.
-fn setup(dir: &TempDir) -> (PathBuf, Arc<FakeGitBackend>) {
+fn setup(dir: &TempDir) -> (PathBuf, Arc<FakeGitBackend>, RepoId) {
     let root = dir.path().join("work");
     fs::create_dir_all(root.join(".git")).unwrap();
     fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
@@ -70,10 +75,15 @@ fn setup(dir: &TempDir) -> (PathBuf, Arc<FakeGitBackend>) {
     );
     git.set_blob(&repo, BlobRev::Head, FILE, Some(HEAD_TEXT.as_bytes()));
     git.set_blob(&repo, BlobRev::Index, FILE, Some(INDEX_TEXT.as_bytes()));
-    (root, git)
+    (root, git, repo)
 }
 
-fn start_app(git: &Arc<FakeGitBackend>, session_file: &Path, cx: &mut TestAppContext) {
+fn start_app(
+    git: &Arc<FakeGitBackend>,
+    session_file: &Path,
+    cx: &mut TestAppContext,
+) -> FakeWatcher {
+    let watcher = FakeWatcher::new();
     cx.update(|cx| {
         init_with(
             AppPaths {
@@ -83,16 +93,17 @@ fn start_app(git: &Arc<FakeGitBackend>, session_file: &Path, cx: &mut TestAppCon
             },
             cx,
         );
-        cx.set_global(FileWatcher(Arc::new(FakeWatcher::new())));
+        cx.set_global(FileWatcher(Arc::new(watcher.clone())));
         cx.set_global(Git(git.clone()));
     });
+    watcher
 }
 
 fn open(cx: &mut TestAppContext) -> Flow {
     let dir = tempfile::tempdir().unwrap();
-    let (root, git) = setup(&dir);
+    let (root, git, repo) = setup(&dir);
     let session_file = dir.path().join("support/session.json");
-    start_app(&git, &session_file, cx);
+    let watcher = start_app(&git, &session_file, cx);
     cx.update(|cx| open_folders(vec![root.clone()], cx));
     draw_all(cx);
     let (handle, view) = cx.read(live_workspaces)[0].clone();
@@ -102,6 +113,9 @@ fn open(cx: &mut TestAppContext) -> Flow {
         view,
         root,
         session_file,
+        watcher,
+        git,
+        repo,
     }
 }
 
@@ -128,6 +142,16 @@ impl Flow {
             .update(cx, |view, cx| view.open_diff(path, target, cx));
         draw_all(cx);
         self.active_diff(cx).expect("a diff tab is active")
+    }
+
+    /// The new text of the changed pair of `diff`.
+    fn new_line(&self, diff: &Entity<DiffView>, cx: &TestAppContext) -> String {
+        changed_pair(diff, cx).1
+    }
+
+    fn type_text(&self, text: &str, cx: &mut TestAppContext) {
+        VisualTestContext::from_window(self.handle, cx).simulate_input(text);
+        draw_all(cx);
     }
 
     fn active_diff(&self, cx: &TestAppContext) -> Option<Entity<DiffView>> {
@@ -294,5 +318,63 @@ fn quit_and_start_restore_the_diff_tabs(cx: &mut TestAppContext) {
     assert_eq!(
         cx.read(|cx| active.read(cx).target()),
         DiffTarget::HeadToIndex
+    );
+}
+
+#[gpui::test]
+fn the_diff_follows_typing_after_the_debounce(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let diff = flow.open_diff(DiffTarget::IndexToWorkingTree, cx);
+    let loads = cx.read(|cx| diff.read(cx).loads());
+    // The file in an editor (Read → Split), then type at its start.
+    let path = flow.file();
+    flow.view
+        .update(cx, |view, cx| view.open_file(path, None, cx));
+    draw_all(cx);
+    cx.simulate_keystrokes(flow.handle, "cmd-e");
+    draw_all(cx);
+    flow.type_text("new\n", cx);
+    // Before the debounce: the old diff stays.
+    assert_eq!(
+        cx.read(|cx| diff.read(cx).loads()),
+        loads,
+        "the debounce runs"
+    );
+    cx.executor().advance_clock(DIFF_UPDATE_DEBOUNCE);
+    draw_all(cx);
+    assert_eq!(cx.read(|cx| diff.read(cx).loads()), loads + 1);
+    // The dirty buffer is the working tree: an added first line.
+    let added = cx.read(|cx| {
+        let model = diff.read(cx).model().cloned().expect("a diff");
+        model.side_rows()[0]
+    });
+    assert_eq!(added, sprig_diff::SideRow::Added { new: 0 });
+    assert_eq!(flow.new_line(&diff, cx), "disk line");
+    // Nothing was written: the disk has its old text (F-11).
+    assert_eq!(fs::read_to_string(flow.file()).unwrap(), DISK_TEXT);
+}
+
+#[gpui::test]
+fn the_diff_follows_the_disk_and_the_index(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let diff = flow.open_diff(DiffTarget::IndexToWorkingTree, cx);
+    // Another app changes the file: the watcher reports it.
+    fs::write(flow.file(), "title\nother app\nend\n").unwrap();
+    flow.watcher.send(vec![FsEvent::Modified(flow.file())]);
+    draw_all(cx);
+    assert_eq!(flow.new_line(&diff, cx), "other app");
+    // `git add` from a terminal: the index changes, the status may not.
+    flow.git.set_blob(
+        &flow.repo,
+        BlobRev::Index,
+        FILE,
+        Some(b"title\nstaged again\nend\n"),
+    );
+    flow.watcher
+        .send(vec![FsEvent::Modified(flow.root.join(".git/index"))]);
+    draw_all(cx);
+    assert_eq!(
+        changed_pair(&diff, cx),
+        ("staged again".to_owned(), "other app".to_owned())
     );
 }

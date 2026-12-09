@@ -21,6 +21,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use gpui::{
@@ -37,8 +38,9 @@ use gpui_component::{
     scroll::ScrollableElement as _,
     v_flex,
 };
+use ropey::Rope;
 use sprig_diff::{InlineRow, LineDiff, Lines, SideRow, WordDiffs};
-use sprig_git::{BlobRev, GitBackend, GitError, RepoId};
+use sprig_git::{BlobRev, GitBackend, GitError, RepoId, RepoStatus};
 use sprig_settings::{BYTES_PER_MB, DiffLayout};
 use sprig_theme::DiffColor;
 use sprig_workspace::{DiffSide, DiffTarget};
@@ -46,8 +48,8 @@ use sprig_workspace::{DiffSide, DiffTarget};
 use crate::{
     actions::ToggleDiffLayout,
     assets::icons,
-    git_gutter::relative_path,
-    git_store::{Git, GitStore},
+    git_gutter::{GUTTER_DIFF_DEBOUNCE, relative_path},
+    git_store::{Git, GitStore, GitStoreEvent},
     layout,
     settings::SettingsStore,
     strings,
@@ -63,6 +65,10 @@ pub const KEY_CONTEXT: &str = "DiffView";
 /// 27 ms (TDD §9.5), so 20 MB stays well under a second on the background
 /// executor, and both texts stay in memory.
 pub const DIFF_MAX_MB: u64 = 20;
+
+/// Time from the last edit of the buffer to the new diff: the same as the
+/// gutter marks (#126, TDD §9.6), so both update together.
+pub const DIFF_UPDATE_DEBOUNCE: Duration = GUTTER_DIFF_DEBOUNCE;
 
 /// A tab in a line shows as this many spaces: the rows are one line each,
 /// and the text system draws no tab stops.
@@ -314,7 +320,7 @@ pub struct SideSource {
     /// The file.
     pub path: PathBuf,
     /// The text of a tab with unsaved changes: the working tree.
-    pub buffer: Option<Arc<str>>,
+    pub buffer: Option<Rope>,
     /// The size limit in bytes.
     pub max_bytes: u64,
 }
@@ -472,7 +478,10 @@ pub struct DiffView {
     layout: DiffLayout,
     store: Entity<GitStore>,
     /// The text of a tab of the file with unsaved changes.
-    buffer: Option<Arc<str>>,
+    buffer: Option<Rope>,
+    /// The status of the repository at the last load: a new status `Arc`
+    /// loads again (a stage, a commit, a checkout).
+    read_for: Option<Arc<RepoStatus>>,
     content: DiffContent,
     zoom: Zoom,
     focus: FocusHandle,
@@ -509,12 +518,17 @@ impl DiffView {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
-            // The repository of the file is found, or its status is known.
-            cx.observe(&store, |this, _, cx| {
-                if matches!(
-                    this.content,
-                    DiffContent::Loading | DiffContent::NoRepository
-                ) && this.load_task.is_none()
+            // The repository of the file is found, or it has a new status.
+            cx.observe(&store, |this, _, cx| this.store_changed(cx)),
+            // The index or HEAD can change with an equal status (#138).
+            cx.subscribe(&store, |this, store, event: &GitStoreEvent, cx| {
+                if let GitStoreEvent::BaseChanged(id) = event
+                    && store
+                        .read(cx)
+                        .file_status(&this.path)
+                        .map(|(repo, _)| repo)
+                        .as_ref()
+                        == Some(id)
                 {
                     this.reload(cx);
                 }
@@ -528,6 +542,7 @@ impl DiffView {
             layout,
             store,
             buffer: None,
+            read_for: None,
             content: DiffContent::Loading,
             zoom: Zoom::default(),
             focus: cx.focus_handle(),
@@ -641,23 +656,63 @@ impl DiffView {
 
     /// The text of a tab of the file with unsaved changes, or `None` when
     /// no such tab has changes: then the working tree is read from disk.
-    pub fn set_buffer(&mut self, buffer: Option<Arc<str>>, cx: &mut Context<Self>) {
+    /// An edit diffs again after [`DIFF_UPDATE_DEBOUNCE`]; no buffer (a
+    /// save, a tab closed with no save) at once.
+    pub fn set_buffer(&mut self, buffer: Option<Rope>, cx: &mut Context<Self>) {
+        let debounce = if buffer.is_some() {
+            DIFF_UPDATE_DEBOUNCE
+        } else {
+            Duration::ZERO
+        };
         self.buffer = buffer;
         if self.target.new_side() == DiffSide::WorkingTree {
+            self.load(debounce, cx);
+        }
+    }
+
+    /// The file changed on disk. With no buffer, the working tree is the
+    /// disk: diff again.
+    pub fn disk_changed(&mut self, cx: &mut Context<Self>) {
+        if self.buffer.is_none() && self.target.new_side() == DiffSide::WorkingTree {
             self.reload(cx);
         }
     }
 
-    /// Read both versions again and diff them. A load that runs is
-    /// dropped.
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let (repo, discovering) = {
-            let store = self.store.read(cx);
-            (
-                store.file_status(&self.path).map(|(repo, _)| repo),
-                store.is_discovering(),
-            )
+    /// Whether a load waits or runs.
+    pub fn is_loading(&self) -> bool {
+        self.load_task.is_some()
+    }
+
+    /// The store changed: load again if the repository of the file has a
+    /// new status, or was found.
+    fn store_changed(&mut self, cx: &mut Context<Self>) {
+        let status = self.store.read(cx).file_status(&self.path).map(|(_, s)| s);
+        let same = match (&status, &self.read_for) {
+            (Some(new), Some(old)) => Arc::ptr_eq(new, old),
+            (None, None) => true,
+            _ => false,
         };
+        let waiting = matches!(self.content, DiffContent::Loading) && self.load_task.is_none();
+        if !same || waiting {
+            self.reload(cx);
+        }
+    }
+
+    /// Read both versions again and diff them now. A load that waits or
+    /// runs is dropped.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.load(Duration::ZERO, cx);
+    }
+
+    /// Read both versions and diff them after `debounce`. A load that
+    /// waits or runs is dropped; the shown diff stays until the new one.
+    fn load(&mut self, debounce: Duration, cx: &mut Context<Self>) {
+        let (file_status, discovering) = {
+            let store = self.store.read(cx);
+            (store.file_status(&self.path), store.is_discovering())
+        };
+        self.read_for = file_status.as_ref().map(|(_, status)| status.clone());
+        let repo = file_status.map(|(repo, _)| repo);
         let needs_git = self.target.old_side() != DiffSide::WorkingTree;
         if needs_git && repo.is_none() {
             // Wait for the store: it notifies when it knows the repository.
@@ -682,9 +737,13 @@ impl DiffView {
             max_bytes: DIFF_MAX_MB * BYTES_PER_MB,
         };
         let target = self.target;
-        let load = cx.background_spawn(async move { load(&source, target, word_limit) });
         self.load_task = Some(cx.spawn(async move |this, cx| {
-            let content = load.await;
+            if !debounce.is_zero() {
+                cx.background_executor().timer(debounce).await;
+            }
+            let content = cx
+                .background_spawn(async move { load(&source, target, word_limit) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.load_task = None;
                 this.loads += 1;
@@ -1241,7 +1300,7 @@ mod tests {
             backend: None,
             repo: None,
             path: path.clone(),
-            buffer: buffer.map(Into::into),
+            buffer: buffer.map(Rope::from),
             max_bytes,
         };
         let read = |source: SideSource| source.read(DiffSide::WorkingTree).unwrap();
