@@ -320,6 +320,12 @@ impl Flow {
 
     /// Select the first row of the panel whose text starts with `text`.
     fn select(&self, text: &str, cx: &mut TestAppContext) {
+        self.select_only(text, cx);
+        self.draw(cx);
+    }
+
+    /// [`Flow::select`] with no draw: no background work runs.
+    fn select_only(&self, text: &str, cx: &mut TestAppContext) {
         let panel = self.panel(cx);
         let ix = cx.read(|cx| {
             let panel = panel.read(cx);
@@ -328,7 +334,6 @@ impl Flow {
                 .unwrap_or_else(|| panic!("no row {text:?}"))
         });
         panel.update(cx, |panel, cx| panel.select(ix, cx));
-        self.draw(cx);
     }
 }
 
@@ -606,6 +611,59 @@ fn the_target_follows_the_selection_and_each_repository_has_its_draft(cx: &mut T
             flow.root.file_name().unwrap().to_string_lossy()
         )
     );
+}
+
+/// A selection that leaves the repository of a running commit and comes
+/// back leaves no other target behind (#159 review).
+#[gpui::test]
+fn a_selection_that_comes_back_during_a_commit_keeps_the_target(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.select("nested", cx);
+    flow.type_summary("Nested draft", cx);
+    flow.select("M a.md", cx);
+    flow.type_summary("Root commit", cx);
+    let commit_box = flow.commit_box(cx);
+    // No draw until the end: the commit runs only then.
+    let started = commit_box.update_in(&mut flow.visual(cx), |commit_box, window, cx| {
+        commit_box.commit(window, cx)
+    });
+    assert!(started);
+    flow.select_only("nested", cx);
+    assert!(cx.read(|cx| commit_box.read(cx).has_pending_target()));
+    flow.select_only("M a.md", cx);
+    // Back on the shown target: nothing is pending. A pending "nested"
+    // would show at the end of the commit, until the next status.
+    assert!(!cx.read(|cx| commit_box.read(cx).has_pending_target()));
+    flow.draw(cx);
+    assert_eq!(flow.take_commits(), [("Root commit".to_owned(), false)]);
+    assert_eq!(flow.target(cx), Some(flow.repo.clone()));
+    assert_eq!(flow.fields(cx), CommitDraft::default());
+}
+
+/// Git ▸ Amend Last Commit decides on or off for the target that the user
+/// sees, also when the box has not taken it yet (#159 review).
+#[gpui::test]
+fn the_amend_menu_item_acts_on_a_new_target_that_is_not_drawn_yet(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.git
+        .set_last_commit_message(&flow.nested, Some("Nested old\n"));
+    flow.click("commit-amend", cx);
+    assert!(flow.is_amend(cx));
+    // The Files panel shows: the box does not draw, so it does not take the
+    // new target of the selection.
+    flow.view.update(cx, |view, cx| {
+        view.show_sidebar_panel(SidebarPanel::Files, cx);
+    });
+    flow.draw(cx);
+    flow.select("nested", cx);
+    cx.dispatch_action(flow.handle, AmendLastCommit);
+    flow.draw(cx);
+    assert_eq!(flow.target(cx), Some(flow.nested.clone()));
+    assert!(
+        flow.is_amend(cx),
+        "one use turns amend on for the new target"
+    );
+    assert_eq!(flow.fields(cx), draft("Nested old", ""));
 }
 
 #[gpui::test]

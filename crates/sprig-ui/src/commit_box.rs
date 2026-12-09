@@ -256,6 +256,12 @@ impl CommitBox {
         }
     }
 
+    /// Whether the Git panel gave a new target that the fields do not show
+    /// yet (for tests).
+    pub fn has_pending_target(&self) -> bool {
+        self.next_target.is_some()
+    }
+
     /// Whether amend is on.
     pub fn is_amend(&self) -> bool {
         self.amend.is_some()
@@ -345,7 +351,16 @@ impl CommitBox {
     /// The Git panel's target: the repository of the selected row, else the
     /// first one. The fields change at the next draw or action.
     pub fn set_target(&mut self, target: Option<CommitTarget>, cx: &mut Context<Self>) {
-        if self.target() == target.as_ref() {
+        // The target that the fields show: no change is pending any more.
+        // Compared first, because while a commit runs `target()` gives the
+        // shown target and not the pending one (#159 review).
+        if self.target == target {
+            if self.next_target.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        if self.next_target.as_ref() == Some(&target) {
             return;
         }
         self.next_target = Some(target);
@@ -510,6 +525,15 @@ impl CommitBox {
         // A target that the panel set while the commit ran.
         self.apply_target(window, cx);
         cx.notify();
+    }
+
+    /// Git ▸ Amend Last Commit: turn amend on when it is off, else off. The
+    /// box takes a pending target first, which can turn amend off, so the
+    /// choice follows the target that the user sees (#159 review).
+    pub fn toggle_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_target(window, cx);
+        let on = self.amend.is_none();
+        self.set_amend(on, window, cx);
     }
 
     /// Turn amend on or off. On: the fields show the message of the last

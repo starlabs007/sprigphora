@@ -786,10 +786,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let commit_box = self.git_panel.read(cx).commit_box().clone();
-        commit_box.update(cx, |commit_box, cx| {
-            let on = !commit_box.is_amend();
-            commit_box.set_amend(on, window, cx);
-        });
+        commit_box.update(cx, |commit_box, cx| commit_box.toggle_amend(window, cx));
         self.focus_commit_box(window, cx);
     }
 
