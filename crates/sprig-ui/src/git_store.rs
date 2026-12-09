@@ -30,6 +30,7 @@ use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use gpui::{App, AppContext as _, Context, EventEmitter, Global, SharedString, Task};
@@ -1007,32 +1008,67 @@ impl GitStore {
         let status = cx.background_spawn({
             let id = id.clone();
             async move {
-                let status = backend.status(&id)?;
-                // P-7, P-8: the compare (as long as the status list) and the
-                // marks run here, not on the UI thread.
-                if previous
-                    .as_ref()
-                    .is_some_and(|(old, old_nested)| **old == status && **old_nested == nested)
-                {
-                    return Ok(None);
-                }
-                let marks = RepoMarks::new(id.root(), &status, &stop, &nested);
-                let groups = RepoGroups::new(id.root(), &status, &nested);
-                Ok::<_, GitError>(Some(StatusUpdate {
-                    status: Arc::new(status),
-                    marks: Arc::new(marks),
-                    groups: Arc::new(groups),
-                    nested: Arc::new(nested),
-                }))
+                let started = Instant::now();
+                let result = (|| {
+                    let status = backend.status(&id)?;
+                    // P-7, P-8: the compare (as long as the status list) and the
+                    // marks run here, not on the UI thread.
+                    if previous
+                        .as_ref()
+                        .is_some_and(|(old, old_nested)| **old == status && **old_nested == nested)
+                    {
+                        return Ok(None);
+                    }
+                    let marks = RepoMarks::new(id.root(), &status, &stop, &nested);
+                    let groups = RepoGroups::new(id.root(), &status, &nested);
+                    Ok::<_, GitError>(Some(StatusUpdate {
+                        status: Arc::new(status),
+                        marks: Arc::new(marks),
+                        groups: Arc::new(groups),
+                        nested: Arc::new(nested),
+                    }))
+                })();
+                (result, started.elapsed())
             }
         });
         repo.job = Some(cx.spawn(async move |this, cx| {
-            let result = status.await;
-            let _ = this.update(cx, |this, cx| this.status_done(&id, result, cx));
+            let (result, background) = status.await;
+            let _ = this.update(cx, |this, cx| this.status_done(&id, result, background, cx));
         }));
     }
 
+    /// A status job ended after `background` (git, the compare and the
+    /// marks). The log line `git status done ms=` is the P-7 check in the
+    /// app (TDD §9.4): `ms` is the background time, `ui_us` the time of
+    /// this update on the UI thread.
     fn status_done(
+        &mut self,
+        id: &RepoId,
+        result: Result<Option<StatusUpdate>, GitError>,
+        background: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        let started = Instant::now();
+        let ok = result.is_ok();
+        let entries = match &result {
+            Ok(Some(update)) => Some(update.status.entries.len()),
+            _ => None,
+        };
+        self.apply_status(id, result, cx);
+        if ok {
+            let ms = background.as_millis();
+            let ui_us = started.elapsed().as_micros();
+            // `entries` is empty when the status did not change (P-8).
+            tracing::info!(ms, ui_us, entries, "git status done");
+        }
+        if let Some(repo) = self.repos.get_mut(id)
+            && std::mem::take(&mut repo.dirty)
+        {
+            self.refresh(id, cx);
+        }
+    }
+
+    fn apply_status(
         &mut self,
         id: &RepoId,
         result: Result<Option<StatusUpdate>, GitError>,
@@ -1062,9 +1098,6 @@ impl GitStore {
                     cx.notify();
                 }
             }
-        }
-        if std::mem::take(&mut repo.dirty) {
-            self.refresh(id, cx);
         }
     }
 }

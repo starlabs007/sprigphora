@@ -2,7 +2,7 @@
 
 Checks that the automated tests cannot do (TDD §13.7): real FSEvents from
 other apps, Finder and Dock, real keyboards and system settings. Do the
-"M1" and "M2" parts at the end of their milestone and before each
+"M1", "M2" and "M3" parts at the end of their milestone and before each
 release. Do the "Before release" part before each release.
 
 ## How to run the checks
@@ -171,6 +171,15 @@ Real git, real menus and a real display only: the rest of the diff view is in `s
 | 9.28 | In a folder that is not a git repo, type in a file (do not save). Change and save it in another editor. Click Compare in the bar. Change the file in the other editor again, then type more in the tab. Then click Reload (Discard). | A "disk" diff tab opens: Disk (left) and Editor (right). The bar stays in the document tab. The diff follows the second change and your typing. After Reload the diff tab shows "No changes." (F-5, #127). |
 | 9.29 | Type in a file (do not save). In another editor, save the file with CRLF line endings. Click Compare in the bar. | A warning line under the diff header says that the line endings differ (On disk: CRLF; In the editor: LF) (#127). |
 
+### M3 close-out (P-7, P-8, #128)
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 9.30 | Make the P-7 repo: `scripts/make-p7-repo.sh /tmp/p7-repo 100`. Start the app with a scratch `HOME` (see "How to run the checks"), turn on View ▸ Show Frame Rate, open `/tmp/p7-repo` and show the Git panel (⌃⇧G). In Terminal, run `touch /tmp/p7-repo/d1/f1.md` five times, a few seconds apart, and click the window after each one. Look at `$HOME/Library/Logs/Sprigphora/sprigphora.log`. | Badges and the Git panel show 100 changed files. Each refresh writes a `git status done ms=` line; `ms` is under 1,000 and `ui_us` under 2,000. While a refresh runs, scrolling the tree and typing stay smooth: the counter shows no slow frame over the frame budget (P-7). |
+| 9.31 | After 9.30, stop all input and wait 10 s. | The counter shows "0 fps": no redraw when the status did not change (P-8). |
+| 9.32 | Open a repo with a submodule that has a change (for example add a line to a file in the submodule). | The submodule folder has a dot and its own files have badges. The Git panel shows the submodule as its own section. |
+| 9.33 | Set `"appearance": "dark"` in the settings (Default Dark). Look at the badges, the Git panel, the gutter marks and a diff tab (both layouts). | All letters, marks and diff colors are easy to read on the dark background. |
+
 ## Before release
 
 | # | Check |
@@ -187,3 +196,4 @@ Real git, real menus and a real display only: the rest of the diff view is in `s
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-07 | 0.1.0 (`dev` + this checklist) | 26 | Apple silicon | 1.1–1.9, 2.1, 2.3, 2.4, 2.6, 2.7, 3.1–3.3, 4.1, 4.2, 5.1–5.4, 6.1–6.5 pass (6.4: the load was too fast for the indicator, as designed; 5.1: tab keys stopped once at the last tab after the 4.2 logout check; not reproduced, also not in a gpui test); 2.2 step corrected (no Open With for folders) | 2.5: no drop feedback over panes, and a stale highlight between two windows; fixed in PR #101 (checked by hand) |
 | 2026-12-08 | 0.1.0 (`dev` with M2, PRs #114, #117, #119) | 26 | Apple silicon | M2: 8.1–8.11 pass; 8.12 failed first, passes after PR #117 | 8.12: second ⌘B did nothing after the hide from the Search field; fixed in PR #117 (#115, checked by hand). 8.13: VoiceOver reads no labels in the Search panel (#116, v1.0). Also found: key commands and menu items sometimes stop working with two windows; guard in PR #119 (#118), not reproduced since |
+| 2026-12-09 | 0.1.0 (`dev` + PR #145) | 26 | Apple silicon | M3 close-out: 9.30–9.33 pass. 9.30: every status of `/tmp/p7-repo` 156–210 ms, `ui_us` 0–10. Status jobs of a folder with several large repos below it (the sample repos) took up to 2,266 ms in the background, because they run at the same time; `ui_us` 1–4, so no dropped frames | None |
