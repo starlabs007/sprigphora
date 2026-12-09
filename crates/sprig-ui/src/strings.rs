@@ -117,6 +117,8 @@ pub const MENU_TOGGLE_SIDEBAR: &str = "Toggle Sidebar";
 pub const MENU_SHOW_GIT_PANEL: &str = "Git";
 /// View menu: Cycle View Mode.
 pub const MENU_CYCLE_VIEW_MODE: &str = "Cycle View Mode";
+/// View menu: side by side ↔ inline in the active diff tab.
+pub const MENU_TOGGLE_DIFF_LAYOUT: &str = "Toggle Diff Layout";
 /// View menu: Swap the editor and the preview in a split (E-2c).
 pub const MENU_SWAP_SPLIT_SIDES: &str = "Swap Split Sides";
 /// View menu: turn split-mode scroll sync off or on (E-3), with a
@@ -461,6 +463,12 @@ pub fn font_not_installed(family: &str, fallback: &str) -> String {
 /// Alert title: the app cannot open a settings file.
 pub const SETTINGS_OPEN_FAILED: &str = "Cannot open the settings file.";
 
+/// File menu: Compare with HEAD: the diff of the active file against the
+/// last commit (G-10, #126).
+pub const MENU_COMPARE_WITH_HEAD: &str = "Compare with HEAD";
+/// Status bar: the mode of a diff tab (G-7, G-8).
+pub const STATUS_DIFF: &str = "Diff";
+
 /// File menu: Close Tab (⌘W, T-1).
 pub const MENU_CLOSE_TAB: &str = "Close Tab";
 /// File menu: Reopen Closed Tab (⌘⇧T, T-1).
@@ -688,6 +696,78 @@ pub const GIT_LIST_LABEL: &str = "Changed files";
 /// The branch text of a detached `HEAD` with no commit id (git gave none).
 pub const GIT_DETACHED: &str = "HEAD";
 
+// Diff view (G-7, G-8, G-10).
+
+/// Diff view: the file in the `HEAD` commit.
+pub const DIFF_SIDE_HEAD: &str = "HEAD";
+/// Diff view: the file in the index (staged).
+pub const DIFF_SIDE_INDEX: &str = "Index";
+/// Diff view: the file in the working tree.
+pub const DIFF_SIDE_WORKING_TREE: &str = "Working Tree";
+/// Diff view: the layout button with two columns (G-7).
+pub const DIFF_SIDE_BY_SIDE: &str = "Side by Side";
+/// Diff view: the layout button with one column (G-8).
+pub const DIFF_INLINE: &str = "Inline";
+/// Diff view: the button that opens the file in the editor (#126 Q1).
+pub const DIFF_OPEN_FILE: &str = "Open File";
+/// Diff view: the two versions are the same.
+pub const DIFF_NO_CHANGES: &str = "No changes.";
+/// Diff view: a version is not text.
+pub const DIFF_BINARY: &str = "Binary file: no text diff.";
+/// Diff view: neither version has the file.
+pub const DIFF_NO_FILE: &str = "Neither version has this file.";
+/// Diff view: no repository holds the file.
+pub const DIFF_NO_REPOSITORY: &str = "This file is not in a git repository.";
+/// Diff view: git did not read a version (the error follows).
+pub const DIFF_FAILED: &str = "Git could not read this file.";
+/// Diff view: marker on the last line of a side with no final newline,
+/// as git's `\ No newline at end of file`.
+pub const DIFF_NO_NEWLINE: &str = "No newline at end of file";
+/// Diff view: the sign of a removed line in the inline layout.
+pub const DIFF_SIGN_REMOVED: &str = "-";
+/// Diff view: the sign of an added line in the inline layout.
+pub const DIFF_SIGN_ADDED: &str = "+";
+
+/// Diff view: a version is larger than the limit.
+pub fn diff_too_large(limit_mb: u64) -> String {
+    format!("This file is larger than {limit_mb} MB: no diff.")
+}
+
+/// The title of a diff tab: the file name and the two versions.
+pub fn diff_tab_title(name: &str, old: &str, new: &str) -> String {
+    format!("{name} ({old} ↔ {new})")
+}
+
+/// Diff tab in the tab bar, after the file name: HEAD ↔ Index.
+pub const DIFF_TAB_STAGED: &str = "staged";
+/// Diff tab in the tab bar, after the file name: Index ↔ Working Tree.
+pub const DIFF_TAB_UNSTAGED: &str = "unstaged";
+/// Diff tab in the tab bar, after the file name: HEAD ↔ Working Tree.
+pub const DIFF_TAB_HEAD: &str = "HEAD";
+
+/// The dim text after the name of a diff tab: its short target word, and
+/// the folder detail when other tabs show the same title.
+pub fn diff_tab_detail(word: &str, folder: Option<&str>) -> String {
+    match folder {
+        Some(folder) => format!("{word} · {folder}"),
+        None => word.to_owned(),
+    }
+}
+
+/// The versions in the header of a diff tab.
+pub fn diff_sides(old: &str, new: &str) -> String {
+    format!("{old} ↔ {new}")
+}
+
+/// Diff view: the file is new and empty (no rows to show).
+pub const DIFF_EMPTY_FILE_ADDED: &str = "New empty file.";
+
+/// Diff view: an empty file was deleted (no rows to show).
+pub const DIFF_EMPTY_FILE_DELETED: &str = "Empty file deleted.";
+
+/// The VoiceOver label of the diff rows.
+pub const DIFF_LIST_LABEL: &str = "Diff";
+
 /// Commits ahead of the upstream, in the status bar (G-3).
 pub fn git_ahead(count: u32) -> String {
     format!("↑{count}")
@@ -724,6 +804,24 @@ mod tests {
             "1: binary\n2: not readable"
         );
         assert_eq!(search_skipped_tooltip(0, 3, 0), "3: larger than 20 MB");
+    }
+
+    #[test]
+    fn diff_texts() {
+        assert_eq!(
+            diff_tab_title("a.md", DIFF_SIDE_INDEX, DIFF_SIDE_WORKING_TREE),
+            "a.md (Index ↔ Working Tree)"
+        );
+        assert_eq!(diff_sides(DIFF_SIDE_HEAD, DIFF_SIDE_INDEX), "HEAD ↔ Index");
+        assert_eq!(diff_tab_detail(DIFF_TAB_STAGED, None), "staged");
+        assert_eq!(
+            diff_tab_detail(DIFF_TAB_UNSTAGED, Some("docs")),
+            "unstaged · docs"
+        );
+        assert_eq!(
+            diff_too_large(20),
+            "This file is larger than 20 MB: no diff."
+        );
     }
 
     #[test]

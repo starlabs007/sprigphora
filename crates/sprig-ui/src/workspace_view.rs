@@ -22,20 +22,23 @@ use gpui_component::{
 };
 
 use gpui_kit::assets::IconName;
-use sprig_settings::ModeSwitch;
+use ropey::Rope;
+use sprig_settings::{DiffLayout, ModeSwitch};
 use sprig_workspace::{
-    ClosedTabs, FsEvent, TabId, TabSession, WindowFrame, WindowSession, Workspace, WorkspaceState,
-    changed_targets, same_file, tab_details,
+    ClosedTabs, DiffTarget, FsEvent, Tab, TabId, TabSession, WindowFrame, WindowSession, Workspace,
+    WorkspaceState, changed_targets, same_file, tab_bar_details,
 };
 
 use crate::{
     actions::{
-        ActivateTab, CloseTab, CycleViewMode, Find, FindAndReplace, FindNext, FindPrevious,
-        NewFile, NextTab, OpenFolder, OpenPaths, OpenSettings, PreviousTab, QuickOpen,
-        RefreshPreview, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace, ShowGitPanel,
-        SwapSplitSides, ToggleScrollSync, ToggleSidebar, ZoomIn, ZoomOut,
+        ActivateTab, CloseTab, CompareWithHead, CycleViewMode, Find, FindAndReplace, FindNext,
+        FindPrevious, NewFile, NextTab, OpenFolder, OpenPaths, OpenSettings, PreviousTab,
+        QuickOpen, RefreshPreview, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace,
+        ShowGitPanel, SwapSplitSides, ToggleDiffLayout, ToggleScrollSync, ToggleSidebar, ZoomIn,
+        ZoomOut,
     },
     assets::icons,
+    diff_view::{self, DiffView, DiffViewEvent},
     document_view::{
         DocumentEvent, DocumentView, MatchTarget, OtherTabCheck, ViewMode, ViewState,
         loading_spinner,
@@ -43,7 +46,7 @@ use crate::{
     file_tree::{FileTreeEvent, FileTreeView},
     find_bar::FindMemory,
     git_panel::{GitPanel, GitPanelEvent},
-    git_store::{GitStore, GitStoreEvent, branch_status_text},
+    git_store::{GitGroup, GitStore, GitStoreEvent, branch_status_text},
     layout,
     preview::PreviewView,
     quick_open::{FileIndexModel, QuickOpenEvent, QuickOpenView},
@@ -113,7 +116,18 @@ impl SidebarPanel {
 /// A tab that the user closed, for ⌘⇧T (T-1).
 struct ClosedTab {
     path: PathBuf,
-    view: ViewState,
+    kind: ClosedKind,
+}
+
+/// What a closed tab showed.
+enum ClosedKind {
+    /// A document, with its mode, split layout, cursor and scroll.
+    Document(ViewState),
+    /// A diff (G-7, G-8).
+    Diff {
+        target: DiffTarget,
+        layout: DiffLayout,
+    },
 }
 
 /// The tabs of a session restore while it checks which files exist.
@@ -197,6 +211,11 @@ pub struct WorkspaceView {
     shared_documents: Rc<RefCell<Vec<WeakEntity<DocumentView>>>>,
     /// The document of the active tab.
     active_document: Option<Entity<DocumentView>>,
+    /// The diff view of each open diff tab (G-7, G-8). A tab has a document
+    /// or a diff view, not both.
+    diffs: HashMap<TabId, Entity<DiffView>>,
+    /// The diff view of the active tab, if it is a diff tab.
+    active_diff: Option<Entity<DiffView>>,
     closed_tabs: ClosedTabs<ClosedTab>,
     /// The last find query and options, shared by the find bars of all
     /// tabs (E-8, #51 Q3).
@@ -271,6 +290,9 @@ pub struct StatusValues {
     pub line_ending: Option<&'static str>,
     /// The encoding.
     pub encoding: Option<String>,
+    /// The active tab is a diff tab: the status bar shows "Diff" for the
+    /// mode.
+    pub diff: bool,
 }
 
 impl WorkspaceView {
@@ -343,6 +365,8 @@ impl WorkspaceView {
             documents: HashMap::new(),
             shared_documents: Rc::default(),
             active_document: None,
+            diffs: HashMap::new(),
+            active_diff: None,
             closed_tabs: ClosedTabs::default(),
             find_memory: FindMemory::default(),
             tab_scroll: ScrollHandle::new(),
@@ -480,10 +504,15 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            // The diff view is M3-06: until then the file opens (#124 Q1).
-            GitPanelEvent::OpenDiff { path, .. } | GitPanelEvent::OpenFile(path) => {
-                self.open_file(path.clone(), None, cx);
-            }
+            // A click on a row opens its diff (#124 Q1). A conflict has no
+            // two versions to compare in M3: the file opens.
+            GitPanelEvent::OpenDiff { path, group } => match diff_target(*group) {
+                Some(target) => {
+                    self.open_diff(path.clone(), target, cx);
+                }
+                None => self.open_file(path.clone(), None, cx),
+            },
+            GitPanelEvent::OpenFile(path) => self.open_file(path.clone(), None, cx),
             // The top row is part of the session.
             GitPanelEvent::SessionChanged => cx.notify(),
         }
@@ -605,6 +634,24 @@ impl WorkspaceView {
         self.active_document.as_ref()
     }
 
+    /// The diff view of the active tab, if it is a diff tab.
+    pub fn diff(&self) -> Option<&Entity<DiffView>> {
+        self.active_diff.as_ref()
+    }
+
+    /// The diff views of all diff tabs, in tab bar order.
+    pub fn tab_diffs(&self, cx: &App) -> Vec<Entity<DiffView>> {
+        self.state(cx)
+            .map(|state| {
+                state
+                    .tabs()
+                    .iter()
+                    .filter_map(|tab| self.diffs.get(&tab.id).cloned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The documents of all tabs, in tab bar order.
     pub fn tab_documents(&self, cx: &App) -> Vec<Entity<DocumentView>> {
         self.state(cx)
@@ -706,7 +753,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            DocumentEvent::TextChanged => self.search_text_changed(&document, cx),
+            DocumentEvent::TextChanged => {
+                self.search_text_changed(&document, cx);
+                self.document_text_changed(&document, cx);
+            }
             // A link in the preview opens another file (M-6).
             DocumentEvent::OpenFile { path, anchor } => {
                 self.open_file(path.clone(), anchor.clone(), cx);
@@ -719,13 +769,19 @@ impl WorkspaceView {
                 }
                 // A save in a tracked file changes its status (TDD §9.4).
                 self.git.update(cx, |git, cx| git.refresh_path(path, cx));
+                // The tab is clean: its diff tabs read the disk.
+                self.buffer_changed(path, cx);
             }
             // Save As: the user agreed to replace a file that another tab
             // shows (#46 Q3), so that tab closes. It does not go on the
             // stack of closed tabs: its file has new content now. A tab that
             // got unsaved changes during the write stays; its next save
             // finds that the file changed.
-            DocumentEvent::PathChanged { new, .. } => {
+            DocumentEvent::PathChanged { old, new } => {
+                // The tab text is now the file at `new`, not at `old`.
+                if let Some(old) = old {
+                    self.buffer_changed(old, cx);
+                }
                 let Some(id) = self.tab_of(&document) else {
                     return;
                 };
@@ -735,7 +791,7 @@ impl WorkspaceView {
                     .into_iter()
                     .flat_map(WorkspaceState::tabs)
                     .filter(|tab| tab.id != id)
-                    .filter(|tab| tab.path.as_deref().is_some_and(|p| same_file(p, new)))
+                    .filter(|tab| tab.document_path().is_some_and(|p| same_file(p, new)))
                     .map(|tab| tab.id)
                     .filter(|other| {
                         let document = self.documents.get(other);
@@ -752,6 +808,7 @@ impl WorkspaceView {
                 for other in replaced {
                     self.documents.remove(&other);
                 }
+                self.buffer_changed(new, cx);
                 self.tab_changed(false, cx);
             }
         }
@@ -805,6 +862,136 @@ impl WorkspaceView {
         document.update(cx, |document, cx| document.go_to_match(target, cx));
         self.focus_active = true;
         cx.notify();
+    }
+
+    /// Open the diff of the file at `path` with `target` (G-7, G-8). If a
+    /// tab shows it, that tab becomes active; else a diff tab opens after
+    /// the active tab, in the `diff.layout` layout. The versions are only
+    /// read (F-11).
+    pub fn open_diff(
+        &mut self,
+        path: PathBuf,
+        target: DiffTarget,
+        cx: &mut Context<Self>,
+    ) -> Option<TabId> {
+        let layout = SettingsStore::global(cx).settings().diff.layout;
+        self.open_diff_with(path, target, layout, cx)
+    }
+
+    fn open_diff_with(
+        &mut self,
+        path: PathBuf,
+        target: DiffTarget,
+        layout: DiffLayout,
+        cx: &mut Context<Self>,
+    ) -> Option<TabId> {
+        let (id, new) = self.update_state(cx, |state| state.open_diff(path.clone(), target))?;
+        if new {
+            self.make_diff(id, path, target, layout, cx);
+        }
+        self.tab_changed(true, cx);
+        Some(id)
+    }
+
+    /// Make the diff view of a new diff tab.
+    fn make_diff(
+        &mut self,
+        id: TabId,
+        path: PathBuf,
+        target: DiffTarget,
+        layout: DiffLayout,
+        cx: &mut Context<Self>,
+    ) -> Entity<DiffView> {
+        let git = self.git.clone();
+        let zoom = self.zoom;
+        let buffer = self.dirty_text(&path, cx);
+        let diff = cx.new(|cx| {
+            let mut diff = DiffView::new(path, target, layout, git, cx);
+            diff.set_zoom(zoom, cx);
+            if buffer.is_some() {
+                diff.set_buffer(buffer, cx);
+            }
+            diff
+        });
+        cx.subscribe(&diff, Self::on_diff_event).detach();
+        self.diffs.insert(id, diff.clone());
+        diff
+    }
+
+    /// The text of a tab of the file at `path` with unsaved changes: the
+    /// working tree of a diff (G-10). A rope clone is cheap; the diff makes
+    /// a string of it on the background executor.
+    fn dirty_text(&self, path: &Path, cx: &App) -> Option<Rope> {
+        self.documents
+            .values()
+            .map(|document| document.read(cx))
+            .filter(|document| document.is_dirty())
+            .filter_map(DocumentView::document)
+            .find(|doc| doc.path().is_some_and(|p| same_file(p, path)))
+            .map(|doc| doc.text().clone())
+    }
+
+    /// The diff tabs of the file at `path`.
+    fn diffs_of(&self, path: &Path, cx: &App) -> Vec<Entity<DiffView>> {
+        self.diffs
+            .values()
+            .filter(|diff| same_file(diff.read(cx).path(), path))
+            .cloned()
+            .collect()
+    }
+
+    /// The text of the file at `path` changed in a tab, or a tab of it was
+    /// saved or closed: its diff tabs get the new working tree (G-10).
+    fn buffer_changed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let diffs = self.diffs_of(path, cx);
+        if diffs.is_empty() {
+            return;
+        }
+        let buffer = self.dirty_text(path, cx);
+        for diff in diffs {
+            let buffer = buffer.clone();
+            diff.update(cx, |diff, cx| diff.set_buffer(buffer, cx));
+        }
+    }
+
+    /// The working tree of the diff tabs of `document` changed: an edit, a
+    /// reload, a save, or a close with no save.
+    fn document_text_changed(&mut self, document: &Entity<DocumentView>, cx: &mut Context<Self>) {
+        if let Some(path) = document.read(cx).path().map(Path::to_path_buf) {
+            self.buffer_changed(&path, cx);
+        }
+    }
+
+    fn on_diff_event(
+        &mut self,
+        _: Entity<DiffView>,
+        event: &DiffViewEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            DiffViewEvent::OpenFile(path) => self.open_file(path.clone(), None, cx),
+            // The layout is part of the session.
+            DiffViewEvent::LayoutChanged => cx.notify(),
+        }
+    }
+
+    /// View ▸ Toggle Diff Layout (⌘E in a diff tab).
+    fn toggle_diff_layout(&mut self, _: &ToggleDiffLayout, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(diff) = self.active_diff.clone() {
+            diff.update(cx, DiffView::toggle);
+        }
+    }
+
+    /// File ▸ Compare with HEAD: the diff of the active file against the
+    /// last commit (G-10, #126).
+    fn compare_with_head(&mut self, _: &CompareWithHead, _: &mut Window, cx: &mut Context<Self>) {
+        let path = self
+            .active_document
+            .as_ref()
+            .and_then(|document| document.read(cx).path().map(Path::to_path_buf));
+        if let Some(path) = path {
+            self.open_diff(path, DiffTarget::HeadToWorkingTree, cx);
+        }
     }
 
     /// Make the document of a new tab.
@@ -861,6 +1048,7 @@ impl WorkspaceView {
             .and_then(WorkspaceState::active_tab)
             .map(|tab| tab.id);
         self.active_document = active.and_then(|id| self.documents.get(&id).cloned());
+        self.active_diff = active.and_then(|id| self.diffs.get(&id).cloned());
         self.reveal_active = true;
         self.focus_active |= focus;
         self.watch_outside_folders(cx);
@@ -904,6 +1092,19 @@ impl WorkspaceView {
             .collect();
         for document in documents {
             document.update(cx, |document, cx| document.check_disk(cx));
+        }
+        // A diff tab with the disk as its working tree diffs again.
+        let diffs: Vec<_> = self
+            .diffs
+            .values()
+            .filter(|diff| {
+                let path = self.watches.event_path(diff.read(cx).path());
+                batch.iter().any(|event| event.touches(&path))
+            })
+            .cloned()
+            .collect();
+        for diff in diffs {
+            diff.update(cx, DiffView::disk_changed);
         }
         if let Some(index) = &self.file_index {
             let batch = batch.clone();
@@ -979,6 +1180,10 @@ impl WorkspaceView {
     /// Close the tab `id`. For a tab with unsaved changes the guard (F-6)
     /// asks first: Save, Don't Save or Cancel.
     pub fn close_tab_id(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        // A diff tab has nothing to save.
+        if self.diffs.contains_key(&id) {
+            return self.remove_tab(id, cx);
+        }
         let Some(document) = self.documents.get(&id) else {
             return;
         };
@@ -1124,6 +1329,19 @@ impl WorkspaceView {
 
     /// Close the tab `id` now, with no guard. It goes on the ⌘⇧T stack.
     fn remove_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
+        if let Some(diff) = self.diffs.remove(&id) {
+            let diff = diff.read(cx);
+            self.closed_tabs.push(ClosedTab {
+                path: diff.path().to_path_buf(),
+                kind: ClosedKind::Diff {
+                    target: diff.target(),
+                    layout: diff.layout(),
+                },
+            });
+            self.update_state(cx, |state| state.close(id));
+            self.tab_changed(true, cx);
+            return;
+        }
         let Some(document) = self.documents.get(&id).cloned() else {
             return;
         };
@@ -1134,14 +1352,19 @@ impl WorkspaceView {
             .and_then(|tab| tab.path.clone());
         let closed = path.map(|path| ClosedTab {
             path,
-            view: document.read(cx).view_state(cx),
+            kind: ClosedKind::Document(document.read(cx).view_state(cx)),
         });
         // The tab's unsaved text goes: the file has its disk text again.
         if document.read(cx).is_dirty() {
             self.search_text_changed(&document, cx);
         }
+        let dirty = document.read(cx).is_dirty();
         self.update_state(cx, |state| state.close(id));
         self.documents.remove(&id);
+        // The diff tabs of the file read the disk again.
+        if dirty {
+            self.document_text_changed(&document, cx);
+        }
         if let Some(closed) = closed {
             self.closed_tabs.push(closed);
         }
@@ -1154,6 +1377,13 @@ impl WorkspaceView {
         let Some(closed) = self.closed_tabs.pop() else {
             return;
         };
+        let view = match closed.kind {
+            ClosedKind::Diff { target, layout } => {
+                self.open_diff_with(closed.path, target, layout, cx);
+                return;
+            }
+            ClosedKind::Document(view) => view,
+        };
         let path = closed.path.clone();
         let Some((id, new)) = self.update_state(cx, |state| state.open_file(path)) else {
             return;
@@ -1162,7 +1392,7 @@ impl WorkspaceView {
         if new {
             let document = self.make_document(id, cx);
             document.update(cx, |document, cx| {
-                document.restore_view(closed.view, cx);
+                document.restore_view(view, cx);
                 document.open_file(closed.path, None, cx);
             });
         }
@@ -1281,6 +1511,9 @@ impl WorkspaceView {
         for document in self.documents.values() {
             document.update(cx, |document, cx| document.set_zoom(zoom, cx));
         }
+        for diff in self.diffs.values() {
+            diff.update(cx, |diff, cx| diff.set_zoom(zoom, cx));
+        }
         cx.notify();
     }
 
@@ -1334,15 +1567,17 @@ impl WorkspaceView {
                 .as_ref()
                 .is_none_or(|restoring| restoring.active_before != active_id);
             for tab in state.tabs() {
-                let (Some(path), Some(document)) = (&tab.path, self.documents.get(&tab.id)) else {
+                let Some(entry) = self.tab_session(tab, cx) else {
                     // Untitled tabs have no file to open again.
                     continue;
                 };
-                let ix = match tabs.iter().position(|t| t.path == *path) {
+                let ix = match tabs
+                    .iter()
+                    .position(|t| t.path == entry.path && t.diff == entry.diff)
+                {
                     Some(ix) => ix,
                     None => {
-                        let view = document.read(cx).view_state(cx);
-                        tabs.push(session::tab_session(path.clone(), &view));
+                        tabs.push(entry);
                         tabs.len() - 1
                     }
                 };
@@ -1372,6 +1607,21 @@ impl WorkspaceView {
                 .unwrap_or_default(),
             git: self.git_panel.read(cx).session(),
         }
+    }
+
+    /// The session entry of `tab`: its document view state, or its diff.
+    fn tab_session(&self, tab: &Tab, cx: &App) -> Option<TabSession> {
+        let path = tab.path.clone()?;
+        if let Some(diff) = self.diffs.get(&tab.id) {
+            let diff = diff.read(cx);
+            return Some(session::diff_tab_session(
+                path,
+                diff.target(),
+                diff.layout(),
+            ));
+        }
+        let view = self.documents.get(&tab.id)?.read(cx).view_state(cx);
+        Some(session::tab_session(path, &view))
     }
 
     /// Restore the state of `session` in this new window (F-9, TDD §11.2):
@@ -1415,7 +1665,12 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let paths: Vec<PathBuf> = tabs.iter().map(|tab| tab.path.clone()).collect();
+        // A diff tab opens also when its file is gone from disk (a deleted
+        // file has a diff): `None` needs no check.
+        let paths: Vec<Option<PathBuf>> = tabs
+            .iter()
+            .map(|tab| tab.diff.is_none().then(|| tab.path.clone()))
+            .collect();
         self.restoring_tabs = Some(RestoringTabs {
             tabs: tabs.clone(),
             active_tab,
@@ -1425,7 +1680,10 @@ impl WorkspaceView {
                 .map(|tab| tab.id),
         });
         let check = cx.background_spawn(async move {
-            paths.iter().map(|path| path.is_file()).collect::<Vec<_>>()
+            paths
+                .iter()
+                .map(|path| path.as_ref().is_none_or(|path| path.is_file()))
+                .collect::<Vec<_>>()
         });
         self.restore_task = Some(cx.spawn(async move |this, cx| {
             let found = check.await;
@@ -1461,6 +1719,21 @@ impl WorkspaceView {
         for (ix, (tab, found)) in tabs.into_iter().zip(found).enumerate() {
             if !found {
                 missing.push(tab.path);
+                continue;
+            }
+            if let Some(diff) = tab.diff {
+                let Some((id, new)) =
+                    self.update_state(cx, |state| state.open_diff(tab.path.clone(), diff.target))
+                else {
+                    return;
+                };
+                if new {
+                    let layout = session::diff_layout(diff.layout);
+                    self.make_diff(id, tab.path, diff.target, layout, cx);
+                }
+                if Some(ix) == active_tab {
+                    active = Some(id);
+                }
                 continue;
             }
             let Some((id, new)) = self.update_state(cx, |state| state.open_file(tab.path.clone()))
@@ -1546,6 +1819,10 @@ impl WorkspaceView {
 
     /// Focus the active tab, else the window itself.
     fn focus_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(diff) = &self.active_diff {
+            window.focus(&diff.focus_handle(cx), cx);
+            return;
+        }
         match self.active_document.clone() {
             Some(document) => document.update(cx, |d, cx| d.focus(window, cx)),
             // No tab is left: keep the keys (⌘⇧T) in this window.
@@ -1668,23 +1945,35 @@ impl WorkspaceView {
     /// the active tab (PRD §4.1, §6). A file outside the workspace, and a
     /// file in a window with no folder, shows its name only.
     pub fn breadcrumb_parts(&self, cx: &App) -> Vec<String> {
+        // A diff tab shows its file and its title.
+        let active = match &self.active_diff {
+            Some(diff) => {
+                let diff = diff.read(cx);
+                Some((Some(diff.path().to_path_buf()), diff.title()))
+            }
+            None => self.active_document.as_ref().map(|document| {
+                let document = document.read(cx);
+                (document.path().map(Path::to_path_buf), document.name())
+            }),
+        };
         let Some(root) = self.root.as_deref() else {
-            return self
-                .active_document
-                .iter()
-                .map(|document| document.read(cx).name())
-                .collect();
+            return active.into_iter().map(|(_, name)| name).collect();
         };
         let mut parts = vec![workspace_name(root)];
-        if let Some(document) = &self.active_document {
-            let document = document.read(cx);
-            match document.path().map(|path| path.strip_prefix(root)) {
-                Some(Ok(relative)) => parts.extend(
-                    relative
+        if let Some((path, name)) = active {
+            match path.as_deref().map(|path| path.strip_prefix(root)) {
+                Some(Ok(relative)) => {
+                    let mut names: Vec<String> = relative
                         .components()
-                        .map(|c| c.as_os_str().to_string_lossy().into_owned()),
-                ),
-                _ => parts.push(document.name()),
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect();
+                    if self.active_diff.is_some() {
+                        names.pop();
+                        names.push(name);
+                    }
+                    parts.extend(names);
+                }
+                _ => parts.push(name),
             }
         }
         parts
@@ -1732,10 +2021,13 @@ impl WorkspaceView {
     }
 
     fn status_branch_status<'a>(&self, cx: &'a App) -> Option<&'a sprig_git::BranchStatus> {
-        let path = self
-            .active_document
-            .as_ref()
-            .and_then(|document| document.read(cx).path().map(Path::to_path_buf));
+        let path = match &self.active_diff {
+            Some(diff) => Some(diff.read(cx).path().to_path_buf()),
+            None => self
+                .active_document
+                .as_ref()
+                .and_then(|document| document.read(cx).path().map(Path::to_path_buf)),
+        };
         self.git.read(cx).branch(path.as_deref())
     }
 
@@ -1817,8 +2109,7 @@ impl WorkspaceView {
         if state.tabs().is_empty() {
             return None;
         }
-        let paths: Vec<Option<&Path>> = state.tabs().iter().map(|t| t.path.as_deref()).collect();
-        let details = tab_details(&paths);
+        let details = tab_bar_details(state.tabs());
         let active = state.active_index();
         let tabs: Vec<_> = state
             .tabs()
@@ -1826,8 +2117,8 @@ impl WorkspaceView {
             .zip(details)
             .enumerate()
             .filter_map(|(ix, (tab, detail))| {
-                let document = self.documents.get(&tab.id)?;
-                Some(self.render_tab(ix, tab.id, document, detail, active == Some(ix), cx))
+                let label = self.tab_label(tab.id, cx)?;
+                Some(self.render_tab(ix, tab.id, label, detail, active == Some(ix), cx))
             })
             .collect();
         let theme = cx.theme();
@@ -1847,34 +2138,78 @@ impl WorkspaceView {
         )
     }
 
+    /// What the tab `id` shows in the tab bar.
+    fn tab_label(&self, id: TabId, cx: &App) -> Option<TabLabel> {
+        if let Some(diff) = self.diffs.get(&id) {
+            let diff = diff.read(cx);
+            return Some(TabLabel {
+                name: diff.name(),
+                tooltip: Some(diff.tooltip().into()),
+                diff: Some(diff.target()),
+                dirty: false,
+                loading: false,
+                deleted: false,
+            });
+        }
+        let doc = self.documents.get(&id)?.read(cx);
+        let deleted = doc.is_deleted_on_disk();
+        Some(TabLabel {
+            name: doc.name(),
+            diff: None,
+            tooltip: doc.path().map(|path| {
+                let path = path.to_string_lossy();
+                if deleted {
+                    format!("{path} ({})", strings::DELETED_ON_DISK).into()
+                } else {
+                    path.into_owned().into()
+                }
+            }),
+            dirty: doc.is_dirty(),
+            loading: doc.shows_spinner(cx),
+            deleted,
+        })
+    }
+
     fn render_tab(
         &self,
         ix: usize,
         id: TabId,
-        document: &Entity<DocumentView>,
+        label: TabLabel,
         detail: Option<String>,
         active: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let doc = document.read(cx);
-        let dirty = doc.is_dirty();
-        let loading = doc.shows_spinner(cx);
-        let deleted = doc.is_deleted_on_disk();
-        let tooltip: Option<SharedString> = doc.path().map(|path| {
-            let path = path.to_string_lossy();
-            if deleted {
-                format!("{path} ({})", strings::DELETED_ON_DISK).into()
-            } else {
-                path.into_owned().into()
-            }
-        });
+        let TabLabel {
+            name,
+            diff,
+            tooltip,
+            dirty,
+            loading,
+            deleted,
+        } = label;
         let group = SharedString::from(format!("tab-{ix}"));
+        let detail = match diff {
+            Some(target) => Some(strings::diff_tab_detail(
+                diff_view::target_word(target),
+                detail.as_deref(),
+            )),
+            None => detail,
+        };
         let label = h_flex()
             .flex_1()
             .min_w_0()
             .gap(px(layout::BAR_GAP))
             .overflow_hidden()
+            .when(diff.is_some(), |label| {
+                label.child(
+                    div()
+                        .debug_selector(move || format!("tab-diff-{ix}"))
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .child(Icon::new(icons::DIFF_TAB).xsmall()),
+                )
+            })
             .when(loading, |label| {
                 label.child(
                     div()
@@ -1892,7 +2227,7 @@ impl WorkspaceView {
                         name.line_through()
                             .debug_selector(move || format!("tab-deleted-{ix}"))
                     })
-                    .child(doc.name()),
+                    .child(name),
             )
             .when_some(detail, |label, detail| {
                 label.child(
@@ -2008,13 +2343,14 @@ impl WorkspaceView {
 
     fn render_content(&self, cx: &Context<Self>) -> impl IntoElement {
         let content = v_flex().id("content").flex_1().min_w_0().h_full();
-        if self.root.is_some() || !self.documents.is_empty() {
+        if self.root.is_some() || !self.documents.is_empty() || !self.diffs.is_empty() {
             return content.children(self.render_tab_bar(cx)).child(
                 div()
                     .id("document-area")
                     .flex_1()
                     .min_h_0()
-                    .children(self.active_document.clone()),
+                    .children(self.active_document.clone())
+                    .children(self.active_diff.clone()),
             );
         }
         let muted = cx.theme().muted_foreground;
@@ -2066,6 +2402,12 @@ impl WorkspaceView {
 
     /// The values of the status bar items, from the active tab now.
     fn current_status(&self, cx: &App) -> StatusValues {
+        if self.active_diff.is_some() {
+            return StatusValues {
+                diff: true,
+                ..StatusValues::default()
+            };
+        }
         let Some(document) = self.active_document.as_ref().map(|d| d.read(cx)) else {
             return StatusValues::default();
         };
@@ -2087,6 +2429,7 @@ impl WorkspaceView {
             language: document.kind().label(),
             line_ending: document.line_ending_label(),
             encoding: document.encoding_label(),
+            diff: false,
         }
     }
 
@@ -2120,6 +2463,7 @@ impl WorkspaceView {
             language,
             line_ending,
             encoding,
+            diff,
         } = status;
         StatusBar::new()
             .h(px(layout::STATUS_BAR_HEIGHT))
@@ -2132,7 +2476,11 @@ impl WorkspaceView {
                 h_flex()
                     .gap(px(layout::STATUS_ITEM_GAP))
                     .children(self.render_status_branch(cx))
-                    .child(div().id("view-mode").child(mode.label()))
+                    .child(div().id("view-mode").child(if diff {
+                        strings::STATUS_DIFF
+                    } else {
+                        mode.label()
+                    }))
                     .when_some(cursor, |bar, cursor| {
                         bar.child(div().id("cursor-position").child(cursor))
                     })
@@ -2224,9 +2572,13 @@ impl Render for WorkspaceView {
         let status = self.status_values(cx);
         self.last_status = Some(status.clone());
         let active = self.active_document.as_ref().map(Entity::entity_id);
+        let active_diff = self.active_diff.as_ref().map(Entity::entity_id);
         let focus_hidden = self.documents.values().any(|document| {
             Some(document.entity_id()) != active
                 && document.focus_handle(cx).contains_focused(window, cx)
+        }) || self.diffs.values().any(|diff| {
+            Some(diff.entity_id()) != active_diff
+                && diff.focus_handle(cx).contains_focused(window, cx)
         });
         // A hidden sidebar does not draw either (#115): with the focus in
         // it, a second ⌘B would reach no view.
@@ -2256,6 +2608,10 @@ impl Render for WorkspaceView {
             .active_document
             .as_ref()
             .is_some_and(|d| d.read(cx).preview_on_save(cx));
+        let has_file = self
+            .active_document
+            .as_ref()
+            .is_some_and(|document| document.read(cx).path().is_some());
         let theme = cx.theme();
         v_flex()
             .id("workspace")
@@ -2275,15 +2631,30 @@ impl Render for WorkspaceView {
                 this.on_action(cx.listener(Self::reset_zoom))
             })
             // Enabled only when a tab is open (menu items too).
+            .when(
+                self.active_document.is_some() || self.active_diff.is_some(),
+                |this| {
+                    this.on_action(cx.listener(Self::close_tab))
+                        .on_action(cx.listener(Self::next_tab))
+                        .on_action(cx.listener(Self::previous_tab))
+                        .on_action(cx.listener(Self::activate_tab))
+                },
+            )
+            // A diff tab: ⌘E and View ▸ Toggle Diff Layout (#126).
+            .when(self.active_diff.is_some(), |this| {
+                this.key_context(diff_view::TAB_KEY_CONTEXT)
+                    .on_action(cx.listener(Self::toggle_diff_layout))
+            })
+            // A file of a document tab can be compared with HEAD (G-10).
+            .when(has_file, |this| {
+                this.on_action(cx.listener(Self::compare_with_head))
+            })
+            // Enabled only for a document tab: a diff tab is read-only.
             .when(self.active_document.is_some(), |this| {
                 this.on_action(cx.listener(Self::cycle_view_mode))
                     .on_action(cx.listener(Self::swap_split_sides))
                     .on_action(cx.listener(Self::save))
                     .on_action(cx.listener(Self::save_as))
-                    .on_action(cx.listener(Self::close_tab))
-                    .on_action(cx.listener(Self::next_tab))
-                    .on_action(cx.listener(Self::previous_tab))
-                    .on_action(cx.listener(Self::activate_tab))
                     .on_action(cx.listener(Self::find))
                     .on_action(cx.listener(Self::find_and_replace))
                     .on_action(cx.listener(Self::find_next))
@@ -2375,6 +2746,29 @@ fn drop_overlay() -> impl IntoElement {
         .absolute()
         .inset_0()
         .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+}
+
+/// What a tab shows in the tab bar.
+struct TabLabel {
+    name: String,
+    /// The target of a diff tab: an icon before the name and a short word
+    /// after it.
+    diff: Option<DiffTarget>,
+    tooltip: Option<SharedString>,
+    dirty: bool,
+    loading: bool,
+    deleted: bool,
+}
+
+/// The diff that a click on a Git panel row of `group` opens (#126): the
+/// sides that the group compares. An untracked file has no index version,
+/// so all its lines show as added. A conflict opens the file (`None`).
+fn diff_target(group: GitGroup) -> Option<DiffTarget> {
+    match group {
+        GitGroup::Staged => Some(DiffTarget::HeadToIndex),
+        GitGroup::Changes | GitGroup::Untracked => Some(DiffTarget::IndexToWorkingTree),
+        GitGroup::Conflicts => None,
+    }
 }
 
 /// A button of the title bar mode switch. With `label`, it shows the mode

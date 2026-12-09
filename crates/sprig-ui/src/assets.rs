@@ -34,6 +34,10 @@ icon_assets!(
         GitBranch,
         // Open File button of a Git panel row (G-2, #124).
         FileText,
+        // Inline layout button of the diff view (G-8, #126).
+        List,
+        // Diff tab in the tab bar (#126).
+        GitCompare,
     ]
 );
 
@@ -104,9 +108,17 @@ pub mod icons {
     pub const GIT_BRANCH: IconName = IconName::GitBranch;
     /// Open File button of a Git panel row (G-2, #124).
     pub const GIT_OPEN_FILE: IconName = IconName::FileText;
+    /// Diff view: side-by-side layout (G-7).
+    pub const DIFF_SIDE_BY_SIDE: IconName = IconName::Columns2;
+    /// Diff view: inline layout (G-8).
+    pub const DIFF_INLINE: IconName = IconName::List;
+    /// Diff view: open the file (#126 Q1).
+    pub const DIFF_OPEN_FILE: IconName = IconName::FileText;
+    /// A diff tab in the tab bar (#126).
+    pub const DIFF_TAB: IconName = IconName::GitCompare;
 
     /// All of them, for the test.
-    pub const ALL: [IconName; 30] = [
+    pub const ALL: [IconName; 34] = [
         ALERT_NOTE,
         ALERT_TIP,
         ALERT_IMPORTANT,
@@ -137,6 +149,10 @@ pub mod icons {
         SEARCH_FILTERS,
         GIT_BRANCH,
         GIT_OPEN_FILE,
+        DIFF_SIDE_BY_SIDE,
+        DIFF_INLINE,
+        DIFF_OPEN_FILE,
+        DIFF_TAB,
     ];
 }
 

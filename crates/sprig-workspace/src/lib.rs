@@ -27,15 +27,16 @@ mod workspace;
 pub use index::{FileIndex, IGNORE_FILE_NAMES, changed_targets};
 pub use notify_watcher::NotifyWatcher;
 pub use session::{
-    ClosedWorkspaces, EditorSession, FrameState, GitRowSession, GitSession, MAX_RECENT_FILES,
-    MAX_RECENT_WORKSPACES, MAX_RESTORED_FOLDERS, PreviewTop, RecentLists, SESSION_VERSION,
-    SearchSession, Session, SessionError, SessionGitGroup, SessionMode, SessionPanel, SessionSplit,
-    TabSession, TreeSession, WindowFrame, WindowSession, is_tree_path, load_session, parse_session,
-    read_session, session_text, write_session_text,
+    ClosedWorkspaces, DiffSession, EditorSession, FrameState, GitRowSession, GitSession,
+    MAX_RECENT_FILES, MAX_RECENT_WORKSPACES, MAX_RESTORED_FOLDERS, PreviewTop, RecentLists,
+    SESSION_VERSION, SearchSession, Session, SessionDiffLayout, SessionError, SessionGitGroup,
+    SessionMode, SessionPanel, SessionSplit, TabSession, TreeSession, WindowFrame, WindowSession,
+    is_tree_path, load_session, parse_session, read_session, session_text, write_session_text,
 };
 pub use sort::{compare_entries, natural_cmp};
 pub use tabs::{
-    ClosedTabs, MAX_CLOSED_TABS, MAX_TAB_NUMBER, Tab, TabId, WorkspaceState, same_file, tab_details,
+    ClosedTabs, DiffSide, DiffTarget, MAX_CLOSED_TABS, MAX_TAB_NUMBER, Tab, TabId, WorkspaceState,
+    same_file, tab_bar_details, tab_details,
 };
 pub use tree::{
     Entry, FileTree, Node, NodeId, NodeKind, RestoredFolder, Row, kind_of, read_folder,

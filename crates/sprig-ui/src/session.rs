@@ -4,9 +4,10 @@
 use std::path::PathBuf;
 
 use gpui::{ListOffset, WindowBounds, px};
+use sprig_settings::DiffLayout;
 use sprig_workspace::{
-    EditorSession, FrameState, PreviewTop, SessionMode, SessionPanel, SessionSplit, TabSession,
-    WindowFrame,
+    DiffSession, DiffTarget, EditorSession, FrameState, PreviewTop, SessionDiffLayout, SessionMode,
+    SessionPanel, SessionSplit, TabSession, WindowFrame,
 };
 
 use crate::{
@@ -98,6 +99,35 @@ pub fn tab_session(path: PathBuf, view: &ViewState) -> TabSession {
             selection_end: editor.selection.1,
             scroll_y: editor.scroll_y,
         }),
+        diff: None,
+    }
+}
+
+/// The session entry of a diff tab of `path` (#126 Q4).
+pub fn diff_tab_session(path: PathBuf, target: DiffTarget, layout: DiffLayout) -> TabSession {
+    TabSession {
+        path,
+        mode: SessionMode::default(),
+        last_split: SessionMode::SplitVertical,
+        vertical: None,
+        horizontal: None,
+        preview_top: PreviewTop::default(),
+        editor: None,
+        diff: Some(DiffSession {
+            target,
+            layout: match layout {
+                DiffLayout::SideBySide => SessionDiffLayout::SideBySide,
+                DiffLayout::Inline => SessionDiffLayout::Inline,
+            },
+        }),
+    }
+}
+
+/// The layout of a diff tab of the session.
+pub fn diff_layout(layout: SessionDiffLayout) -> DiffLayout {
+    match layout {
+        SessionDiffLayout::SideBySide => DiffLayout::SideBySide,
+        SessionDiffLayout::Inline => DiffLayout::Inline,
     }
 }
 

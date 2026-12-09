@@ -14,6 +14,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::DiffTarget;
+
 /// The version of the session file format. A file with another version is
 /// not read: the app starts with the default session.
 pub const SESSION_VERSION: u32 = 1;
@@ -326,6 +328,32 @@ pub struct TabSession {
     /// The editor cursor and scroll, if the tab had an editor.
     #[serde(default)]
     pub editor: Option<EditorSession>,
+    /// `Some` for a diff tab (#126 Q4): what it compares and its layout.
+    /// The view fields above are then not used.
+    #[serde(default)]
+    pub diff: Option<DiffSession>,
+}
+
+/// A diff tab (G-7, G-8).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct DiffSession {
+    /// The versions that the tab compares.
+    pub target: DiffTarget,
+    /// The layout of the tab.
+    #[serde(default)]
+    pub layout: SessionDiffLayout,
+}
+
+/// The layout of a diff tab. The default is only for a file with no
+/// layout; a new diff tab takes the `diff.layout` setting.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionDiffLayout {
+    /// Two columns (G-7).
+    #[default]
+    SideBySide,
+    /// One column (G-8).
+    Inline,
 }
 
 /// A view mode (E-1 to E-2a, E-1a).
@@ -597,6 +625,7 @@ mod tests {
                             selection_end: 9,
                             scroll_y: -40.,
                         }),
+                        diff: None,
                     },
                     TabSession {
                         path: PathBuf::from("/tmp/other/b.md"),
@@ -606,6 +635,20 @@ mod tests {
                         horizontal: None,
                         preview_top: PreviewTop::default(),
                         editor: None,
+                        diff: None,
+                    },
+                    TabSession {
+                        path: PathBuf::from("/tmp/work/a.md"),
+                        mode: SessionMode::Read,
+                        last_split: SessionMode::SplitVertical,
+                        vertical: None,
+                        horizontal: None,
+                        preview_top: PreviewTop::default(),
+                        editor: None,
+                        diff: Some(DiffSession {
+                            target: DiffTarget::HeadToIndex,
+                            layout: SessionDiffLayout::Inline,
+                        }),
                     },
                 ],
                 active_tab: Some(1),
@@ -688,6 +731,24 @@ mod tests {
             parse_session(&text),
             Err(SessionError::Version { found }) if found == SESSION_VERSION + 1
         ));
+    }
+
+    #[test]
+    fn diff_tab_text() {
+        let tab: TabSession = serde_json::from_str(
+            r#"{"path": "/w/a.md", "diff": {"target": "index_to_working_tree"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            tab.diff,
+            Some(DiffSession {
+                target: DiffTarget::IndexToWorkingTree,
+                layout: SessionDiffLayout::SideBySide,
+            })
+        );
+        // A tab of an older file has no `diff`: a document tab.
+        let tab: TabSession = serde_json::from_str(r#"{"path": "/w/a.md"}"#).unwrap();
+        assert_eq!(tab.diff, None);
     }
 
     #[test]

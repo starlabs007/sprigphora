@@ -34,6 +34,8 @@ pub fn default_settings_text() -> String {
         serde_json::to_string(&defaults.view.default_mode).expect("an enum value serializes");
     let open_outside_workspace = serde_json::to_string(&defaults.files.open_outside_workspace)
         .expect("an enum value serializes");
+    let diff_layout =
+        serde_json::to_string(&defaults.diff.layout).expect("an enum value serializes");
     let font_min = FONT_SIZE_RANGE.start();
     let font_max = FONT_SIZE_RANGE.end();
     let width_min = CONTENT_WIDTH_RANGE.start();
@@ -124,6 +126,14 @@ pub fn default_settings_text() -> String {
     // The git program, for example "/opt/homebrew/bin/git". null: the app
     // finds git (the PATH of your login shell, then Homebrew).
     "path": null
+  }},
+
+  // The diff view (from the Git panel).
+  "diff": {{
+    // The layout of a new diff tab: "side_by_side" (two columns) or
+    // "inline" (one column with removed and added lines). The button in
+    // a diff tab changes only that tab.
+    "layout": {diff_layout}
   }}
 }}
 "#

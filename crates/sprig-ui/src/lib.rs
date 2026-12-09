@@ -10,6 +10,7 @@ pub mod code;
 pub mod code_highlighter;
 #[cfg(test)]
 mod code_samples;
+pub mod diff_view;
 pub mod document_view;
 pub mod editor_commands;
 pub mod file_kind;
@@ -34,6 +35,7 @@ mod workspace_view;
 pub mod zoom;
 
 pub use assets::SprigAssets;
+pub use diff_view::{DiffContent, DiffModel, DiffView, DiffViewEvent};
 pub use document_view::{
     DiskNotice, DocumentEvent, DocumentView, MatchTarget, SplitLayout, ViewMode, ViewState,
 };

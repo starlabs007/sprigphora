@@ -84,6 +84,8 @@ sprig-document.workspace = true
 sprig-git.workspace = true
 # Gutter marks (G-4, TDD §9.6).
 sprig-diff.workspace = true
+# Columns of wide chars in the diff view (CJK, emoji).
+unicode-width.workspace = true
 futures-channel.workspace = true
 ropey.workspace = true
 serde_json.workspace = true

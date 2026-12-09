@@ -20,7 +20,7 @@ use sprig_ui::{
     FileWatcher, Git, GitGroup, GitMessage, GitOff, GitPanel, GitPanelEvent, GitRow, SidebarPanel,
     WorkspaceView, actions::ShowGitPanel, layout,
 };
-use sprig_workspace::{FsEvent, read_session};
+use sprig_workspace::{DiffTarget, FsEvent, read_session};
 use tempfile::TempDir;
 
 use crate::{
@@ -223,6 +223,18 @@ impl Flow {
         })
     }
 
+    /// The diff tabs: file and target, in tab bar order.
+    fn diff_tabs(&self, cx: &TestAppContext) -> Vec<(PathBuf, DiffTarget)> {
+        cx.read(|cx| {
+            self.view
+                .read(cx)
+                .tab_diffs(cx)
+                .iter()
+                .map(|d| (d.read(cx).path().to_path_buf(), d.read(cx).target()))
+                .collect()
+        })
+    }
+
     fn keys(&self, keys: &str, cx: &mut TestAppContext) {
         cx.simulate_keystrokes(self.handle, keys);
         self.draw(cx);
@@ -369,22 +381,33 @@ fn a_status_change_updates_in_place_and_keeps_the_selection(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn a_click_and_enter_open_the_file_of_the_row(cx: &mut TestAppContext) {
+fn a_click_and_enter_open_the_diff_of_the_row(cx: &mut TestAppContext) {
     let flow = open(cx);
     flow.show(cx);
     let panel = flow.panel(cx);
     let events = flow.panel_events(cx);
-    // Until the diff view (M3-06), a file row opens the file. The event
-    // names the group of the row: the same file is in Staged Changes and
-    // in Changes.
+    // A file row opens its diff (M3-06). The event names the group of the
+    // row: the same file is in Staged Changes and in Changes, and each
+    // group opens its own diff tab.
     let staged = flow.row_of("M guide.md docs", cx);
     flow.click_row(staged, cx);
-    assert_eq!(flow.tab_paths(cx), [flow.root.join("docs/guide.md")]);
+    let path = flow.root.join("docs/guide.md");
+    assert_eq!(
+        flow.diff_tabs(cx),
+        [(path.clone(), DiffTarget::HeadToIndex)]
+    );
+    assert!(flow.tab_paths(cx).is_empty());
     assert_eq!(cx.read(|cx| panel.read(cx).selected()), Some(staged));
     let changed = flow.rows(cx).iter().rposition(|r| r == "M guide.md docs");
     flow.show(cx);
     flow.click_row(changed.unwrap(), cx);
-    let path = flow.root.join("docs/guide.md");
+    assert_eq!(
+        flow.diff_tabs(cx),
+        [
+            (path.clone(), DiffTarget::HeadToIndex),
+            (path.clone(), DiffTarget::IndexToWorkingTree)
+        ]
+    );
     assert_eq!(
         *events.borrow(),
         [
@@ -399,15 +422,16 @@ fn a_click_and_enter_open_the_file_of_the_row(cx: &mut TestAppContext) {
         ]
     );
 
-    // A deleted file has nothing to open, and no button.
+    // A deleted file opens its diff (the old text), but it has no file to
+    // open: no button.
     flow.show(cx);
     let gone = flow.row_of("D gone.md", cx);
     flow.click_row(gone, cx);
-    assert_eq!(flow.tab_paths(cx).len(), 1);
+    assert_eq!(flow.diff_tabs(cx).len(), 3);
     assert!(!flow.shows("git-open-file", cx));
     panel.update(cx, |panel, cx| panel.open_file(gone, cx));
     flow.draw(cx);
-    assert_eq!(events.borrow().len(), 2);
+    assert_eq!(events.borrow().len(), 3);
 
     // The button of the selected row opens the file, and only that: the
     // click does not reach the row.
@@ -415,25 +439,30 @@ fn a_click_and_enter_open_the_file_of_the_row(cx: &mut TestAppContext) {
     panel.update(cx, |panel, cx| panel.select(conflict, cx));
     flow.draw(cx);
     flow.click("git-open-file", cx);
-    assert_eq!(
-        flow.tab_paths(cx),
-        [flow.root.join("docs/guide.md"), flow.root.join("merge.md")]
-    );
+    assert_eq!(flow.tab_paths(cx), [flow.root.join("merge.md")]);
     assert_eq!(
         events.borrow().last(),
         Some(&GitPanelEvent::OpenFile(flow.root.join("merge.md")))
     );
-    assert_eq!(events.borrow().len(), 3);
+    assert_eq!(events.borrow().len(), 4);
 
-    // ⏎ on a file row opens it too.
+    // A click on a conflict opens the file (no diff in M3).
+    flow.show(cx);
+    let conflict = flow.row_of("! merge.md", cx);
+    flow.click_row(conflict, cx);
+    assert_eq!(flow.tab_paths(cx), [flow.root.join("merge.md")]);
+    assert_eq!(flow.diff_tabs(cx).len(), 3);
+
+    // ⏎ on a file row opens its diff too: an untracked file against the
+    // index (all lines added).
     flow.show(cx);
     let untracked = flow.row_of("U new.md docs/deep", cx);
     panel.update(cx, |panel, cx| panel.select(untracked, cx));
     flow.keys("enter", cx);
-    assert!(
-        flow.tab_paths(cx)
-            .contains(&flow.root.join("docs/deep/new.md"))
-    );
+    assert!(flow.diff_tabs(cx).contains(&(
+        flow.root.join("docs/deep/new.md"),
+        DiffTarget::IndexToWorkingTree
+    )));
 }
 
 #[gpui::test]

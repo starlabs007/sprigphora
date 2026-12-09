@@ -140,7 +140,7 @@ release. Do the "Before release" part before each release.
 | --- | --- | --- |
 | 9.10 | In a repo with a conflict, a staged file that is changed again, a deleted file and an untracked file, press ⌃⇧G. | The sidebar shows the Git panel; the list has the focus. The section shows the repo name and branch. Groups Merge Conflicts, Staged Changes, Changes, Untracked, each with a count; the staged file is in Staged Changes and in Changes. Names have the badge color; the letters are at the right edge. |
 | 9.11 | Press ↓ ↑, then ← two times, then →. | The selection moves; ← goes to the section title, then collapses it; → expands it. |
-| 9.12 | Click a file row; then hover another row and click its file button. | Each file opens in a tab (the diff view comes in M3-06). The deleted file opens nothing. |
+| 9.12 | Click a file row; then hover another row and click its file button. | The row opens a diff tab; the file button opens the file in a tab. The deleted file opens a diff with an empty right side. |
 | 9.13 | Select a row, then run `git add` on another file in Terminal. | The list changes within a moment; the selected row stays selected. |
 | 9.14 | Set `"git": {"path": "/nope"}` in the settings. | The panel shows "Git features are off." with the reason and an Open Settings button. Remove the setting: the list comes back. |
 | 9.15 | Open a folder that is not in a repo and show the Git panel. | "No git repository." |
@@ -156,6 +156,17 @@ release. Do the "Before release" part before each release.
 | 9.20 | Save, then run `git add` on the file in Terminal. | The marks go; the text does not move left. |
 | 9.21 | Open an untracked file, and a file of a folder that is not a repo, in a split mode. | No strip and no marks. |
 | 9.22 | Open a tracked 5 MB file with many changes; type at the top. | Typing is as smooth as with no changes. |
+
+### Diff view (G-7, G-8, G-10, #126)
+
+Real git, real menus and a real display only: the rest of the diff view is in `sprigphora/src/diff_view_tests.rs` and the diff goldens.
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 9.23 | In a real repo, change a tracked file and stage a part of it (`git add -p`). In the Git panel, click the file in Staged Changes, then in Changes. Then run `git add` on the file in Terminal. | Two diff tabs, "staged" and "unstaged", with the real git versions. After `git add`, within a moment the "unstaged" tab shows "No changes." and the "staged" tab shows all changes. |
+| 9.24 | With a diff tab active, use View ▸ Toggle Diff Layout; with a document tab active, use File ▸ Compare with HEAD. | The menu item shows ⌘E and toggles the layout; Compare with HEAD opens a "HEAD" diff tab. In a document tab View ▸ Toggle Diff Layout is disabled. |
+| 9.25 | Open the diff of a tracked 5 MB file with many changes. Scroll fast up and down, and left and right with a trackpad. | The scroll is smooth (no visible frame drops). |
+| 9.26 | Add a long line of Chinese or Japanese text to a tracked file; open its diff and scroll to the right end. | While it scrolls, a horizontal scrollbar shows at the bottom. The scroll stops when the end of the line reaches the right edge. |
 
 ## Before release
 

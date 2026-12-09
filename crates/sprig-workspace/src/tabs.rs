@@ -9,6 +9,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use serde::{Deserialize, Serialize};
+
 /// How many closed tabs ⌘⇧T can reopen, per window (#47 Q4).
 pub const MAX_CLOSED_TABS: usize = 10;
 
@@ -32,6 +34,51 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TabId(u64);
 
+/// A version of a file that a diff tab shows (G-10).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum DiffSide {
+    /// The file in the `HEAD` commit.
+    Head,
+    /// The file in the index (staged).
+    Index,
+    /// The file in the working tree: the buffer text if a tab has the file
+    /// open with unsaved changes, else the file on disk.
+    WorkingTree,
+}
+
+/// The two versions that a diff tab compares (G-10, TDD §9.5). The first
+/// side is the old one (left, `-`), the second the new one (right, `+`).
+/// The session file keeps it (snake case, for example
+/// `"index_to_working_tree"`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffTarget {
+    /// Unstaged changes: the index against the working tree.
+    IndexToWorkingTree,
+    /// Staged changes: `HEAD` against the index.
+    HeadToIndex,
+    /// All changes since the last commit: `HEAD` against the working tree.
+    HeadToWorkingTree,
+}
+
+impl DiffTarget {
+    /// The old side (left, `-`).
+    pub fn old_side(self) -> DiffSide {
+        match self {
+            DiffTarget::IndexToWorkingTree => DiffSide::Index,
+            DiffTarget::HeadToIndex | DiffTarget::HeadToWorkingTree => DiffSide::Head,
+        }
+    }
+
+    /// The new side (right, `+`).
+    pub fn new_side(self) -> DiffSide {
+        match self {
+            DiffTarget::HeadToIndex => DiffSide::Index,
+            DiffTarget::IndexToWorkingTree | DiffTarget::HeadToWorkingTree => DiffSide::WorkingTree,
+        }
+    }
+}
+
 /// One open tab.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Tab {
@@ -39,6 +86,17 @@ pub struct Tab {
     pub id: TabId,
     /// The file of the tab. `None` for an untitled document (⌘N).
     pub path: Option<PathBuf>,
+    /// `Some` for a diff tab (G-7, G-8): the versions of [`path`](Self::path)
+    /// that it compares. A diff tab is read-only and has no document.
+    pub diff: Option<DiffTarget>,
+}
+
+impl Tab {
+    /// The file of a document tab: `None` for a diff tab and for an
+    /// untitled document.
+    pub fn document_path(&self) -> Option<&Path> {
+        self.path.as_deref().filter(|_| self.diff.is_none())
+    }
 }
 
 /// Tab state of a workspace (TDD §8.1). v1.1 (W-2, W-3) puts a list of
@@ -66,9 +124,9 @@ impl WorkspaceState {
         self.tabs.get(self.active?)
     }
 
-    /// The file of the active tab, if it has one.
+    /// The file of the active tab, if it is a document tab with a file.
     pub fn active_file(&self) -> Option<&Path> {
-        self.active_tab()?.path.as_deref()
+        self.active_tab()?.document_path()
     }
 
     /// The index of the tab with `id`.
@@ -76,12 +134,13 @@ impl WorkspaceState {
         self.tabs.iter().position(|tab| tab.id == id)
     }
 
-    /// The tab that shows the file at `path`, if one does.
+    /// The document tab that shows the file at `path`, if one does. Diff
+    /// tabs do not count.
     pub fn find_path(&self, path: &Path) -> Option<&Tab> {
         let shows = |same: fn(&Path, &Path) -> bool| {
             self.tabs
                 .iter()
-                .find(|tab| tab.path.as_deref().is_some_and(|p| same(p, path)))
+                .find(|tab| tab.document_path().is_some_and(|p| same(p, path)))
         };
         // The same path first: two tabs can show one file (see Save As).
         shows(|a, b| a == b).or_else(|| shows(same_file))
@@ -98,13 +157,38 @@ impl WorkspaceState {
         (self.insert(Some(path)), true)
     }
 
-    /// Open a new tab after the active tab and make it active. `None` for
-    /// an untitled document.
+    /// The diff tab of the file at `path` with `target`, if one is open.
+    pub fn find_diff(&self, path: &Path, target: DiffTarget) -> Option<&Tab> {
+        let shows = |same: fn(&Path, &Path) -> bool| {
+            self.tabs.iter().find(|tab| {
+                tab.diff == Some(target) && tab.path.as_deref().is_some_and(|p| same(p, path))
+            })
+        };
+        shows(|a, b| a == b).or_else(|| shows(same_file))
+    }
+
+    /// Open the diff of the file at `path` with `target`. If a tab shows
+    /// it already, that tab becomes active; else a new tab opens after the
+    /// active tab. Returns the tab and whether it is new.
+    pub fn open_diff(&mut self, path: PathBuf, target: DiffTarget) -> (TabId, bool) {
+        if let Some(id) = self.find_diff(&path, target).map(|tab| tab.id) {
+            self.activate(id);
+            return (id, false);
+        }
+        (self.insert_tab(Some(path), Some(target)), true)
+    }
+
+    /// Open a new document tab after the active tab and make it active.
+    /// `None` for an untitled document.
     pub fn insert(&mut self, path: Option<PathBuf>) -> TabId {
+        self.insert_tab(path, None)
+    }
+
+    fn insert_tab(&mut self, path: Option<PathBuf>, diff: Option<DiffTarget>) -> TabId {
         let id = TabId(self.next_id);
         self.next_id += 1;
         let ix = self.active.map_or(self.tabs.len(), |active| active + 1);
-        self.tabs.insert(ix, Tab { id, path });
+        self.tabs.insert(ix, Tab { id, path, diff });
         self.active = Some(ix);
         id
     }
@@ -246,6 +330,32 @@ pub fn tab_details(paths: &[Option<&Path>]) -> Vec<Option<String>> {
     details
 }
 
+/// [`tab_details`] for the tab bar. Document tabs and the diff tabs of each
+/// target have other titles ("a.md staged"): only tabs of one kind
+/// and target can show the same title, so each such group tells its names
+/// apart. Two diff tabs of one file with other targets get no detail.
+pub fn tab_bar_details(tabs: &[Tab]) -> Vec<Option<String>> {
+    let mut kinds: Vec<Option<DiffTarget>> = Vec::new();
+    for tab in tabs {
+        if !kinds.contains(&tab.diff) {
+            kinds.push(tab.diff);
+        }
+    }
+    let mut details = vec![None; tabs.len()];
+    for kind in kinds {
+        let paths: Vec<Option<&Path>> = tabs
+            .iter()
+            .map(|t| t.path.as_deref().filter(|_| t.diff == kind))
+            .collect();
+        for (detail, found) in details.iter_mut().zip(tab_details(&paths)) {
+            if found.is_some() {
+                *detail = found;
+            }
+        }
+    }
+    details
+}
+
 /// The folder names of `dir`, from the top.
 fn folder_names(dir: Option<&Path>) -> Vec<String> {
     dir.map(|dir| {
@@ -342,6 +452,61 @@ mod tests {
         empty.activate_previous();
         empty.activate_number(MAX_TAB_NUMBER);
         assert_eq!(empty.active_index(), None);
+    }
+
+    #[test]
+    fn diff_tabs_are_apart_from_document_tabs() {
+        let mut state = state(&["a"]);
+        let a = state.tabs()[0].id;
+        let (diff, new) = state.open_diff("a".into(), DiffTarget::IndexToWorkingTree);
+        assert!(new);
+        assert_ne!(diff, a);
+        // A diff tab has no document: the active file is `None`, and
+        // opening the file goes to its document tab.
+        assert_eq!(state.active_file(), None);
+        assert_eq!(state.open_file("a".into()), (a, false));
+        // The same target goes to the open diff tab; another target opens
+        // a new tab.
+        assert_eq!(
+            state.open_diff("a".into(), DiffTarget::IndexToWorkingTree),
+            (diff, false)
+        );
+        let (staged, new) = state.open_diff("a".into(), DiffTarget::HeadToIndex);
+        assert!(new);
+        assert_ne!(staged, diff);
+        assert_eq!(state.tabs().len(), 3);
+        // With no document tab of the file, a new one opens.
+        state.close(a);
+        assert!(state.open_file("a".into()).1);
+    }
+
+    #[test]
+    fn tab_bar_details_compare_only_tabs_with_the_same_title() {
+        let mut state = state(&["docs/a.md", "notes/a.md"]);
+        state.open_diff("docs/a.md".into(), DiffTarget::IndexToWorkingTree);
+        state.open_diff("docs/a.md".into(), DiffTarget::HeadToIndex);
+        let details = tab_bar_details(state.tabs());
+        // The two documents have the same name; the two diff tabs have
+        // other targets, so other titles: no detail.
+        assert_eq!(
+            details,
+            [Some("docs".into()), Some("notes".into()), None, None]
+        );
+        // Two diff tabs with one target and the same name: a detail.
+        state.open_diff("notes/a.md".into(), DiffTarget::HeadToIndex);
+        let details = tab_bar_details(state.tabs());
+        assert_eq!(details[2], None);
+        assert_eq!(details[3], Some("docs".into()));
+        assert_eq!(details[4], Some("notes".into()));
+    }
+
+    #[test]
+    fn diff_targets_have_old_and_new_sides() {
+        use DiffSide::*;
+        let sides = |t: DiffTarget| (t.old_side(), t.new_side());
+        assert_eq!(sides(DiffTarget::IndexToWorkingTree), (Index, WorkingTree));
+        assert_eq!(sides(DiffTarget::HeadToIndex), (Head, Index));
+        assert_eq!(sides(DiffTarget::HeadToWorkingTree), (Head, WorkingTree));
     }
 
     #[test]

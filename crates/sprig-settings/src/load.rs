@@ -157,7 +157,7 @@ fn char_column(text: &str, line: usize, byte_column: usize) -> usize {
 mod tests {
     use super::*;
     use crate::{
-        Appearance, BYTES_PER_MB, DEFAULT_EDITOR_FONT_SIZE, DefaultMode, ModeSwitch,
+        Appearance, BYTES_PER_MB, DEFAULT_EDITOR_FONT_SIZE, DefaultMode, DiffLayout, ModeSwitch,
         OpenOutsideWorkspace,
     };
 
@@ -246,6 +246,25 @@ mod tests {
             OpenOutsideWorkspace::ParentFolder
         );
         let err = parse_value(r#""folder""#).unwrap_err();
+        assert!(
+            matches!(err, SettingsError::Invalid { line: 1, .. }),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn diff_layout_values() {
+        let parse_layout = |value: &str| {
+            parse(&format!(r#"{{ "diff": {{ "layout": {value} }} }}"#))
+                .map(|loaded| loaded.settings.diff.layout)
+        };
+        assert_eq!(Settings::default().diff.layout, DiffLayout::SideBySide);
+        assert_eq!(
+            parse_layout(r#""side_by_side""#).unwrap(),
+            DiffLayout::SideBySide
+        );
+        assert_eq!(parse_layout(r#""inline""#).unwrap(), DiffLayout::Inline);
+        let err = parse_layout(r#""columns""#).unwrap_err();
         assert!(
             matches!(err, SettingsError::Invalid { line: 1, .. }),
             "{err:?}"

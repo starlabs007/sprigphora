@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.56 (Gutter marks §9.6, #125) |
+| Status | Draft v0.57 (Diff view §9.5, #126) |
 | Date | 2026-12-08 |
 | Based on | `docs/PRD.md` v0.22 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1575,9 +1575,11 @@ and the status bar read from it.
   the selection keeps its place. Keys as in the Search panel: ↑ ↓, ← to
   the section title then collapse, → expand, ⏎ opens. A click or ⏎ on a
   file row asks for the diff of that file and group
-  (`GitPanelEvent::OpenDiff`, Q1); until M3-06 the window opens the file.
-  The row button (Lucide `file-text`, on hover and on the selected row)
-  opens the file. A deleted file opens nothing until the diff view.
+  (`GitPanelEvent::OpenDiff`, Q1), and the window opens a diff tab
+  (§9.5): Staged Changes → HEAD ↔ Index; Changes and Untracked → Index ↔
+  Working Tree (a deleted file too); Merge Conflicts → the file. The row
+  button (Lucide `file-text`, on hover and on the selected row) opens the
+  file.
   Messages in place of the list: "Looking for git…" while the app looks
   for git, the `GitOff` reason with an Open Settings button, "No git
   repository." (the store notifies when its search for repositories
@@ -1663,6 +1665,79 @@ also start a status, so a long build runs a status about each 260 ms
   uses gpui `uniform_list` and stays fast on big files (P-4).
 - Targets in v1.0: working tree vs. index, index vs. HEAD, working tree vs.
   HEAD. "Working tree" means the buffer text if the file is open and dirty.
+
+Diff tab (M3-06, #126, `sprig-ui/src/diff_view.rs`):
+
+- A tab kind of its own: `Tab.diff = Some(DiffTarget)`. A file can have a
+  document tab and diff tabs at the same time; `find_path` and the file
+  commands skip diff tabs. Read only: the view has no editor and writes
+  nothing (F-11). The tab shows a compare icon (Lucide `git-compare`), the file name and
+  a dim word for the target: "staged" (HEAD ↔ Index), "unstaged" (Index ↔
+  Working Tree), "HEAD" (HEAD ↔ Working Tree). The versions show in the
+  tooltip (with the path), the breadcrumb ("name (Old ↔ New)") and the
+  header, so the tab stays short. The tab bar adds a
+  folder detail only between tabs with the same title: documents with
+  the same name, or diff tabs with the same name and target
+  (`tab_bar_details`).
+- Opens from the Git panel (§9.4) and from File ▸ Compare with HEAD (the
+  file of the active document tab, working tree ↔ HEAD). A second open of
+  the same file and target goes to the tab that is open.
+- Layout: the `diff.layout` setting (`side_by_side` or `inline`) is the
+  layout of a new tab. The two header buttons and the
+  `ToggleDiffLayout` action (⌘E and View ▸ Toggle Diff Layout while a
+  diff tab is active: key context `DiffTab` on the window, so also with
+  the focus in the sidebar; a diff tab has no view modes) change only
+  that tab; the top line stays at the top (`DiffModel::row_in`). The header button `file-text` opens the
+  file.
+- Sides: the working tree is the text of a dirty tab of the file (a
+  `Rope` clone; the string is made on the background executor), else the
+  disk. HEAD and index come from `GitBackend::blob`. A missing side is
+  empty (an untracked file, a deleted file). A side over `DIFF_MAX_MB`
+  (20, the search limit) shows "too large"; a side with a NUL byte shows
+  "binary"; equal sides show "No changes."; an empty file with no other
+  version shows "New empty file." or "Empty file deleted."; a file
+  outside a repository shows "No git repository.". The old diff stays until the new one is
+  ready, so the view does not flash.
+- Rows: one `uniform_list` with a fixed row height (`DIFF_LINE_HEIGHT_EM`
+  of the editor font), no wrap. Old and new line numbers (two columns
+  inline, one per side side by side). A tab shows as `DIFF_TAB_WIDTH`
+  spaces; a line shows its first `DIFF_MAX_SHOWN_LINE_CHARS` chars.
+  Horizontal scroll moves all text columns together, up to the end of
+  the widest line, with a horizontal overlay scrollbar (gpui-base
+  `ScrollbarHandle` on `TextScroll`; it shows while the text scrolls, as
+  the vertical one). The widest line: the model keeps the
+  `DIFF_WIDTH_SAMPLE_LINES` (16) lines with the most columns
+  (`unicode-width`: CJK and emoji count two, tabs, the marker); the view
+  lays them out with the text system and takes the widest, once per diff,
+  font and size. The limit is computed from the width of the rows when
+  they get their bounds (prepaint, before the rows are laid out), so a
+  resize or a new diff uses the width of the same frame. Columns alone are not enough: CJK in a fallback font is
+  about 1 em, two columns of SF Mono 1.2 em (300 chars overshot by about
+  840 pt). The scroll is clamped again after a layout change, a new diff,
+  a zoom or a new width. Colors: the `diff.*` theme keys.
+- "No newline at end of file" marker on the last line of the side that has
+  no final newline, only when that line is in a hunk (as git).
+- Updates: an edit in a tab of the file diffs again after
+  `DIFF_UPDATE_DEBOUNCE` (= `GUTTER_DIFF_DEBOUNCE`, 300 ms); a save, a
+  dirty tab closed with no save and Save As at once. A watcher event for
+  the file (no dirty tab), a new repository status (`Arc` compare) and
+  `GitStoreEvent::BaseChanged` of the file's repository load again.
+- Session: `TabSession.diff = {target, layout}` (optional, so version 1
+  files still load). ⌘⇧T reopens a closed diff tab with its target and
+  layout.
+
+Measured scroll cost (P-4, `sprig-ui/examples/diff_timing.rs`, release,
+the 5.1 MB text of §9.6 (100,000 lines, one change in 20), a window of
+1,100 × 760 pt, a scroll of 60 rows per frame, so each frame shows only
+new rows, 200 frames):
+
+| Layout | Rows | Median frame | Worst frame |
+| --- | --- | --- | --- |
+| Side by side | 101,667 | 1.62 ms | 2.32 ms |
+| Inline | 103,334 | 1.23 ms | 1.74 ms |
+
+Goal: a frame under 8.3 ms (120 Hz). Open (read, diff on the background
+executor, first frame, widest-line layout): 524 ms.
 
 ### 9.6 Gutter marks (G-4)
 

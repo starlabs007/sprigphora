@@ -184,6 +184,27 @@ const _: () =
 /// status bar.
 pub const MIN_WINDOW_HEIGHT: f32 = TITLE_BAR_HEIGHT + MIN_CONTENT_HEIGHT + STATUS_BAR_HEIGHT;
 
+/// Diff view (G-7, G-8): height of the bar above the rows, as the tab bar.
+pub const DIFF_HEADER_HEIGHT: f32 = TAB_BAR_HEIGHT;
+
+/// Diff view: row height as a multiple of the font size. All rows have
+/// this one height, so the view can use `uniform_list` (TDD §9.5).
+pub const DIFF_LINE_HEIGHT_EM: f32 = 1.5;
+
+/// Diff view: padding left and right of a line number column and of the
+/// text.
+pub const DIFF_CELL_PADDING_X: f32 = 6.;
+
+/// Diff view: width of the line between the two sides (side by side).
+pub const DIFF_DIVIDER_WIDTH: f32 = 1.;
+
+/// Diff view: padding around a message (no changes, binary).
+pub const DIFF_MESSAGE_PADDING: f32 = 16.;
+
+/// Diff view: space before the "No newline at end of file" marker, in
+/// chars of the editor font.
+pub const DIFF_NO_NEWLINE_GAP_CHARS: usize = 2;
+
 #[cfg(test)]
 mod tests {
     use super::*;
