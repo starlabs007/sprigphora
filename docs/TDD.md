@@ -2,8 +2,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.59 (No git status for events in ignored folders §9.4, #132) |
-| Date | 2026-12-08 |
+| Status | Draft v0.60 (Compare in the disk-change bar §8.3, §9.5, #127) |
+| Date | 2026-12-09 |
 | Based on | `docs/PRD.md` v0.22 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
@@ -939,14 +939,23 @@ makes on a network volume (README).
    line) and the top lines of the panes at the same line numbers
    (clamped). Reload does not change the file (F-11).
 5. If the document is dirty: show a bar in the tab: "This file changed on
-   disk. Reload / Keep Mine". Reload asks "Discard your changes to
+   disk. Compare / Reload / Keep Mine". Reload asks "Discard your changes to
    <name>?" (Discard, Cancel), because the reload drops the unsaved
    changes and clears the undo history. It is not the F-6 guard: its Save
    would overwrite the change on disk and then show the save-conflict
    alert (owner choice on #54). Keep Mine records the changed file as the
    known `DiskState`, so a later save overwrites it with no alert, and
-   more events for the same change show no bar. Compare (source diff of
-   disk vs. buffer, §9.5) is added in M3 (#54 Q1).
+   more events for the same change show no bar. Compare (M3-07, #127)
+   opens a diff tab (§9.5) of the file on disk (left) and the tab text
+   (right), target `DiskToWorkingTree`. It needs no git repository. The
+   bar stays until Reload or Keep Mine. The diff tab follows a new change
+   on disk (watcher event) and an edit in the tab (debounce); after Reload
+   or a save its two sides are equal ("No changes."). Both sides are
+   decoded text, so the diff does not show other line endings, a BOM or
+   another encoding on disk: when these differ from the tab, a warning
+   line under the header names both ("Line endings or encoding differ. On
+   disk: CRLF, UTF-8. In the editor: LF, UTF-8."). Compare only reads
+   (F-11).
 6. If the file was deleted (or moved away): show "This file was deleted on
    disk. Save creates it again." The tab name is struck through. Keep the
    buffer. Save (⌘S, and the title bar Save button, which shows for a
@@ -1698,7 +1707,9 @@ Before #132, a long build ran a status about each 260 ms (100 ms debounce
 - Rows have one fixed height (no soft wrap in the diff view), so the view
   uses gpui `uniform_list` and stays fast on big files (P-4).
 - Targets in v1.0: working tree vs. index, index vs. HEAD, working tree vs.
-  HEAD. "Working tree" means the buffer text if the file is open and dirty.
+  HEAD, and disk vs. working tree (Compare in the disk-change bar, §8.3).
+  "Working tree" means the buffer text if the file is open and dirty;
+  "disk" (`DiffSide::Disk`) is always the file on disk.
 
 Diff tab (M3-06, #126, `sprig-ui/src/diff_view.rs`):
 
@@ -1707,15 +1718,18 @@ Diff tab (M3-06, #126, `sprig-ui/src/diff_view.rs`):
   commands skip diff tabs. Read only: the view has no editor and writes
   nothing (F-11). The tab shows a compare icon (Lucide `git-compare`), the file name and
   a dim word for the target: "staged" (HEAD ↔ Index), "unstaged" (Index ↔
-  Working Tree), "HEAD" (HEAD ↔ Working Tree). The versions show in the
+  Working Tree), "HEAD" (HEAD ↔ Working Tree), "disk" (Disk ↔ Editor: the
+  working tree of Compare is named "Editor"). The versions show in the
   tooltip (with the path), the breadcrumb ("name (Old ↔ New)") and the
   header, so the tab stays short. The tab bar adds a
   folder detail only between tabs with the same title: documents with
   the same name, or diff tabs with the same name and target
   (`tab_bar_details`).
 - Opens from the Git panel (§9.4) and from File ▸ Compare with HEAD (the
-  file of the active document tab, working tree ↔ HEAD). A second open of
-  the same file and target goes to the tab that is open.
+  file of the active document tab, working tree ↔ HEAD), and from Compare
+  in the disk-change bar (§8.3). A second open of the same file and target
+  goes to the tab that is open. A new tab of a dirty file gets the buffer
+  in `DiffView::new`, so its first load shows the buffer with no debounce.
 - Layout: the `diff.layout` setting (`side_by_side` or `inline`) is the
   layout of a new tab. The two header buttons and the
   `ToggleDiffLayout` action (⌘E and View ▸ Toggle Diff Layout while a
@@ -1725,7 +1739,9 @@ Diff tab (M3-06, #126, `sprig-ui/src/diff_view.rs`):
   file.
 - Sides: the working tree is the text of a dirty tab of the file (a
   `Rope` clone; the string is made on the background executor), else the
-  disk. HEAD and index come from `GitBackend::blob`. A missing side is
+  disk. HEAD and index come from `GitBackend::blob`. A target with no git
+  side (`DiffTarget::uses_git`: Compare) loads with no repository and
+  ignores the git store. A missing side is
   empty (an untracked file, a deleted file). A side over `DIFF_MAX_MB`
   (20, the search limit) shows "too large"; a side with a NUL byte shows
   "binary"; equal sides show "No changes."; an empty file with no other
@@ -1754,10 +1770,14 @@ Diff tab (M3-06, #126, `sprig-ui/src/diff_view.rs`):
 - Updates: an edit in a tab of the file diffs again after
   `DIFF_UPDATE_DEBOUNCE` (= `GUTTER_DIFF_DEBOUNCE`, 300 ms); a save, a
   dirty tab closed with no save and Save As at once. A watcher event for
-  the file (no dirty tab), a new repository status (`Arc` compare) and
+  the file (no dirty tab, or always for a `Disk` side), a new repository status (`Arc` compare) and
   `GitStoreEvent::BaseChanged` of the file's repository load again.
 - Session: `TabSession.diff = {target, layout}` (optional, so version 1
-  files still load). ⌘⇧T reopens a closed diff tab with its target and
+  files still load). A Compare tab is not kept (`DiffTarget::in_session`):
+  its right side is unsaved text, which the session does not keep. When it
+  is the active tab, the next kept tab is the active one in the session,
+  else the kept tab before it. A closed Compare tab does not go on the
+  ⌘⇧T stack either. ⌘⇧T reopens a closed diff tab with its target and
   layout.
 
 Measured scroll cost (P-4, `sprig-ui/examples/diff_timing.rs`, release,

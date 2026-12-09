@@ -166,6 +166,7 @@ fn main() {
                         path,
                         DiffTarget::IndexToWorkingTree,
                         DiffLayout::SideBySide,
+                        None,
                         store,
                         cx,
                     )

@@ -224,6 +224,26 @@ pub struct EditorView {
     pub scroll_y: f64,
 }
 
+/// The name of `line_ending`, as the status bar shows it.
+pub fn line_ending_label(line_ending: LineEnding) -> &'static str {
+    match line_ending {
+        LineEnding::Lf => strings::LINE_ENDING_LF,
+        LineEnding::CrLf => strings::LINE_ENDING_CRLF,
+        LineEnding::Mixed => strings::LINE_ENDING_MIXED,
+    }
+}
+
+/// The name of an encoding, as the status bar shows it: `encoding` is the
+/// WHATWG name of a file that is not UTF-8, else `None`; `bom` is a UTF-8
+/// byte order mark.
+pub fn encoding_label(bom: bool, encoding: Option<&str>) -> String {
+    match encoding {
+        Some(name) => name.to_owned(),
+        None if bom => strings::ENCODING_UTF8_BOM.to_owned(),
+        None => strings::ENCODING_UTF8.to_owned(),
+    }
+}
+
 /// Where a search result opens a document (S-4, TDD §8.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatchTarget {
@@ -259,6 +279,12 @@ pub enum DocumentEvent {
     /// The text changed: an edit, or a reload of the file. Workspace search
     /// searches the file again (S-3).
     TextChanged,
+    /// Compare in the disk-change bar (F-5): open the diff of the file on
+    /// disk and the text of the tab.
+    CompareWithDisk {
+        /// The file.
+        path: PathBuf,
+    },
     /// Save As gave the document a new path.
     PathChanged {
         /// The path before, `None` for an untitled document.
@@ -755,21 +781,19 @@ impl DocumentView {
 
     /// The line endings of the file, as the status bar shows them.
     pub fn line_ending_label(&self) -> Option<&'static str> {
-        Some(match self.document.as_ref()?.format().line_ending {
-            LineEnding::Lf => strings::LINE_ENDING_LF,
-            LineEnding::CrLf => strings::LINE_ENDING_CRLF,
-            LineEnding::Mixed => strings::LINE_ENDING_MIXED,
-        })
+        Some(line_ending_label(
+            self.document.as_ref()?.format().line_ending,
+        ))
     }
 
     /// The encoding of the file, as the status bar shows it.
     pub fn encoding_label(&self) -> Option<String> {
         let document = self.document.as_ref()?;
-        Some(match document.read_only() {
-            Some(ReadOnlyReason::Encoding(name)) => name.to_string(),
-            _ if document.format().bom => strings::ENCODING_UTF8_BOM.to_string(),
-            _ => strings::ENCODING_UTF8.to_string(),
-        })
+        let encoding = match document.read_only() {
+            Some(ReadOnlyReason::Encoding(name)) => Some(name),
+            _ => None,
+        };
+        Some(encoding_label(document.format().bom, encoding))
     }
 
     /// Let the document ask the window about other tabs (Save As).
@@ -1151,6 +1175,14 @@ impl DocumentView {
                 }
             });
         }));
+    }
+
+    /// Compare in the disk bar (F-5): the window opens a diff of the file
+    /// on disk and the text of the tab. The bar stays.
+    pub fn compare_with_disk(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.path().map(Path::to_path_buf) {
+            cx.emit(DocumentEvent::CompareWithDisk { path });
+        }
     }
 
     /// Keep Mine (F-5): keep the text in the tab. The changed file becomes
@@ -2528,7 +2560,7 @@ impl DocumentView {
     }
 
     /// The bar for a change of the file on disk (F-5, TDD §8.3): changed
-    /// with unsaved changes (Reload, Keep Mine), or deleted.
+    /// with unsaved changes (Compare, Reload, Keep Mine), or deleted.
     fn render_disk_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let notice = self.disk_notice?;
         let theme = cx.theme();
@@ -2551,6 +2583,14 @@ impl DocumentView {
             DiskNotice::Deleted => bar.child(message(strings::DELETED_ON_DISK_BAR)),
             DiskNotice::Changed(_) => bar
                 .child(message(strings::CHANGED_ON_DISK_BAR))
+                .child(
+                    Button::new("disk-compare")
+                        .debug_selector(|| "disk-compare".into())
+                        .small()
+                        .ghost()
+                        .label(strings::COMPARE_WITH_DISK)
+                        .on_click(cx.listener(|this, _, _, cx| this.compare_with_disk(cx))),
+                )
                 .child(
                     Button::new("disk-reload")
                         .debug_selector(|| "disk-reload".into())

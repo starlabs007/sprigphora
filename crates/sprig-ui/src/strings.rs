@@ -376,6 +376,20 @@ pub const DISCARD_CHANGES_DETAIL: &str = "The file opens from disk again. You ca
 pub const DISCARD: &str = "Discard";
 /// Bar button: keep the text in the tab; a save overwrites the file.
 pub const KEEP_MINE: &str = "Keep Mine";
+/// Bar button: open a diff of the file on disk and the text in the tab.
+pub const COMPARE_WITH_DISK: &str = "Compare";
+/// Compare (F-5): the file on disk has other line endings or another
+/// encoding than the tab text, which the diff of the decoded text does
+/// not show. `disk` and `editor` are "line endings, encoding" each.
+pub fn compare_format_differs(disk: &str, editor: &str) -> String {
+    format!("Line endings or encoding differ. On disk: {disk}. In the editor: {editor}.")
+}
+
+/// The line endings and the encoding of one side, for
+/// [`compare_format_differs`].
+pub fn text_format(line_ending: &str, encoding: &str) -> String {
+    format!("{line_ending}, {encoding}")
+}
 /// Bar in a tab whose file was deleted or moved away (TDD §8.3 step 6).
 /// The title bar Save button shows for it.
 pub const DELETED_ON_DISK_BAR: &str = "This file was deleted on disk. Save creates it again.";
@@ -725,6 +739,10 @@ pub const DIFF_SIDE_HEAD: &str = "HEAD";
 pub const DIFF_SIDE_INDEX: &str = "Index";
 /// Diff view: the file in the working tree.
 pub const DIFF_SIDE_WORKING_TREE: &str = "Working Tree";
+/// Diff view (Compare, F-5): the file on disk.
+pub const DIFF_SIDE_DISK: &str = "Disk";
+/// Diff view (Compare, F-5): the text in the tab, with unsaved changes.
+pub const DIFF_SIDE_EDITOR: &str = "Editor";
 /// Diff view: the layout button with two columns (G-7).
 pub const DIFF_SIDE_BY_SIDE: &str = "Side by Side";
 /// Diff view: the layout button with one column (G-8).
@@ -765,6 +783,8 @@ pub const DIFF_TAB_STAGED: &str = "staged";
 pub const DIFF_TAB_UNSTAGED: &str = "unstaged";
 /// Diff tab in the tab bar, after the file name: HEAD ↔ Working Tree.
 pub const DIFF_TAB_HEAD: &str = "HEAD";
+/// Diff tab in the tab bar, after the file name: Disk ↔ Editor (F-5).
+pub const DIFF_TAB_DISK: &str = "disk";
 
 /// The dim text after the name of a diff tab: its short target word, and
 /// the folder detail when other tabs show the same title.
