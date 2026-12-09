@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.60 (Compare in the disk-change bar §8.3, §9.5, #127) |
+| Status | Draft v0.61 (M3 close-out: F-11 flow 9 §13.3, P-7 in the app §9.4, #128) |
 | Date | 2026-12-09 |
-| Based on | `docs/PRD.md` v0.22 |
+| Based on | `docs/PRD.md` v0.23 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -1638,6 +1638,25 @@ The UI-thread time includes the drop of an old status of the same size
 and the badge lookups of 60 rows. The nested-repository walk takes 58 ms
 (background). Goal: UI-thread time < 2 ms.
 
+P-7 in the app (#128): each status job ends with an info log line
+`git status done ms=… ui_us=… entries=…` (`ms`: git, the compare and the
+marks on the background executor; `ui_us`: the update on the UI thread;
+no `entries` when the status did not change). Release app, Apple silicon,
+macOS 26, git 2.54, the repository of `scripts/make-p7-repo.sh` (100,000
+files in 100 folders, one commit; the same shape as the example above),
+Git panel shown:
+
+| Case | `ms` (background) | `ui_us` (UI thread) |
+| --- | --- | --- |
+| First status, 100 changed files | 175 | 14 |
+| One more changed file (5 times) | 180–199 | 20–26 |
+| `touch` of a file (no change) | 194 | 0 |
+| 10,000 files changed in a burst (11 jobs, 985 → 10,000 entries) | 196–295 | 21–303 |
+
+All UI-thread times are under 0.31 ms (goal < 2 ms), so a refresh does
+not drop frames (P-7). Smoke steps 9.30 and 9.31 check the frame rate
+counter and P-8 after a refresh by hand.
+
 Ignore rules (#132), same repository with a `.gitignore` at the root (8
 rules) and in each of the 100 folders (3 rules): reading the rules takes
 72 ms (background). The ignore check of a full watch batch
@@ -2500,7 +2519,9 @@ Example flows (one test each, at minimum):
 6. Mode cycle ⌘E, swap ⌥⌘E, divider drag and reset.
 7. Scroll sync both ways.
 8. Quick Open, workspace search stream and open at match.
-9. Git panel: stage, unstage, commit, branch switch (fake backend).
+9. Git: status, badges, Git panel, gutter marks, diffs (M3, real git on
+   a temp repository in the F-11 test, fake backend elsewhere); stage,
+   unstage, commit, branch switch (M4).
 10. Session restore: quit → start → same tabs, modes, cursors.
 
 ### 13.3 F-11 tests (no passive edits)
@@ -2527,7 +2548,18 @@ The corpus, property and edit locality tests are in
 them). The save flows (flow 2, no write without edit, the disk change
 alert, Save As) are in `crates/sprigphora/src/save_flow_tests.rs`.
 The UI-level test is in `crates/sprigphora/src/f11_e2e_tests.rs` (macOS
-job): flows 1–8 and 10 on a copy of the corpus; flow 9 joins in M3. Flow 8
+job): flows 1–10 on a copy of the corpus in a temp git repository (one
+commit; `.gitattributes` `* -text`, so a user's `core.autocrlf` does not
+change the index), with the real git CLI found as the app finds it.
+Flow 9 (#128, read part): after flows 2–5 the scratch file differs from
+the commit, so it has the `M` badge and is the only row of the Git panel;
+no corpus file has a badge; the status bar branch is `main`; a click on
+the row opens its Index ↔ Working Tree diff; the scratch file has gutter
+marks and `bom-crlf.md` none; File ▸ Compare with HEAD on `bom-crlf.md`
+shows "No changes." (BOM and CRLF through `cat-file` and decode). At the
+end of flow 9 the git index has the same bytes and modification time as
+before the app started (`GIT_OPTIONAL_LOCKS=0`, §10.3). M4 adds stage,
+unstage, commit and branch switch. Flow 8
 (#109): Quick Open activates the tab of a corpus file; a search for "Last
 line" streams in (running and no results before the panel takes them,
 then one match in each of the 7 "Round trip" files); the result in
@@ -2617,7 +2649,11 @@ motion and Increase contrast, push and pull with SSH and HTTPS remotes,
 first start on a Mac without Command Line Tools, typing latency (P-2) on an
 M1 and an Intel Mac. M2 adds search in a real repo with `node_modules/`, a
 `git checkout` during a search, ⌘⇧F and ⌘B on a real keyboard, and the
-VoiceOver labels of the Search panel. The steps, expected results and
+VoiceOver labels of the Search panel. M3 adds `git checkout`, `git add`
+and `git commit` in Terminal while the app is open, a bad `git.path`, the
+Git panel keys and VoiceOver label, gutter marks and diffs in a real repo,
+a submodule, the dark theme, and P-7 and P-8 on the 100,000-file
+repository of `scripts/make-p7-repo.sh` (§9.4). The steps, expected results and
 results are in `docs/smoke-checklist.md`.
 
 ### 13.8 CI (GitHub Actions)
@@ -2708,6 +2744,6 @@ These choices were accepted on 2026-12-03.
 | M0 | Workspace setup, CI, `cargo-deny`. App shell, tree, Read and Split modes, settings, two themes. **Spikes:** C-2 highlight path (done, S-01), `Input` line-ending behavior (done, S-02, C-7), gutter hook (done, S-03, C-8), find/replace options (done, S-04, C-9), language count (done, S-05, C-4), autolinks (done, S-06, C-10), screenshot capture (done, S-07, C-11), idle CPU (done, S-08, C-12). |
 | M1 | Document load/save with F-11 tests, tabs, Quick Open, Source mode (E-1a), M-7 highlighting, code fences, highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), watcher and reload, unsaved-changes guard (F-6, C-13), settings tab and default view mode (K-1, K-2), large files (§11.4), session restore and recent items (F-7), open files (F-1) and the `.app` bundle (F-2), remote images in the preview (M-5, `sprig-images`). Close-out (#60): minimum macOS 14, F-11 UI-level test (§13.3), spot checks P-1, P-3, P-8 (start-up misses → #100, v1.0), manual smoke checklist (§13.7). |
 | M2 | Workspace search: engine (`sprig-search`, C-14), Search panel, open at match and current results (§8.4). Close-out (#109): F-11 flow 8 (§13.3), P-6 in the app (§8.4) and P-8 after a search (§11.3) met, manual smoke checklist M2 part (§13.7). |
-| M3 | `CliGitBackend` reads, status, badges, gutter, source diff views. |
+| M3 | `CliGitBackend` reads (§10), status, badges and the Git panel (§9.4), gutter marks (§9.6), source diff views and Compare in the disk-change bar (§9.5, §8.3), no status for events in ignored folders (#132), frame rate counter (#140). Close-out (#128): F-11 flow 9 read part (§13.3), P-7 in the app (§9.4), manual smoke checklist M3 part (§13.7). |
 | M4 | Git writes, progress, errors. |
 | v1.0 | Benchmarks against §8.1, accessibility pass, manual checklist, tagged source release. |

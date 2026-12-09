@@ -2,8 +2,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.22 (branch in the status bar only, #123) |
-| Date | 2026-12-08 |
+| Status | Draft v0.23 (M3 milestone content, #128) |
+| Date | 2026-12-09 |
 | License | MIT (public, free, open source) |
 | Platform | macOS 14 Sonoma or later (Apple silicon and Intel) |
 | Stack | Rust, gpui, gpui-component |
@@ -479,7 +479,7 @@ The architecture, the crate layout and the design rules are in
 | M0 Foundation | Repo setup, CI, app shell in the Markforge style: window, title bar, one workspace, file tree, Read and Split modes, settings, built-in light/dark. Spikes: inline Markdown styles (M-7) in gpui-component `Input`, and the other spikes in TDD §16. |
 | M1 Editor core | Tabs, Quick Open, Source mode (E-1a), Markdown source highlighting (M-7), code fence highlighting, syntax highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), live reload, the unsaved-changes guard (F-6), settings in a tab and the default view mode (K-1, K-2), large files (§8.1 P-3: Source mode and a notice), session restore, recent items (F-7), open files from ⌘O, drops, Finder, the Dock and the command line (F-1), the `.app` bundle with document types (F-2), remote images in the preview (M-5), no-passive-edit tests (F-11) with an end-to-end test of the M1 flows, the manual smoke checklist. Minimum macOS 14. |
 | M2 Search | Workspace search in the workspace of the window (S-1 to S-4): results that stream in and stay current, open at a match, and the end-to-end test of the search flow (F-11). Search across workspaces (S-6) is v1.1. |
-| M3 Git read | Status, badges, gutter marks, side-by-side and inline source diff. |
+| M3 Git read | Status, badges, the Git panel, gutter marks, side-by-side and inline source diff, Compare (disk ↔ buffer) in the bar of F-5, the end-to-end test of the git read flow (F-11), and P-7 on a 100,000-file repository. |
 | M4 Git write | Stage/unstage, discard, commit, branches, fetch/pull/push. |
 | v1.0 | Performance pass against §8.1 (first: start-up P-1 and a large file opened at start-up P-3, #100), accessibility pass, tagged source release with build steps. (Signed `.dmg` and Homebrew cask when a Developer ID is active.) |
 | v1.1 | Live mode (E-5, E-6, see risk R-1), Mermaid (§7.6), outline (§7.7), minimap (§7.8), multiple workspaces, user themes, rendered diff, blame, history, command palette, and the other v1.1 items in §7. |

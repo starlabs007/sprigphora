@@ -1,11 +1,14 @@
-//! F-11 end-to-end test (issues #60, #109; TDD §13.3 "UI level"): one gpui
-//! test runs flows 1–8 and 10 of TDD §13.2 on a copy of the round-trip
-//! corpus (`fixtures/roundtrip/`). The corpus files are only opened, shown
-//! in each mode, scrolled, searched, opened at a match and restored, never
-//! edited. At the end every corpus file must have the same bytes as the
-//! source fixture and the same modification time as after the copy. The
-//! edits of flows 2–5 go to a scratch file next to the corpus. Flow 9 (git)
-//! joins in M3.
+//! F-11 end-to-end test (issues #60, #109, #128; TDD §13.3 "UI level"): one
+//! gpui test runs flows 1–10 of TDD §13.2 on a copy of the round-trip
+//! corpus (`fixtures/roundtrip/`) in a real git repository, with the real
+//! git CLI (as the app runs it). The corpus files are only opened, shown
+//! in each mode, scrolled, searched, opened at a match, diffed and
+//! restored, never edited. At the end every corpus file must have the same
+//! bytes as the source fixture and the same modification time as after the
+//! copy, and the git index must be the same. The edits of flows 2–5 go to
+//! a scratch file next to the corpus. Flow 9 is the read part of the Git
+//! flow (status, badges, Git panel, gutter marks, diffs); M4 adds stage,
+//! unstage, commit and branch switch.
 //!
 //! The test compares the full bytes, not a hash: that is a stronger check
 //! with the same result.
@@ -13,7 +16,9 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Command,
     sync::Arc,
+    time::SystemTime,
 };
 
 use gpui::{
@@ -22,14 +27,19 @@ use gpui::{
 };
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
+use sprig_git::{CliGitBackend, FindOptions, find_git};
 use sprig_test_support::FakeWatcher;
 use sprig_ui::{
-    DiskNotice, DocumentView, SearchPanel, SearchStatus, SplitLayout, ViewMode, WorkspaceView,
+    Badge, DiffContent, DiskNotice, DocumentView, Git, SearchPanel, SearchStatus, SplitLayout,
+    ViewMode, WorkspaceView,
+    actions::{CompareWithHead, ShowGitPanel},
     document_view::SCROLL_DRIVER_HOLD,
+    git_gutter::{GUTTER_DIFF_DEBOUNCE, GitGutter},
+    layout,
     search_panel::{ResultRow, SEARCH_DEBOUNCE, SEARCH_RESULTS_INTERVAL},
     strings,
 };
-use sprig_workspace::FsEvent;
+use sprig_workspace::{DiffTarget, FsEvent};
 use tempfile::TempDir;
 
 use crate::{
@@ -72,8 +82,26 @@ const SEARCH_FILES: [&str; 7] = [
     "no-final-newline.md",
 ];
 /// The result that flow 8 opens at its match: BOM and CRLF, so the match
-/// offsets go through both.
+/// offsets go through both. Flow 9 diffs it against `HEAD` too.
 const MATCH_FILE: &str = "bom-crlf.md";
+/// The branch of the test repository.
+const BRANCH: &str = "main";
+/// Git attributes of the test repository: no line ending conversion, so a
+/// user's `core.autocrlf` cannot change the corpus in the index (as the
+/// `.gitattributes` of this repository does for `fixtures/roundtrip/`).
+const GIT_ATTRIBUTES: &str = "* -text\n";
+/// Fixed author, committer and time of the test commit, and no system
+/// config: the same repository on each machine (as `sprig-git` tests).
+const GIT_ENV: &[(&str, &str)] = &[
+    ("GIT_AUTHOR_NAME", "Test"),
+    ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
+    ("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z"),
+    ("GIT_COMMITTER_NAME", "Test"),
+    ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+    ("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("LC_ALL", "C"),
+];
 
 /// The source corpus in the repository.
 fn corpus_source() -> PathBuf {
@@ -89,12 +117,14 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// The workspace folder (canonical), with the corpus copy and the scratch
-/// files, and the session file.
+/// The workspace folder (canonical), a git repository with the corpus copy
+/// and the scratch files in one commit, and the session file.
 struct Setup {
     _dir: TempDir,
     root: PathBuf,
     session: PathBuf,
+    /// The home folder of the setup git commands: no user config.
+    home: PathBuf,
 }
 
 impl Setup {
@@ -104,11 +134,43 @@ impl Setup {
         copy_tree(&corpus_source(), &root.join(CORPUS));
         fs::write(root.join(NOTES), NOTES_TEXT).unwrap();
         fs::write(root.join(LONG), long_text()).unwrap();
-        Setup {
+        fs::write(root.join(".gitattributes"), GIT_ATTRIBUTES).unwrap();
+        let home = dir.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let setup = Setup {
             root: fs::canonicalize(&root).unwrap(),
             session: dir.path().join("support").join("session.json"),
+            home,
             _dir: dir,
-        }
+        };
+        setup.git(&["init", "--quiet"]);
+        setup.git(&["add", "--all"]);
+        setup.git(&["commit", "--quiet", "--message", "Corpus"]);
+        setup
+    }
+
+    /// Run the git on `PATH` in the workspace (setup only: the app runs its
+    /// own commands).
+    fn git(&self, args: &[&str]) {
+        let status = Command::new("git")
+            .current_dir(&self.root)
+            .envs(GIT_ENV.iter().copied())
+            .env("HOME", &self.home)
+            .args(["-c", &format!("init.defaultBranch={BRANCH}")])
+            .args(["-c", "commit.gpgSign=false"])
+            .args(args)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// The bytes and modification time of the git index.
+    fn index_state(&self) -> (Vec<u8>, SystemTime) {
+        let index = self.root.join(".git").join("index");
+        (
+            fs::read(&index).unwrap(),
+            fs::metadata(&index).unwrap().modified().unwrap(),
+        )
     }
 
     fn corpus(&self) -> PathBuf {
@@ -144,9 +206,13 @@ fn start(setup: &Setup, cx: &mut TestAppContext) -> App {
         default_settings: None,
         session: Some(setup.session.clone()),
     };
+    // The real git, as `main` finds it (`init_system_git`), but before the
+    // window opens: the test does not wait for the search.
+    let git = find_git(&FindOptions::new(None)).expect("git is installed");
     cx.update(|cx| {
         init_with(paths, cx);
         cx.set_global(sprig_ui::FileWatcher(Arc::new(watcher.clone())));
+        cx.set_global(Git(Arc::new(CliGitBackend::new(git))));
         session::restore(cx);
         if cx.windows().is_empty() {
             open_workspace_window(None, cx);
@@ -360,6 +426,89 @@ impl App {
             let bar = document.read(cx).find_bar()?;
             Some(bar.read(cx).query().text.clone())
         })
+    }
+}
+
+impl App {
+    /// Draw until the git store has no job (real git runs on the
+    /// background executor).
+    fn wait_for_git(&self, cx: &mut TestAppContext) {
+        let store = cx.read(|cx| self.view.read(cx).git().clone());
+        for _ in 0..MAX_WAIT_STEPS {
+            self.draw(cx);
+            let idle = cx.read(|cx| {
+                let store = store.read(cx);
+                !store.is_busy() && !store.is_discovering()
+            });
+            if idle {
+                return;
+            }
+            std::thread::sleep(WAIT_STEP);
+        }
+        panic!("git did not end");
+    }
+
+    fn badge(&self, path: &Path, cx: &TestAppContext) -> Option<Badge> {
+        cx.read(|cx| self.view.read(cx).git().read(cx).badge(path))
+    }
+
+    /// The rows of the Git panel, as their text.
+    fn git_rows(&self, cx: &TestAppContext) -> Vec<String> {
+        cx.read(|cx| {
+            let panel = self.view.read(cx).git_panel().read(cx);
+            (0..panel.rows().len())
+                .filter_map(|ix| panel.row_text(ix))
+                .collect()
+        })
+    }
+
+    /// Click the row at `ix` of the Git panel list (not scrolled).
+    fn click_git_row(&self, ix: usize, cx: &mut TestAppContext) {
+        let mut visual = self.visual(cx);
+        let list = visual.debug_bounds("git-list").expect("the list shows");
+        let y = list.origin.y + px(layout::GIT_ROW_HEIGHT * (ix as f32 + 0.5));
+        let x = list.origin.x + px(layout::GIT_FILE_INDENT + layout::BAR_PADDING_X + 1.);
+        visual.simulate_click(point(x, y), Modifiers::none());
+        self.draw(cx);
+    }
+
+    /// The diff view of the active tab, after its load.
+    fn active_diff_content(&self, cx: &mut TestAppContext) -> (DiffTarget, DiffContent) {
+        let diff = cx
+            .read(|cx| self.view.read(cx).diff().cloned())
+            .expect("a diff tab is active");
+        for _ in 0..MAX_WAIT_STEPS {
+            self.draw(cx);
+            if !diff.read_with(cx, |d, _| {
+                d.is_loading() || matches!(d.content(), DiffContent::Loading)
+            }) {
+                break;
+            }
+            std::thread::sleep(WAIT_STEP);
+        }
+        diff.read_with(cx, |d, _| (d.target(), d.content().clone()))
+    }
+
+    /// The gutter of the active document.
+    fn gutter(&self, cx: &TestAppContext) -> Entity<GitGutter> {
+        let document = self.document(cx);
+        cx.read(|cx| document.read(cx).git_gutter().cloned())
+            .expect("the document has the git store")
+    }
+
+    /// Move the clock past the gutter debounce and draw until `done` holds
+    /// for the gutter of the active document.
+    fn wait_for_gutter(&self, done: impl Fn(&GitGutter) -> bool, cx: &mut TestAppContext) {
+        let gutter = self.gutter(cx);
+        for _ in 0..MAX_WAIT_STEPS {
+            cx.executor().advance_clock(GUTTER_DIFF_DEBOUNCE);
+            self.draw(cx);
+            if cx.read(|cx| done(gutter.read(cx))) {
+                return;
+            }
+            std::thread::sleep(WAIT_STEP);
+        }
+        panic!("the gutter did not update");
     }
 }
 
@@ -696,6 +845,80 @@ fn set_modes_for_restore(
     states
 }
 
+/// Flow 9 (read part, M3): the status of the real repository shows as
+/// badges and in the Git panel; a click on a row opens its diff; the
+/// gutter shows marks for the changed file and none for a corpus file; a
+/// corpus file (BOM and CRLF) diffs against `HEAD` with no changes. git
+/// writes nothing: not the corpus, and not the index (F-11, TDD §10.3).
+fn flow_9_git(setup: &Setup, app: &App, cx: &mut TestAppContext) {
+    let index = setup.index_state();
+    // Flows 2–5 saved the scratch file: it differs from the commit.
+    assert_ne!(fs::read_to_string(setup.notes()).unwrap(), NOTES_TEXT);
+    app.send(vec![FsEvent::Modified(setup.notes())], cx);
+    app.wait_for_git(cx);
+
+    // Badges: the scratch file only. The branch shows.
+    assert_eq!(app.badge(&setup.notes(), cx), Some(Badge::Modified));
+    for relative in setup.corpus_files() {
+        assert_eq!(app.badge(&setup.corpus().join(&relative), cx), None);
+    }
+    let branch = cx.read(|cx| {
+        let git = app.view.read(cx).git().read(cx);
+        git.branch(None).map(sprig_ui::git_store::branch_name_text)
+    });
+    assert_eq!(branch.as_deref(), Some(BRANCH));
+
+    // The Git panel lists the scratch file; a click opens its diff.
+    cx.dispatch_action(app.handle, ShowGitPanel);
+    app.draw(cx);
+    let row = format!("M {NOTES}");
+    let rows = app.git_rows(cx);
+    let ix = rows
+        .iter()
+        .position(|r| *r == row)
+        .unwrap_or_else(|| panic!("no row {row:?} in {rows:?}"));
+    assert!(
+        rows.iter().all(|r| !r.contains(".md ") || r == &row),
+        "no corpus file in the panel: {rows:?}"
+    );
+    app.click_git_row(ix, cx);
+    let (target, content) = app.active_diff_content(cx);
+    assert_eq!(target, DiffTarget::IndexToWorkingTree);
+    let DiffContent::Diff(model) = content else {
+        panic!("a diff of {NOTES}, not {content:?}");
+    };
+    assert_eq!(model.old_line(0), "line0");
+
+    // Gutter marks: the scratch file has some, a corpus file none.
+    app.open(setup.notes(), cx);
+    if !app.mode(cx).shows_editor() {
+        app.keys("cmd-e", cx);
+    }
+    app.wait_for_gutter(|gutter| !gutter.marks().is_empty(), cx);
+    let corpus_file = setup.corpus().join(MATCH_FILE);
+    app.open(corpus_file.clone(), cx);
+    if !app.mode(cx).shows_editor() {
+        app.keys("cmd-e", cx);
+    }
+    app.wait_for_gutter(|gutter| gutter.diffs_applied() > 0, cx);
+    assert!(app.gutter(cx).read_with(cx, |g, _| g.marks().is_empty()));
+
+    // File ▸ Compare with HEAD on the BOM and CRLF file: no changes.
+    cx.dispatch_action(app.handle, CompareWithHead);
+    app.draw(cx);
+    let (target, content) = app.active_diff_content(cx);
+    assert_eq!(target, DiffTarget::HeadToWorkingTree);
+    assert!(
+        matches!(content, DiffContent::NoChanges),
+        "{MATCH_FILE} has no changes, not {content:?}"
+    );
+
+    // One more status job, then the index is as before (F-11).
+    app.send(vec![FsEvent::Modified(corpus_file)], cx);
+    app.wait_for_git(cx);
+    assert_eq!(setup.index_state(), index, "git status wrote the index");
+}
+
 /// Every corpus file has the bytes of its source fixture.
 fn assert_corpus_matches_source(setup: &Setup) {
     let source = corpus_source();
@@ -728,10 +951,11 @@ fn flows_on_the_corpus_never_change_a_corpus_file(cx: &mut TestAppContext) {
     flow_6_modes(&setup, &app, cx);
     flow_7_scroll_sync(&app, cx);
     flow_8_search(&setup, &app, cx);
+    flow_9_git(&setup, &app, cx);
     assert_eq!(
         disk_state(&setup.corpus()),
         before,
-        "flows 1–8 wrote no corpus file"
+        "flows 1–9 wrote no corpus file"
     );
 
     // Flow 10: quit → start gives the same tabs and modes.
