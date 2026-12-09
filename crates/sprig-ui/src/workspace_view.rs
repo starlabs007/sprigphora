@@ -782,6 +782,10 @@ impl WorkspaceView {
             DocumentEvent::OpenFile { path, anchor } => {
                 self.open_file(path.clone(), anchor.clone(), cx);
             }
+            // Compare in the disk bar (F-5): the disk against the tab text.
+            DocumentEvent::CompareWithDisk { path } => {
+                self.open_diff(path.clone(), DiffTarget::DiskToWorkingTree, cx);
+            }
             // A save of `settings.json` applies it at once (K-1). The watch
             // of the store would see it too, a little later.
             DocumentEvent::Saved { path } => {
@@ -927,11 +931,9 @@ impl WorkspaceView {
         let zoom = self.zoom;
         let buffer = self.dirty_text(&path, cx);
         let diff = cx.new(|cx| {
-            let mut diff = DiffView::new(path, target, layout, git, cx);
+            // The first load reads the buffer, with no debounce.
+            let mut diff = DiffView::new(path, target, layout, buffer, git, cx);
             diff.set_zoom(zoom, cx);
-            if buffer.is_some() {
-                diff.set_buffer(buffer, cx);
-            }
             diff
         });
         cx.subscribe(&diff, Self::on_diff_event).detach();
@@ -1678,6 +1680,10 @@ impl WorkspaceView {
         let path = tab.path.clone()?;
         if let Some(diff) = self.diffs.get(&tab.id) {
             let diff = diff.read(cx);
+            // A Compare tab (F-5) shows unsaved text: not kept.
+            if !diff.target().in_session() {
+                return None;
+            }
             return Some(session::diff_tab_session(
                 path,
                 diff.target(),

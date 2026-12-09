@@ -44,6 +44,8 @@ pub enum DiffSide {
     /// The file in the working tree: the buffer text if a tab has the file
     /// open with unsaved changes, else the file on disk.
     WorkingTree,
+    /// The file on disk, also when a tab has unsaved changes (F-5).
+    Disk,
 }
 
 /// The two versions that a diff tab compares (G-10, TDD §9.5). The first
@@ -59,6 +61,9 @@ pub enum DiffTarget {
     HeadToIndex,
     /// All changes since the last commit: `HEAD` against the working tree.
     HeadToWorkingTree,
+    /// Compare in the disk-change bar (F-5): the file on disk against the
+    /// text of its tab. Needs no repository.
+    DiskToWorkingTree,
 }
 
 impl DiffTarget {
@@ -67,6 +72,7 @@ impl DiffTarget {
         match self {
             DiffTarget::IndexToWorkingTree => DiffSide::Index,
             DiffTarget::HeadToIndex | DiffTarget::HeadToWorkingTree => DiffSide::Head,
+            DiffTarget::DiskToWorkingTree => DiffSide::Disk,
         }
     }
 
@@ -74,8 +80,24 @@ impl DiffTarget {
     pub fn new_side(self) -> DiffSide {
         match self {
             DiffTarget::HeadToIndex => DiffSide::Index,
-            DiffTarget::IndexToWorkingTree | DiffTarget::HeadToWorkingTree => DiffSide::WorkingTree,
+            DiffTarget::IndexToWorkingTree
+            | DiffTarget::HeadToWorkingTree
+            | DiffTarget::DiskToWorkingTree => DiffSide::WorkingTree,
         }
+    }
+
+    /// Whether a side is a git version (`HEAD` or the index): then the
+    /// file must be in a repository.
+    pub fn uses_git(self) -> bool {
+        [self.old_side(), self.new_side()]
+            .iter()
+            .any(|side| matches!(side, DiffSide::Head | DiffSide::Index))
+    }
+
+    /// Whether the session keeps a tab of this target. A Compare tab shows
+    /// unsaved text, which the session does not keep.
+    pub fn in_session(self) -> bool {
+        self != DiffTarget::DiskToWorkingTree
     }
 }
 
@@ -507,6 +529,10 @@ mod tests {
         assert_eq!(sides(DiffTarget::IndexToWorkingTree), (Index, WorkingTree));
         assert_eq!(sides(DiffTarget::HeadToIndex), (Head, Index));
         assert_eq!(sides(DiffTarget::HeadToWorkingTree), (Head, WorkingTree));
+        assert_eq!(sides(DiffTarget::DiskToWorkingTree), (Disk, WorkingTree));
+        assert!(DiffTarget::HeadToIndex.uses_git());
+        assert!(!DiffTarget::DiskToWorkingTree.uses_git());
+        assert!(!DiffTarget::DiskToWorkingTree.in_session());
     }
 
     #[test]

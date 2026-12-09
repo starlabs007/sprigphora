@@ -4,7 +4,7 @@
 //! [`DiffView`] reads both versions ([`DiffSide`]) on the background
 //! executor: `HEAD` and the index with `git cat-file`, the working tree from
 //! the buffer of a tab with unsaved changes ([`DiffView::set_buffer`]) or
-//! else from disk. Then it computes the line diff, the rows of both
+//! else from disk, and the disk side of Compare (F-5) from disk. Then it computes the line diff, the rows of both
 //! layouts and the word diffs ([`DiffModel`]), also on the background
 //! executor.
 //!
@@ -486,6 +486,7 @@ impl SideSource {
             DiffSide::Head => self.read_blob(BlobRev::Head),
             DiffSide::Index => self.read_blob(BlobRev::Index),
             DiffSide::WorkingTree => self.read_working_tree(),
+            DiffSide::Disk => self.read_disk(),
         }
     }
 
@@ -513,6 +514,11 @@ impl SideSource {
                 SideText::Text(buffer.to_string())
             });
         }
+        self.read_disk()
+    }
+
+    /// The file on disk, also when a tab has unsaved changes.
+    fn read_disk(&self) -> Result<SideText, ReadError> {
         let failed = |err: io::Error| {
             tracing::warn!(path = %self.path.display(), "diff view: {err}");
             ReadError::Failed(err.to_string())
@@ -673,12 +679,14 @@ impl Focusable for DiffView {
 }
 
 impl DiffView {
-    /// A diff tab of `path` with `target` and `layout`. The versions are
-    /// read at once.
+    /// A diff tab of `path` with `target` and `layout`. `buffer` is the
+    /// text of a tab of the file with unsaved changes (see
+    /// [`Self::set_buffer`]). The versions are read at once.
     pub fn new(
         path: PathBuf,
         target: DiffTarget,
         layout: DiffLayout,
+        buffer: Option<Rope>,
         store: Entity<GitStore>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -688,6 +696,7 @@ impl DiffView {
             // The index or HEAD can change with an equal status (#138).
             cx.subscribe(&store, |this, store, event: &GitStoreEvent, cx| {
                 if let GitStoreEvent::BaseChanged(id) = event
+                    && this.target.uses_git()
                     && store
                         .read(cx)
                         .file_status(&this.path)
@@ -706,7 +715,7 @@ impl DiffView {
             target,
             layout,
             store,
-            buffer: None,
+            buffer,
             read_for: None,
             content: DiffContent::Loading,
             zoom: Zoom::default(),
@@ -772,11 +781,8 @@ impl DiffView {
 
     /// The tooltip of the tab: the path and the two versions.
     pub fn tooltip(&self) -> String {
-        strings::diff_tab_title(
-            &self.path.to_string_lossy(),
-            side_name(self.target.old_side()),
-            side_name(self.target.new_side()),
-        )
+        let (old, new) = side_names(self.target);
+        strings::diff_tab_title(&self.path.to_string_lossy(), old, new)
     }
 
     /// The breadcrumb title: the file name and the two versions.
@@ -785,11 +791,8 @@ impl DiffView {
             || self.path.to_string_lossy(),
             |name| name.to_string_lossy(),
         );
-        strings::diff_tab_title(
-            &name,
-            side_name(self.target.old_side()),
-            side_name(self.target.new_side()),
-        )
+        let (old, new) = side_names(self.target);
+        strings::diff_tab_title(&name, old, new)
     }
 
     /// Show the tab in `layout` (the setting is not changed, #126 Q2).
@@ -877,9 +880,11 @@ impl DiffView {
     }
 
     /// The file changed on disk. With no buffer, the working tree is the
-    /// disk: diff again.
+    /// disk: diff again. The disk side of Compare (F-5) always reads it.
     pub fn disk_changed(&mut self, cx: &mut Context<Self>) {
-        if self.buffer.is_none() && self.target.new_side() == DiffSide::WorkingTree {
+        let reads_disk = self.target.old_side() == DiffSide::Disk
+            || (self.buffer.is_none() && self.target.new_side() == DiffSide::WorkingTree);
+        if reads_disk {
             self.reload(cx);
         }
     }
@@ -892,6 +897,10 @@ impl DiffView {
     /// The store changed: load again if the repository of the file has a
     /// new status, or was found.
     fn store_changed(&mut self, cx: &mut Context<Self>) {
+        // Compare (F-5) reads no git version.
+        if !self.target.uses_git() {
+            return;
+        }
         let status = self.store.read(cx).file_status(&self.path).map(|(_, s)| s);
         let same = match (&status, &self.read_for) {
             (Some(new), Some(old)) => Arc::ptr_eq(new, old),
@@ -919,8 +928,9 @@ impl DiffView {
         };
         self.read_for = file_status.as_ref().map(|(_, status)| status.clone());
         let repo = file_status.map(|(repo, _)| repo);
-        // Every target has a git version (HEAD or the index) as its old side.
-        if repo.is_none() {
+        // A git version (HEAD or the index) needs the repository. Compare
+        // (F-5) reads only the disk and the buffer.
+        if repo.is_none() && self.target.uses_git() {
             // Wait for the store: it notifies when it knows the repository.
             self.load_task = None;
             self.set_content(
@@ -1140,16 +1150,10 @@ impl DiffView {
             .border_color(theme.border)
             .text_sm()
             .text_color(theme.muted_foreground)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(strings::diff_sides(
-                        side_name(self.target.old_side()),
-                        side_name(self.target.new_side()),
-                    )),
-            )
+            .child(div().flex_1().min_w_0().truncate().child({
+                let (old, new) = side_names(self.target);
+                strings::diff_sides(old, new)
+            }))
             .child(layout_button(
                 "diff-side-by-side",
                 icons::DIFF_SIDE_BY_SIDE,
@@ -1196,7 +1200,19 @@ pub fn target_word(target: DiffTarget) -> &'static str {
         DiffTarget::HeadToIndex => strings::DIFF_TAB_STAGED,
         DiffTarget::IndexToWorkingTree => strings::DIFF_TAB_UNSTAGED,
         DiffTarget::HeadToWorkingTree => strings::DIFF_TAB_HEAD,
+        DiffTarget::DiskToWorkingTree => strings::DIFF_TAB_DISK,
     }
+}
+
+/// The names of the old and new versions of `target`, as the tab title and
+/// the header show them. The working tree of Compare (F-5) is the text in
+/// the editor.
+pub fn side_names(target: DiffTarget) -> (&'static str, &'static str) {
+    let new = match target {
+        DiffTarget::DiskToWorkingTree => strings::DIFF_SIDE_EDITOR,
+        _ => side_name(target.new_side()),
+    };
+    (side_name(target.old_side()), new)
 }
 
 /// The name of a version, as the tab title and the header show it.
@@ -1205,6 +1221,7 @@ pub fn side_name(side: DiffSide) -> &'static str {
         DiffSide::Head => strings::DIFF_SIDE_HEAD,
         DiffSide::Index => strings::DIFF_SIDE_INDEX,
         DiffSide::WorkingTree => strings::DIFF_SIDE_WORKING_TREE,
+        DiffSide::Disk => strings::DIFF_SIDE_DISK,
     }
 }
 
@@ -1674,5 +1691,17 @@ mod tests {
             source(None, 100).read(DiffSide::Head),
             Err(ReadError::NoRepository)
         );
+        // The disk side of Compare (F-5) reads the disk, also with a
+        // buffer, and with no repository.
+        fs::write(&path, "disk\n").unwrap();
+        let both = |buffer| {
+            let source = source(Some(buffer), 100);
+            load(&source, DiffTarget::DiskToWorkingTree, NO_WORD_LIMIT)
+        };
+        let DiffContent::Diff(model) = both("buffer\n") else {
+            panic!("a diff");
+        };
+        assert_eq!((model.old_line(0), model.new_line(0)), ("disk", "buffer"));
+        assert!(matches!(both("disk\n"), DiffContent::NoChanges));
     }
 }

@@ -3,6 +3,8 @@
 //! on disk reloads a clean tab and keeps the cursor line; a dirty tab shows
 //! a bar; our own save and a `touch` change nothing; a deleted file shows
 //! in the tab; the tree follows; files outside the workspace are watched.
+//! Compare in the bar (#127) opens a diff of the disk and the tab text; the
+//! folder has no git repository.
 
 use std::{
     fs,
@@ -15,8 +17,11 @@ use gpui::{TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_test_support::FakeWatcher;
-use sprig_ui::{DiskNotice, DocumentView, FileWatcher, WorkspaceView, strings};
-use sprig_workspace::{FsEvent, Recursion, TreeSession};
+use sprig_ui::{
+    DiffContent, DiffView, DiskNotice, DocumentView, FileWatcher, WorkspaceView,
+    diff_view::DIFF_UPDATE_DEBOUNCE, strings,
+};
+use sprig_workspace::{DiffTarget, FsEvent, Recursion, TreeSession};
 use tempfile::TempDir;
 
 use crate::app::{AppPaths, init_with, open_folders, open_workspace_window};
@@ -167,6 +172,21 @@ impl Flow {
 
     fn version(&self, cx: &TestAppContext) -> u64 {
         self.document(cx).read_with(cx, |d, _| d.version())
+    }
+
+    /// The diff view of the active tab.
+    fn diff(&self, cx: &TestAppContext) -> Entity<DiffView> {
+        cx.read(|cx| self.view.read(cx).diff().cloned())
+            .expect("a diff tab is active")
+    }
+
+    /// The first changed line of the diff of the active tab: the old (left)
+    /// and new (right) text of the first row.
+    fn diff_first_lines(&self, cx: &TestAppContext) -> (String, String) {
+        self.diff(cx).read_with(cx, |diff, _| {
+            let model = diff.model().expect("a diff shows");
+            (model.old_line(0).to_owned(), model.new_line(0).to_owned())
+        })
     }
 
     fn mtime(&self) -> SystemTime {
@@ -606,4 +626,87 @@ fn file_created_during_a_tree_restore_shows(cx: &mut TestAppContext) {
     let rows = flow.tree_rows(cx);
     assert!(rows.contains(&PathBuf::from("docs/a.md")), "{rows:?}");
     assert!(rows.contains(&PathBuf::from("docs/y.md")), "{rows:?}");
+}
+
+/// The tab has unsaved changes and the file changed on disk: the bar's
+/// Compare opens a diff of the disk (left) and the tab text (right), with
+/// no git repository. The bar stays, and nothing is written (F-11).
+#[gpui::test]
+fn compare_opens_the_diff_of_the_disk_and_the_tab(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.set_cursor(0, cx);
+    flow.type_text("mine ", cx);
+    fs::write(flow.path(), "theirs\n").unwrap();
+    let mtime = flow.mtime();
+    flow.send(vec![FsEvent::Modified(flow.path())], cx);
+    let document = flow.document(cx);
+
+    flow.click("disk-compare", cx);
+    let diff = flow.diff(cx);
+    assert_eq!(
+        diff.read_with(cx, |diff, _| diff.target()),
+        DiffTarget::DiskToWorkingTree
+    );
+    assert_eq!(
+        flow.diff_first_lines(cx),
+        ("theirs".to_owned(), "mine line0".to_owned())
+    );
+    // A second Compare shows the same tab.
+    let tabs = cx.read(|cx| flow.view.read(cx).tab_diffs(cx).len());
+    flow.open_file(flow.path(), cx);
+    flow.click("disk-compare", cx);
+    assert_eq!(cx.read(|cx| flow.view.read(cx).tab_diffs(cx).len()), tabs);
+
+    // The bar stays until Reload or Keep Mine.
+    assert!(matches!(
+        document.read_with(cx, |d, _| d.disk_notice()),
+        Some(DiskNotice::Changed(_))
+    ));
+    assert!(document.read_with(cx, |d, _| d.is_dirty()));
+    assert_eq!(flow.mtime(), mtime, "Compare does not write");
+    assert_eq!(fs::read_to_string(flow.path()).unwrap(), "theirs\n");
+    // The session does not keep the tab: its right side is unsaved text.
+    let session = cx.read(|cx| flow.view.read(cx).session(cx));
+    assert!(session.tabs.iter().all(|tab| tab.diff.is_none()));
+}
+
+/// The diff follows a second change on disk and an edit in the tab. After
+/// Reload, the two sides are the same.
+#[gpui::test]
+fn compare_follows_the_disk_and_the_tab(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.set_cursor(0, cx);
+    flow.type_text("mine ", cx);
+    fs::write(flow.path(), "theirs\n").unwrap();
+    flow.send(vec![FsEvent::Modified(flow.path())], cx);
+    flow.click("disk-compare", cx);
+    let diff = flow.diff(cx);
+
+    // A second change on disk: the left side follows.
+    fs::write(flow.path(), "theirs again\n").unwrap();
+    flow.send(vec![FsEvent::Modified(flow.path())], cx);
+    assert_eq!(
+        flow.diff_first_lines(cx),
+        ("theirs again".to_owned(), "mine line0".to_owned())
+    );
+
+    // An edit in the tab: the right side follows after the debounce.
+    flow.open_file(flow.path(), cx);
+    flow.set_cursor(0, cx);
+    flow.type_text("more ", cx);
+    cx.executor().advance_clock(DIFF_UPDATE_DEBOUNCE);
+    flow.draw(cx);
+    let new_line = diff.read_with(cx, |diff, _| {
+        diff.model().expect("a diff shows").new_line(0).to_owned()
+    });
+    assert_eq!(new_line, "more mine line0");
+
+    // Reload takes the file: disk and tab are the same.
+    flow.click("disk-reload", cx);
+    flow.answer(strings::DISCARD, cx);
+    assert!(!flow.shows("disk-bar", cx));
+    assert!(matches!(
+        diff.read_with(cx, |diff, _| diff.content().clone()),
+        DiffContent::NoChanges
+    ));
 }
