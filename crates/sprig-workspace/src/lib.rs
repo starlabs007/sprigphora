@@ -8,12 +8,14 @@
 //! and the file walk for the tree filter. M1-09 (issue #54) adds the
 //! watcher; M1-10 (issue #55) the file index for Quick Open and the
 //! visibility classes; M1-11 (issue #56) the session file; M1-23 (issue #88)
-//! the file tree state in it.
+//! the file tree state in it. M3-09 (issue #132) the ignore rules of a
+//! repository for the git store.
 
 #![forbid(unsafe_code)]
 
 mod index;
 mod notify_watcher;
+mod repo_ignore;
 mod session;
 mod sort;
 mod tabs;
@@ -26,6 +28,7 @@ mod workspace;
 
 pub use index::{FileIndex, IGNORE_FILE_NAMES, changed_targets};
 pub use notify_watcher::NotifyWatcher;
+pub use repo_ignore::{GIT_INFO_EXCLUDE, GITIGNORE_FILE_NAME, RepoIgnore, is_gitignore};
 pub use session::{
     ClosedWorkspaces, DiffSession, EditorSession, FrameState, GitRowSession, GitSession,
     MAX_RECENT_FILES, MAX_RECENT_WORKSPACES, MAX_RESTORED_FOLDERS, PreviewTop, RecentLists,

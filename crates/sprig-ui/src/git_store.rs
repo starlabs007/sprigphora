@@ -15,11 +15,19 @@
 //! background executor when a status arrives, not on each render. A status
 //! that is equal to the last one changes nothing and draws nothing (P-8).
 //!
+//! A watch event in a folder that the ignore rules of its repository
+//! ignore (for example `target/` during a build) starts no status (#132):
+//! git does not list ignored files, so the status cannot change. The rules
+//! of each repository of the workspace are read on the background
+//! executor, and read again when a `.gitignore` file or `info/exclude`
+//! changes. Until they are read, no event is skipped.
+//!
 //! The store only reads: git runs with `GIT_OPTIONAL_LOCKS=0`, so a status
 //! does not write the index (F-11, TDD §10.3).
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    ffi::OsStr,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -30,7 +38,9 @@ use sprig_git::{
     RepoId, RepoInfo, RepoStatus, find_git,
 };
 use sprig_theme::GitColor;
-use sprig_workspace::{FsEvent, GIT_DIR_NAME, find_repo_roots};
+use sprig_workspace::{
+    FsEvent, GIT_DIR_NAME, GIT_INFO_EXCLUDE, RepoIgnore, find_repo_roots, is_gitignore,
+};
 
 use crate::{settings::SettingsStore, strings};
 
@@ -381,6 +391,11 @@ struct Repo {
     job: Option<Task<()>>,
     /// A trigger came while the job ran: run once more when it ends.
     dirty: bool,
+    /// The ignore rules of the work tree (#132). `None` while they are
+    /// read: then no event is skipped.
+    ignore: Option<Arc<RepoIgnore>>,
+    /// Reads `ignore`. A new read drops (stops) the old one.
+    ignore_task: Option<Task<()>>,
 }
 
 impl Repo {
@@ -396,7 +411,17 @@ impl Repo {
             nested: Arc::default(),
             job: None,
             dirty: false,
+            ignore: None,
+            ignore_task: None,
         }
+    }
+
+    /// Whether the ignore rules ignore `path` (a folder if `is_dir`). No
+    /// rules yet: not ignored.
+    fn ignores(&self, path: &Path, is_dir: bool) -> bool {
+        self.ignore
+            .as_ref()
+            .is_some_and(|ignore| ignore.is_ignored(path, is_dir))
     }
 }
 
@@ -495,18 +520,25 @@ impl GitStore {
         let mut refresh: HashSet<RepoId> = HashSet::new();
         // Repositories whose index, `HEAD` or refs may have changed.
         let mut bases: HashSet<RepoId> = HashSet::new();
+        // Repositories whose ignore rules may have changed (#132).
+        let mut rules: HashSet<RepoId> = HashSet::new();
         let mut rediscover = false;
         for event in batch {
             if let FsEvent::Rescan(folder) = event {
+                // A folder that the rules ignore as a whole changes no
+                // status (#132).
                 let ids: Vec<RepoId> = self
                     .repos
                     .values()
                     .filter(|repo| {
                         let root = repo.info.id.root();
-                        root.starts_with(folder) || folder.starts_with(root)
+                        root.starts_with(folder)
+                            || (folder.starts_with(root) && !repo.ignores(folder, true))
                     })
                     .map(|repo| repo.info.id.clone())
                     .collect();
+                // The rescan can hide a change of a `.gitignore` file.
+                rules.extend(ids.iter().cloned());
                 bases.extend(ids.iter().cloned());
                 refresh.extend(ids);
                 rediscover |= self.in_workspace(folder);
@@ -515,6 +547,11 @@ impl GitStore {
             for path in event.paths() {
                 if let Some(id) = self.git_dir_change(path) {
                     bases.insert(id.clone());
+                    refresh.insert(id);
+                    continue;
+                }
+                if let Some(id) = self.exclude_change(path) {
+                    rules.insert(id.clone());
                     refresh.insert(id);
                     continue;
                 }
@@ -532,13 +569,36 @@ impl GitStore {
                     // Other files of a git folder (`index.lock`, logs).
                     continue;
                 }
-                if let Some(repo) = self.repo_of(path) {
-                    refresh.insert(repo.info.id.clone());
+                // An event in an ignored folder changes no status (#132).
+                // The watcher does not say whether a path is a folder, so
+                // a rule for folders only (`target/`) matches the paths
+                // below the folder, not the folder itself.
+                let Some(repo) = self.repo_of(path) else {
+                    continue;
+                };
+                // git reads the `.gitignore` of each folder that is not
+                // ignored, also when a rule matches its name: check its
+                // folder, not the file (review of #132).
+                let gitignore = is_gitignore(path);
+                let ignored = match path.parent() {
+                    Some(folder) if gitignore => repo.ignores(folder, true),
+                    _ => repo.ignores(path, false),
+                };
+                if ignored {
+                    continue;
                 }
+                let id = repo.info.id.clone();
+                if gitignore {
+                    rules.insert(id.clone());
+                }
+                refresh.insert(id);
             }
         }
         if rediscover {
             self.discover_workspace(true, cx);
+        }
+        for id in rules {
+            self.load_ignore(&id, cx);
         }
         // A change in a submodule changes the status of its parents too.
         let parents: Vec<RepoId> = refresh
@@ -616,7 +676,10 @@ impl GitStore {
     pub fn is_busy(&self) -> bool {
         self.discover_task.is_some()
             || self.outside_task.is_some()
-            || self.repos.values().any(|repo| repo.job.is_some())
+            || self
+                .repos
+                .values()
+                .any(|repo| repo.job.is_some() || repo.ignore_task.is_some())
     }
 
     /// The badge of the file at `path` (a full path).
@@ -722,6 +785,41 @@ impl GitStore {
             .map(|(repo, _)| repo.info.id.clone())
     }
 
+    /// The repository whose `info/exclude` file is at `path` (#132).
+    fn exclude_change(&self, path: &Path) -> Option<RepoId> {
+        self.repos
+            .values()
+            .find(|repo| {
+                path.strip_prefix(&repo.info.git_dir).is_ok_and(|relative| {
+                    relative.iter().eq(GIT_INFO_EXCLUDE.iter().map(OsStr::new))
+                })
+            })
+            .map(|repo| repo.info.id.clone())
+    }
+
+    /// Read the ignore rules of the repository `id` (one of the workspace:
+    /// only those get work tree events) on the background executor. Until
+    /// they are read, no event is skipped.
+    fn load_ignore(&mut self, id: &RepoId, cx: &mut Context<Self>) {
+        let Some(repo) = self.repos.get_mut(id).filter(|repo| repo.in_workspace) else {
+            return;
+        };
+        repo.ignore = None;
+        let root = id.root().to_path_buf();
+        let git_dir = repo.info.git_dir.clone();
+        let loaded = cx.background_spawn(async move { RepoIgnore::load(&root, &git_dir) });
+        let id = id.clone();
+        repo.ignore_task = Some(cx.spawn(async move |this, cx| {
+            let loaded = loaded.await;
+            let _ = this.update(cx, |this, _| {
+                if let Some(repo) = this.repos.get_mut(&id) {
+                    repo.ignore = Some(Arc::new(loaded));
+                    repo.ignore_task = None;
+                }
+            });
+        }));
+    }
+
     fn backend_changed(&mut self, cx: &mut Context<Self>) {
         // Another git, or none: all repositories are found again. A
         // discovery that runs now used the old git; with no git, nothing
@@ -788,6 +886,15 @@ impl GitStore {
             repo.in_workspace = true;
         }
         self.repos_changed(new, cx);
+        let unread: Vec<RepoId> = self
+            .repos
+            .values()
+            .filter(|repo| repo.in_workspace && repo.ignore.is_none() && repo.ignore_task.is_none())
+            .map(|repo| repo.info.id.clone())
+            .collect();
+        for id in unread {
+            self.load_ignore(&id, cx);
+        }
     }
 
     /// Find the repositories of the outside folders `folders`.
@@ -893,6 +1000,8 @@ impl GitStore {
             return;
         }
         self.jobs_started += 1;
+        // The smoke check of #132 counts these lines (`SPRIG_LOG`).
+        tracing::debug!(root = %id.root().display(), "git status");
         let id = id.clone();
         let previous = repo.status.clone().zip(Some(repo.nested.clone()));
         let status = cx.background_spawn({

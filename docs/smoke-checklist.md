@@ -133,6 +133,7 @@ release. Do the "Before release" part before each release.
 | 9.7 | Open a folder that is not in a repo. | No badges, no branch. |
 | 9.8 | Open a folder that is not a repo but has a repo in a subfolder (for example the folder above this repo). Open a file in the repo. | The files in the repo have badges and the subfolder of the repo has a dot. The status bar shows the branch of the repo. |
 | 9.9 | Open a large repo (for example this repo with `target/`), then run `cargo build` in Terminal. | Typing and scrolling stay smooth. |
+| 9.27 | Start the app with `SPRIG_LOG=sprig_ui::git_store=debug` and open this repo. In Terminal, run `cargo clean -p sprigphora`, then `cargo build`. Then edit a tracked file in another app and save it. Look at `$HOME/Library/Logs/Sprigphora/sprigphora.log` (`tail -f`). | No `git status` line comes while the clean and the build run (they write only in the ignored `target/`). After the save, one `git status` line comes (#132). |
 
 ### Git panel (G-2, #124)
 

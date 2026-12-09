@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.58 (Frame rate counter §11.3, #140) |
+| Status | Draft v0.59 (No git status for events in ignored folders §9.4, #132) |
 | Date | 2026-12-08 |
 | Based on | `docs/PRD.md` v0.22 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1517,7 +1517,32 @@ and the status bar read from it.
   parent's status lists a changed submodule (#135). In a git folder only `index`, `HEAD`, `packed-refs` and
   `refs/**` count (a write through `index.lock` is a rename onto `index`);
   other files there (`index.lock`, `logs/`) do not. A `Rescan` refreshes
-  each repository at, above or below its folder. A git folder outside the
+  each repository at, above or below its folder.
+- **Ignored folders (#132):** an event in the work tree whose path the
+  ignore rules of its repository ignore (for example `target/` during a
+  build) starts no status: git does not list ignored files. The rules are
+  the ones git uses: the `.gitignore` files of the work tree,
+  `info/exclude` of the git folder and the global excludes
+  (`sprig-workspace` `RepoIgnore`, `ignore` crate matchers). Each
+  repository of the workspace reads them on the background executor; the
+  walk does not go into ignored folders or nested repositories, and reads
+  the `.gitignore` of each folder it visits, also when a rule matches the
+  name `.gitignore` (as git does). Until they are read, no event is
+  skipped. A change of a `.gitignore` in a folder that is not ignored, or
+  of `info/exclude`, reads them again and refreshes. A
+  `Rescan` of an ignored folder refreshes nothing; another `Rescan` reads
+  the rules again. The watcher does not say whether a path is a folder, so
+  a rule for folders only (`target/`) matches the paths below the folder,
+  not the folder itself (one status too many when `target/` is made or
+  removed). Known limits: a tracked file that matches a rule (`git add
+  -f`) does not refresh on its events (#132 Q2: window focus and save
+  still refresh); a change of the global excludes file is not seen until
+  the rules are read again. Rules that are not read (only extra statuses):
+  `info/exclude` of a linked worktree (git reads it from the common git
+  folder, not `.git/worktrees/<name>`), and a `core.excludesFile` set in
+  the repository's own config (the `ignore` crate reads only the user's
+  config).
+  A git folder outside the
   workspace (a workspace inside a repository, an outside file) gets its own
   recursive watch (`WindowWatches::set_git_dirs`). The watcher drops events
   in `objects/` of a git folder, also of a submodule
@@ -1604,9 +1629,18 @@ The UI-thread time includes the drop of an old status of the same size
 and the badge lookups of 60 rows. The nested-repository walk takes 58 ms
 (background). Goal: UI-thread time < 2 ms.
 
-Known limit: events in ignored folders (a build that writes `target/`)
-also start a status, so a long build runs a status about each 260 ms
-(100 ms debounce + the status) on a repository of this size.
+Ignore rules (#132), same repository with a `.gitignore` at the root (8
+rules) and in each of the 100 folders (3 rules): reading the rules takes
+72 ms (background). The ignore check of a full watch batch
+(`MAX_BATCH_PATHS`, 200 paths) on the UI thread:
+
+| Batch of 200 paths | Ignored | UI thread |
+| --- | --- | --- |
+| Below `target/debug/build/…` | 200 | 0.32 ms |
+| Tracked files in different folders | 0 | 0.22 ms |
+
+Before #132, a long build ran a status about each 260 ms (100 ms debounce
++ the status) on a repository of this size; now it runs none.
 
 ### 9.5 Diff view (G-7, G-8, G-10)
 

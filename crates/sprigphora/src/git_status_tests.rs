@@ -595,3 +595,116 @@ fn an_outside_file_in_no_repository_shows_no_branch(cx: &mut TestAppContext) {
     assert_eq!(flow.status_branch(cx), None);
     assert!(!flow.shows("git-branch", cx));
 }
+
+/// Write `rules` to `.gitignore` at the workspace root and send its event:
+/// the store reads the rules again (#132).
+fn set_gitignore(flow: &Flow, rules: &str, cx: &mut TestAppContext) {
+    let path = flow.root.join(".gitignore");
+    fs::write(&path, rules).unwrap();
+    flow.send(vec![FsEvent::Modified(path)], cx);
+}
+
+#[gpui::test]
+fn events_only_in_ignored_folders_start_no_status(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    set_gitignore(&flow, "target/\n", cx);
+    let jobs = flow.jobs(cx);
+    flow.send(
+        vec![
+            FsEvent::Created(flow.root.join("target/debug/build/a.o")),
+            FsEvent::Modified(flow.root.join("target/debug/sprig")),
+            FsEvent::Removed(flow.root.join("target/debug/old.d")),
+            FsEvent::Rescan(flow.root.join("target/debug")),
+        ],
+        cx,
+    );
+    assert_eq!(flow.jobs(cx), jobs, "ignored paths only");
+
+    // An ignored path and a tracked path: one status.
+    flow.send(
+        vec![
+            FsEvent::Modified(flow.root.join("target/debug/sprig")),
+            FsEvent::Modified(flow.root.join("docs/guide.md")),
+        ],
+        cx,
+    );
+    assert_eq!(flow.jobs(cx), jobs + 1);
+
+    // A `.gitignore` in an ignored folder (written by `npm install`) does
+    // not count either.
+    let jobs = flow.jobs(cx);
+    flow.send(
+        vec![FsEvent::Created(flow.root.join("target/pkg/.gitignore"))],
+        cx,
+    );
+    assert_eq!(flow.jobs(cx), jobs);
+}
+
+#[gpui::test]
+fn a_changed_gitignore_refreshes_and_applies_its_rules(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let jobs = flow.jobs(cx);
+    // The new rule ignores `docs/deep/`: git no longer lists `new.md`.
+    flow.git.set_status(
+        &flow.repo,
+        status(
+            "main",
+            Some((1, 0)),
+            vec![entry(
+                "docs/guide.md",
+                modified(Change::Unmodified, Change::Modified),
+            )],
+        ),
+    );
+    set_gitignore(&flow, "deep/\n", cx);
+    assert_eq!(flow.jobs(cx), jobs + 1, "the change refreshes");
+    assert_eq!(flow.badge("docs/deep/new.md", cx), None);
+
+    let jobs = flow.jobs(cx);
+    flow.send(
+        vec![FsEvent::Modified(flow.root.join("docs/deep/new.md"))],
+        cx,
+    );
+    assert_eq!(flow.jobs(cx), jobs, "the new rule applies");
+
+    // `info/exclude` counts too, and a change to it refreshes.
+    fs::create_dir_all(flow.root.join(".git/info")).unwrap();
+    let exclude = flow.root.join(".git/info/exclude");
+    fs::write(&exclude, "*.tmp\n").unwrap();
+    flow.send(vec![FsEvent::Modified(exclude)], cx);
+    assert_eq!(flow.jobs(cx), jobs + 1);
+    let jobs = flow.jobs(cx);
+    flow.send(vec![FsEvent::Created(flow.root.join("docs/a.tmp"))], cx);
+    assert_eq!(flow.jobs(cx), jobs);
+}
+
+#[gpui::test]
+fn a_gitignore_that_matches_its_own_name_still_reloads(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    // `.*` matches `.gitignore` itself; git still reads the file.
+    set_gitignore(&flow, ".*\ntarget/\n", cx);
+    let jobs = flow.jobs(cx);
+    flow.send(vec![FsEvent::Modified(flow.root.join("target/a.o"))], cx);
+    assert_eq!(flow.jobs(cx), jobs, "the rules apply");
+
+    // The edit is not skipped: it refreshes, and the rules load again.
+    set_gitignore(&flow, ".*\n", cx);
+    assert_eq!(flow.jobs(cx), jobs + 1);
+    let jobs = flow.jobs(cx);
+    flow.send(vec![FsEvent::Modified(flow.root.join("target/a.o"))], cx);
+    assert_eq!(flow.jobs(cx), jobs + 1, "`target/` is no longer ignored");
+}
+
+#[gpui::test]
+fn a_removed_gitignore_clears_its_rules(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    set_gitignore(&flow, "target/\n", cx);
+    let path = flow.root.join(".gitignore");
+    fs::remove_file(&path).unwrap();
+    let jobs = flow.jobs(cx);
+    flow.send(vec![FsEvent::Removed(path)], cx);
+    assert_eq!(flow.jobs(cx), jobs + 1, "the removal refreshes");
+    let jobs = flow.jobs(cx);
+    flow.send(vec![FsEvent::Modified(flow.root.join("target/a.o"))], cx);
+    assert_eq!(flow.jobs(cx), jobs + 1, "`target/` is no longer ignored");
+}
