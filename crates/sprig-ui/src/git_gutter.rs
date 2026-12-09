@@ -462,7 +462,7 @@ fn read_base(
 /// `path` relative to the repository `root`. git gives the real path of
 /// the root, and the path of a tab can go through a symbolic link (#135):
 /// then the real path of the file is used.
-fn relative_path(root: &Path, path: &Path) -> Option<PathBuf> {
+pub(crate) fn relative_path(root: &Path, path: &Path) -> Option<PathBuf> {
     if let Ok(relative) = path.strip_prefix(root) {
         return Some(relative.to_path_buf());
     }

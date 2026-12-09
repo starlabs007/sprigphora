@@ -99,6 +99,9 @@ sprig_actions!(
     /// Show the Git panel and focus its list (⌃⇧G, G-2). The sidebar
     /// shows if it is hidden.
     ShowGitPanel,
+    /// Diff view: switch the layout of the active diff tab between side
+    /// by side and inline (G-7, G-8, #126 Q2).
+    ToggleDiffLayout,
     /// Search panel: move from the result list to the query field (Esc).
     FocusSearchField,
     /// Enter or exit full screen.
