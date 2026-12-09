@@ -3,8 +3,6 @@
 ## Rules
 - When working on github issues, create a feature branch off of `dev`, not `main`.
 - Workflow:
-  - Before starting work:
-    - List the files you expect to work on.
   - Upon completing work:
     - For each file:
       - Explain with one line why the file had to be changed.
