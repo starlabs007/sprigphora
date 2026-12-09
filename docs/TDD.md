@@ -1643,9 +1643,12 @@ and the status bar read from it.
   that lists the files). Keys while the list has focus (OQ-2): Space
   stages or unstages the selected file row, ⌘⌫ discards it. The Git menu
   (below) acts on the selected row while the list has focus, else on the
-  file of the active tab; an item is enabled only when that file has a
-  change it acts on (for the active tab: any badge, and the action looks
-  up the file's rows when it runs). The panel sends
+  file of the active document tab; an item is enabled only when the row,
+  or a row of the file, has its action and no write is pending for it
+  (#156 smoke 10.8: a staged file has Unstage File only; a file in Staged
+  Changes and in Changes has all three). `RepoGroups` keeps a map from
+  path to rows, made with the groups on the background executor, so the
+  check on each frame is a map lookup (P-7). The panel sends
   `GitPanelEvent::Action(FileAction)` (`sprig-ui/src/git_actions.rs`: a
   kind and the rows of one repository); the workspace view runs it. A
   staged rename gives git both paths (`PanelEntry::from`).

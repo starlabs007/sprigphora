@@ -696,7 +696,7 @@ impl WorkspaceView {
         let document = self.active_document.as_ref()?.read(cx);
         let git = self.git.read(cx);
         let (repo, relative) = git.repo_path(document.path()?)?;
-        if git.pending_files(&repo).contains(&relative) {
+        if git.is_pending(&repo, &relative) {
             return None;
         }
         let groups = git.groups(&repo)?;
@@ -2927,13 +2927,17 @@ impl Render for WorkspaceView {
             .as_ref()
             .and_then(|document| document.read(cx).path().map(Path::to_path_buf));
         let has_file = active_path.is_some();
-        // The Git menu acts on the active tab's file when it has a change
-        // (a badge), and the Git panel list does not have focus: there the
-        // list handles the items for its selected row (#148).
-        let git_file = active_path
-            .as_deref()
-            .is_some_and(|path| self.git.read(cx).badge(path).is_some())
-            && !self.git_panel.read(cx).contains_focus(window, cx);
+        // The Git menu acts on the active document tab's file when the
+        // file has a row for the item (#156 smoke 10.8), and the Git panel
+        // list does not have focus: there the list handles the items for
+        // its selected row (#148).
+        let list_focused = self.git_panel.read(cx).contains_focus(window, cx);
+        let [can_stage, can_unstage, can_discard] = [
+            FileActionKind::Stage,
+            FileActionKind::Unstage,
+            FileActionKind::Discard,
+        ]
+        .map(|kind| !list_focused && self.active_file_action(kind, cx).is_some());
         let theme = cx.theme();
         v_flex()
             .id("workspace")
@@ -2972,10 +2976,14 @@ impl Render for WorkspaceView {
             .when(has_file, |this| {
                 this.on_action(cx.listener(Self::compare_with_head))
             })
-            .when(git_file, |this| {
+            .when(can_stage, |this| {
                 this.on_action(cx.listener(Self::stage_active_file))
-                    .on_action(cx.listener(Self::unstage_active_file))
-                    .on_action(cx.listener(Self::discard_active_file))
+            })
+            .when(can_unstage, |this| {
+                this.on_action(cx.listener(Self::unstage_active_file))
+            })
+            .when(can_discard, |this| {
+                this.on_action(cx.listener(Self::discard_active_file))
             })
             // Enabled only for a document tab: a diff tab is read-only.
             .when(self.active_document.is_some(), |this| {

@@ -293,6 +293,11 @@ pub struct RepoGroups {
     /// The groups that have files, in [`GitGroup::ALL`] order. In each
     /// group the files are in the order of the status (path order).
     pub groups: Vec<(GitGroup, Vec<PanelEntry>)>,
+    /// For each path (relative to the root), its rows: the index of the
+    /// group in `groups` and of the file in that group. Made with the
+    /// groups, so the Git menu finds a file's rows on each frame (#156
+    /// smoke 10.8).
+    index: HashMap<PathBuf, Vec<(usize, usize)>>,
 }
 
 impl RepoGroups {
@@ -340,9 +345,17 @@ impl RepoGroups {
                 EntryKind::Ignored => {}
             }
         }
-        Self {
-            groups: by_group.into_iter().collect(),
+        let groups: Vec<(GitGroup, Vec<PanelEntry>)> = by_group.into_iter().collect();
+        let mut index: HashMap<PathBuf, Vec<(usize, usize)>> = HashMap::new();
+        for (group_ix, (_, files)) in groups.iter().enumerate() {
+            for (file_ix, file) in files.iter().enumerate() {
+                index
+                    .entry(file.path.clone())
+                    .or_default()
+                    .push((group_ix, file_ix));
+            }
         }
+        Self { groups, index }
     }
 
     /// Whether no group has a file.
@@ -359,18 +372,20 @@ impl RepoGroups {
     }
 
     /// The groups that have the file at `path` (relative to the root),
-    /// with its row in each. Linear in the number of files: for a menu
-    /// command, not for each frame.
+    /// with its row in each, in group order. A map lookup: cheap enough
+    /// for each frame.
     pub fn rows_of<'a>(
         &'a self,
-        path: &'a Path,
+        path: &Path,
     ) -> impl Iterator<Item = (GitGroup, &'a PanelEntry)> + 'a {
-        self.groups.iter().filter_map(move |(group, files)| {
-            files
-                .iter()
-                .find(|file| file.path == path)
-                .map(|file| (*group, file))
-        })
+        self.index
+            .get(path)
+            .into_iter()
+            .flatten()
+            .filter_map(|&(group_ix, file_ix)| {
+                let (group, files) = self.groups.get(group_ix)?;
+                Some((*group, files.get(file_ix)?))
+            })
     }
 }
 
@@ -696,6 +711,17 @@ impl GitStore {
             .flatten()
             .flat_map(|write| write.paths.iter().cloned())
             .collect()
+    }
+
+    /// Whether a write that is pending has the file at `path` (relative to
+    /// the root of `id`). Allocates nothing: the Git menu asks on each
+    /// frame.
+    pub fn is_pending(&self, id: &RepoId, path: &Path) -> bool {
+        self.pending.get(id).is_some_and(|writes| {
+            writes
+                .iter()
+                .any(|write| write.paths.iter().any(|p| p == path))
+        })
     }
 
     /// The changed files of `id` in the groups of the Git panel. `None`

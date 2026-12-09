@@ -557,25 +557,47 @@ fn menu_items_act_on_the_selected_row_or_the_active_tab(cx: &mut TestAppContext)
         cx.read(|cx| document.read(cx).mode()),
         ViewMode::SplitVertical
     );
-    assert!(flow.available(&StageFile, cx));
+    // Only the items that the file's rows have are enabled (#156 smoke
+    // 10.8): docs/guide.md is in Changes.
+    let items = |cx: &mut TestAppContext| {
+        [
+            flow.available(&StageFile, cx),
+            flow.available(&UnstageFile, cx),
+            flow.available(&DiscardChanges, cx),
+        ]
+    };
+    assert_eq!(items(cx), [true, false, true]);
     cx.dispatch_action(flow.handle, StageFile);
     flow.draw(cx);
     assert_eq!(flow.take_writes(), [flow.stage(&["docs/guide.md"])]);
-    // The status shows it staged now: Unstage, and nothing to discard.
+    // The status shows it staged now: Unstage only.
+    assert_eq!(items(cx), [false, true, false]);
     cx.dispatch_action(flow.handle, DiscardChanges);
     flow.draw(cx);
     assert_eq!(flow.prompt(cx), None);
     cx.dispatch_action(flow.handle, UnstageFile);
     flow.draw(cx);
     assert_eq!(flow.take_writes(), [flow.unstage(&["docs/guide.md"])]);
+    assert_eq!(items(cx), [true, false, true]);
     cx.dispatch_action(flow.handle, DiscardChanges);
     flow.draw(cx);
     assert!(flow.prompt(cx).is_some(), "Discard Changes… asks first");
     flow.answer(strings::GIT_DISCARD, cx);
     assert_eq!(flow.take_writes(), [flow.discard(&["docs/guide.md"])]);
     // The file has no change now: the items are disabled.
-    assert!(!flow.available(&StageFile, cx));
-    assert!(!flow.available(&DiscardChanges, cx));
+    assert_eq!(items(cx), [false, false, false]);
+
+    // A file in Staged Changes and in Changes: all three.
+    flow.open_file("both.md", cx);
+    assert_eq!(items(cx), [true, true, true]);
+    // A staged rename (Staged Changes only), a conflict (Stage marks it
+    // resolved), untracked (to the Trash).
+    flow.open_file("moved.md", cx);
+    assert_eq!(items(cx), [false, true, false]);
+    flow.open_file("merge.md", cx);
+    assert_eq!(items(cx), [true, false, false]);
+    flow.open_file("new.md", cx);
+    assert_eq!(items(cx), [true, false, true]);
 }
 
 #[gpui::test]
