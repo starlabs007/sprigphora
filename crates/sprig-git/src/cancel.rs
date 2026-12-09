@@ -64,9 +64,14 @@ impl CancelHandle {
         let handle = self.clone();
         thread::spawn(move || {
             thread::sleep(CANCEL_GRACE);
-            if lock(&handle.0).group == Some(group) {
+            // The lock is held until the signal is sent: the command cannot
+            // end and be reaped (which frees its id) between the check and
+            // the signal (#155 review).
+            let state = lock(&handle.0);
+            if state.group == Some(group) {
                 signal(group, Signal::KILL);
             }
+            drop(state);
         });
     }
 
@@ -89,6 +94,18 @@ impl CancelHandle {
         let child = command.process_group(0).spawn().map_err(SpawnError::Io)?;
         state.group = Some(Pid::from_child(&child));
         Ok(child)
+    }
+
+    /// Kill the running command at once (`SIGKILL` to its group), for
+    /// example when the progress callback panicked: nothing reads its
+    /// output any more. Not a cancel: [`is_cancelled`](Self::is_cancelled)
+    /// does not change.
+    pub(crate) fn kill(&self) {
+        let state = lock(&self.0);
+        if let Some(group) = state.group {
+            signal(group, Signal::KILL);
+        }
+        drop(state);
     }
 
     /// The main process ended (it is not reaped yet): a cancel from now on

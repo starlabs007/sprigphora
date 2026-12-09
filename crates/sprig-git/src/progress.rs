@@ -10,7 +10,7 @@
 use crate::GitProgress;
 
 /// The start of a line that the other side of the connection wrote.
-const REMOTE_PREFIX: &str = "remote: ";
+pub(crate) const REMOTE_PREFIX: &str = "remote: ";
 
 /// What git writes after a line of the other side to clear the rest of the
 /// terminal line ("\x1b[K" for a terminal, else spaces).
@@ -22,6 +22,23 @@ const PHASE_END: &str = ": ";
 /// After the count when the phase is complete: "Counting objects: 5,
 /// done." (git 2.30 to the latest git).
 const DONE_SUFFIX: &str = ", done.";
+
+/// After the count of "Resolving deltas" when git completed a thin pack
+/// with objects it had: "Resolving deltas: 100% (3/3), completed with 3
+/// local objects." The phase is complete then too (#155 review).
+const COMPLETED_PART: &str = ", completed with ";
+
+/// After the percent: the count, " (450/1000)".
+const COUNT_START: &str = " (";
+
+/// After the count: more facts (size, speed, "done.").
+const MORE_START: char = ',';
+
+/// The longest line that the reader keeps, in bytes; the rest of a longer
+/// line is dropped. git's lines are short: this only bounds the memory
+/// when a hook or helper writes much text with no line break (#155
+/// review).
+pub(crate) const MAX_LINE_BYTES: usize = 64 * 1024;
 
 /// After the number of a percent.
 const PERCENT: char = '%';
@@ -65,14 +82,14 @@ fn phase(remote: bool, line: &str) -> Option<GitProgress> {
     };
     // After the count: nothing, " (450/1000)", or ", ..." (size, speed,
     // "done.").
-    if !(after.is_empty() || after.starts_with(" (") || after.starts_with(',')) {
+    if !(after.is_empty() || after.starts_with(COUNT_START) || after.starts_with(MORE_START)) {
         return None;
     }
     Some(GitProgress::Phase {
         name: name.to_owned(),
         remote,
         percent,
-        done: after.ends_with(DONE_SUFFIX),
+        done: after.ends_with(DONE_SUFFIX) || after.contains(COMPLETED_PART),
     })
 }
 
@@ -91,7 +108,7 @@ impl ProgressReader {
         for &byte in bytes {
             if byte == b'\r' || byte == b'\n' {
                 self.flush(line);
-            } else {
+            } else if self.partial.len() < MAX_LINE_BYTES {
                 self.partial.push(byte);
             }
         }
@@ -213,6 +230,10 @@ mod tests {
             parse_line("remote: Counting objects: 100% (3/3), done.        "),
             phase("Counting objects", true, Some(100), true)
         );
+        assert_eq!(
+            parse_line("Resolving deltas: 100% (3/3), completed with 3 local objects."),
+            phase("Resolving deltas", false, Some(100), true)
+        );
     }
 
     #[test]
@@ -254,6 +275,10 @@ mod tests {
         reader.push(b"Receiving objects:  50% (1/2)\rReceiving", &mut add);
         reader.push(b" objects: 100% (2/2), done.\r\n\nFrom /x\nend", &mut add);
         reader.finish(&mut add);
+        // A line with no end is cut at the limit.
+        reader.push(&vec![b'x'; MAX_LINE_BYTES + 1], &mut add);
+        reader.push(b"\n", &mut add);
+        assert_eq!(lines.pop().map(|line| line.len()), Some(MAX_LINE_BYTES));
         assert_eq!(
             lines,
             [

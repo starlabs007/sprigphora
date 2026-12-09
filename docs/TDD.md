@@ -1974,9 +1974,12 @@ write methods above and the write queue (§10.3); M4-02 (#147) adds
   (OQ-3). `progress` (a callback, OQ-1) gets each stderr line on the
   calling thread as `GitProgress::Phase { name, remote, percent, done }`
   or `GitProgress::Text`; the caller forwards it to the UI and keeps the
-  last value per frame. `CancelHandle::cancel` (from another thread) stops
-  the command: `GitError::Cancelled`. No timeout: a large fetch can take
-  long, and the user can cancel.
+  last value per frame; if it panics, git is killed and reaped, then the
+  panic goes on. `CancelHandle::cancel` (from another thread) stops the
+  command: `GitError::Cancelled`. A call that waits in the write queue
+  sees the cancel only when its turn comes (after the earlier write
+  ends). No timeout: a large fetch can take long, and the user can
+  cancel.
 
 - Paths of `stage`, `unstage`, `discard` are relative to the root, with no
   `.` or `..` parts (else `GitError::Path`). An empty list runs nothing
@@ -2000,8 +2003,10 @@ write methods above and the write queue (§10.3); M4-02 (#147) adds
   `NothingToCommit`, `NothingToAmend`, `EmptyMessage`, `NoIdentity`,
   `HookFailed`, `LocalChanges` (a switch would overwrite them),
   `NotMerged`, `BranchExists`, `InvalidName`; for remote commands (#147)
-  `AuthFailed`, `HostKeyUnknown`, `RemoteNotFound`, `PushRejected`
-  ("pull first"), `Conflicts` (the pull stopped in a merge or rebase),
+  `AuthFailed`, `HostKeyUnknown` (not for a changed host key: that is
+  `Failed` with ssh's warning, so the UI gives no "accept the key" hint),
+  `RemoteNotFound`, `PushRejected` (only "non-fast-forward" and "fetch
+  first": "pull first"), `Conflicts` (the pull stopped in a merge or rebase),
   `Diverged` (no `pull.rebase`, or `pull.ff=only`), `NoUpstream`,
   `NoPushRemote`, and `Locked` and `LocalChanges` for a pull too.
   `message` is git's text (stderr, then stdout; for a remote command the
@@ -2015,8 +2020,9 @@ write methods above and the write queue (§10.3); M4-02 (#147) adds
   `set_last_commit_message`); the fake has no merge state, so tests get
   `NotMerged` with `fail_next_write`. Remote calls (`WriteCall::Fetch`,
   `Pull`, `Push`) send the progress of `set_remote_script`, then set its
-  status; a cancel before the call or from the progress callback gives
-  `Cancelled`; `fail_next_write` fails them too.
+  status. As the real backend: a cancel before the call gives `Cancelled`
+  and records no call; a cancel from the progress callback gives it before
+  the next line, not after the last one. `fail_next_write` fails them too.
 
 `RepoId` is the work tree root as git gives it (`--show-toplevel`:
 symbolic links resolved, for example `/private/var/...` for `/var/...`).
@@ -2143,13 +2149,17 @@ profiling shows a need (PRD §5).
     and `\n` (`progress.rs`). A line "<phase>: <n>% (<a>/<b>)[, ...][,
     done.]" or "<phase>: <n>[, done.]", with or without "remote: " (and
     the spaces or `ESC[K` that git adds after a remote line), is a phase;
-    other lines are text. stdout is read on a second thread. The text
-    lines and stdout are the error message (no progress lines in it).
+    other lines are text; ", completed with N local objects." also ends a
+    phase. A line longer than `MAX_LINE_BYTES` (64 KiB) is cut. stdout is
+    read on a second thread. The text lines and stdout are the error
+    message (no progress lines in it). If the callback panics, the backend
+    sends `SIGKILL` to the group before it waits for the stdout thread.
   - Cancel (`CancelHandle`): the command runs in a process group of its
     own (`process_group(0)`), so cancel reaches git and what it started
     (`ssh`, credential helpers, hooks): `SIGTERM` to the group, so git
     removes its lock files, then `SIGKILL` after `CANCEL_GRACE` (2 s) if
-    the group is still there. A cancel before the start keeps the command
+    the group is still there (checked and sent under the handle's lock).
+    A cancel before the start keeps the command
     from starting. The backend waits for git with `waitid(WNOWAIT)` (not
     reaped yet, so its id cannot go to another process), tells the handle
     that the command ended, then reaps it: a late cancel never signals
@@ -2166,7 +2176,10 @@ profiling shows a need (PRD §5).
   - Known errors are read from git's and ssh's English text, per command
     (`remote.rs` `REMOTE_REFUSALS`), as for the local writes;
     `Conflicts` also from stdout ("CONFLICT ("). A pre-push hook cannot
-    give `Conflicts`, a fetch cannot give `PushRejected`.
+    give `Conflicts`, a fetch cannot give `PushRejected`. Lines that start
+    with "remote: " (server text, such as a hook's) are not read for a
+    reason. ssh's "REMOTE HOST IDENTIFICATION HAS CHANGED" gives no reason
+    (#155 review).
 - Discard (G-14) after confirm: tracked file → `git restore --worktree`
   (back to the index; a staged change stays staged); untracked file →
   move to Trash, not delete (M4-03).
@@ -2750,7 +2763,9 @@ bytes of each corpus file, not a hash.
   config or `NoPushRemote`, push rejected; a remote that is gone. A script
   as `GIT_SSH_COMMAND` gives the ssh errors (auth, host key) and a slow
   ssh with a child process for cancel (both must be gone, within
-  `CANCEL_GRACE`). A remote helper script (`git-remote-<scheme>`) that runs
+  `CANCEL_GRACE`), the same ssh that ignores `SIGTERM` (gone after
+  `SIGKILL`), and a progress callback that panics (git is stopped and the
+  write queue is free again). A remote helper script (`git-remote-<scheme>`) that runs
   `git credential fill` checks that git fails at once instead of asking.
 - Progress parser tests use saved stderr of fetch, pull and push
   (`fixtures/git/progress/<command>.<version>.txt`, made by

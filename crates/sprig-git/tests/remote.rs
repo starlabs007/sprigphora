@@ -388,17 +388,17 @@ fn ssh_auth_errors_fail_at_once_with_their_reason() {
     }
 }
 
-#[test]
-fn cancel_stops_git_and_the_processes_it_started() {
-    let remote = Remote::new();
+/// An ssh (`GIT_SSH_COMMAND`) that never answers, with a child process of
+/// its own. `prelude` runs first. Gives the backend and the file that gets
+/// the child's process id when it started.
+fn slow_ssh(remote: &Remote, prelude: &str) -> (CliGitBackend, PathBuf) {
     let pids = remote.sandbox.path("pids");
     std::fs::create_dir(&pids).unwrap();
-    // An ssh that never answers, with a child of its own.
     let ssh = script(
         &remote.sandbox,
         "ssh",
         &format!(
-            "sleep 600 &\necho $! > '{dir}/child.tmp'\nmv '{dir}/child.tmp' '{dir}/child'\nwait",
+            "{prelude}\nsleep 600 &\necho $! > '{dir}/child.tmp'\nmv '{dir}/child.tmp' '{dir}/child'\nwait",
             dir = pids.display()
         ),
     );
@@ -408,9 +408,23 @@ fn cancel_stops_git_and_the_processes_it_started() {
         "origin",
         "ssh://git@example.invalid/r.git",
     ]);
-    let git = remote.git().with_env("GIT_SSH_COMMAND", &ssh);
+    (
+        remote.git().with_env("GIT_SSH_COMMAND", &ssh),
+        pids.join("child"),
+    )
+}
+
+/// Wait until the process whose id is in `file` is gone.
+fn wait_gone(file: &Path) {
+    let pid = std::fs::read_to_string(file).unwrap();
+    wait_until("the child of ssh is gone", || !alive(pid.trim()));
+}
+
+#[test]
+fn cancel_stops_git_and_the_processes_it_started() {
+    let remote = Remote::new();
+    let (git, child) = slow_ssh(&remote, "");
     let cancel = CancelHandle::new();
-    let child = pids.join("child");
 
     let result = thread::scope(|scope| {
         let fetch = scope.spawn(|| git.fetch(&remote.b.id(), &mut ignore, &cancel));
@@ -423,8 +437,52 @@ fn cancel_stops_git_and_the_processes_it_started() {
         result
     });
     assert!(matches!(result, Err(GitError::Cancelled)), "{result:?}");
-    let pid = std::fs::read_to_string(&child).unwrap();
-    wait_until("the child of ssh is gone", || !alive(pid.trim()));
+    wait_gone(&child);
+}
+
+#[test]
+fn cancel_kills_what_does_not_stop_on_sigterm() {
+    let remote = Remote::new();
+    // sh and its child ignore SIGTERM, and keep git's stderr open.
+    let (git, child) = slow_ssh(&remote, "trap '' TERM");
+    let cancel = CancelHandle::new();
+
+    let result = thread::scope(|scope| {
+        let fetch = scope.spawn(|| git.fetch(&remote.b.id(), &mut ignore, &cancel));
+        wait_until("the ssh script starts its child", || child.exists());
+        let start = Instant::now();
+        cancel.cancel();
+        let result = fetch.join().unwrap();
+        assert!(start.elapsed() >= CANCEL_GRACE, "{:?}", start.elapsed());
+        result
+    });
+    assert!(matches!(result, Err(GitError::Cancelled)), "{result:?}");
+    wait_gone(&child);
+}
+
+#[test]
+fn a_panic_in_the_progress_callback_stops_git() {
+    let remote = Remote::new();
+    // A text line for the callback, then no answer.
+    let (git, child) = slow_ssh(&remote, "echo 'from ssh' >&2");
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        git.fetch(
+            &remote.b.id(),
+            &mut |_| {
+                wait_until("the ssh script starts its child", || child.exists());
+                panic!("callback");
+            },
+            &CancelHandle::new(),
+        )
+    }));
+    assert!(panicked.is_err());
+    wait_gone(&child);
+    // The write queue of the repository is free again.
+    remote
+        .b
+        .git(["remote", "set-url", "origin", path(&remote.origin)]);
+    git.fetch(&remote.b.id(), &mut ignore, &CancelHandle::new())
+        .unwrap();
 }
 
 #[test]

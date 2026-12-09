@@ -3,6 +3,7 @@
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Read as _, Write as _},
+    panic::{self, AssertUnwindSafe},
     path::Path,
     process::{Child, Command, ExitStatus, Output, Stdio},
 };
@@ -234,20 +235,30 @@ pub(crate) fn run_remote(
                 }
                 io::Result::Ok(bytes)
             });
-            let read = stderr.map_or(Ok(()), |stderr| {
-                read_progress(stderr, &mut |line| {
-                    if let Some(line) = parse_line(line) {
-                        if let GitProgress::Text(text_line) = &line {
-                            text.push(text_line.clone());
+            // A panic of the callback: kill git before the scope waits for
+            // the stdout thread (git could wait for a reader of stderr),
+            // then reap it, then go on with the panic (#155 review).
+            let read = panic::catch_unwind(AssertUnwindSafe(|| {
+                stderr.map_or(Ok(()), |stderr| {
+                    read_progress(stderr, &mut |line| {
+                        if let Some(line) = parse_line(line) {
+                            if let GitProgress::Text(text_line) = &line {
+                                text.push(text_line.clone());
+                            }
+                            progress(line);
                         }
-                        progress(line);
-                    }
+                    })
                 })
-            });
+            }));
+            if read.is_err() {
+                cancel.kill();
+            }
             (stdout.join().unwrap_or_else(|_| Ok(Vec::new())), read)
         })
     };
-    let status = wait_remote(&mut child, cancel).map_err(io_error)?;
+    let status = wait_remote(&mut child, cancel);
+    let read = read.unwrap_or_else(|payload| panic::resume_unwind(payload));
+    let status = status.map_err(io_error)?;
     if status.success() {
         let stdout = stdout.map_err(io_error)?;
         read.map_err(io_error)?;

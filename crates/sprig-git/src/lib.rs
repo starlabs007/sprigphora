@@ -122,11 +122,14 @@ pub trait GitBackend: Send + Sync {
 
     /// Fetch from the remote that git chooses for the current branch
     /// (`git fetch`; the user's `fetch.prune` applies). `progress` gets
-    /// each line of git's progress on the calling thread; `cancel` stops
-    /// the command from another thread ([`GitError::Cancelled`]). Auth is
-    /// the user's (SSH agent, credential helper); git never asks for a
-    /// password: an auth error is [`Refusal::AuthFailed`] at once (G-17,
-    /// G-18).
+    /// each line of git's progress on the calling thread; if it panics, git
+    /// is killed and the panic goes on. `cancel` stops the command from
+    /// another thread ([`GitError::Cancelled`]). The remote methods go
+    /// through the write queue of `repo`: a call that waits there for an
+    /// earlier write sees a cancel only when its turn comes, so it returns
+    /// after the earlier write ends. Auth is the user's (SSH agent,
+    /// credential helper); git never asks for a password: an auth error is
+    /// [`Refusal::AuthFailed`] at once (G-17, G-18).
     fn fetch(
         &self,
         repo: &RepoId,
@@ -192,12 +195,15 @@ pub enum Refusal {
     /// password and may not ask (SSH key, credential helper).
     AuthFailed,
     /// ssh does not know the host key of the remote: the user connects
-    /// once in a terminal to accept it.
+    /// once in a terminal to check and accept it. A changed host key (maybe
+    /// an attack) is not this reason: it is [`GitError::Failed`] with ssh's
+    /// warning.
     HostKeyUnknown,
     /// The remote repository does not exist, or the user may not see it.
     RemoteNotFound,
-    /// The remote has commits that the branch does not have: pull first
-    /// (no force push, issue #147 OQ-3).
+    /// The remote has commits that the branch does not have (git's
+    /// "non-fast-forward" or "fetch first"): pull first (no force push,
+    /// issue #147 OQ-3).
     PushRejected,
     /// The pull stopped with conflicts: the merge or rebase waits for the
     /// user to resolve them.

@@ -246,10 +246,12 @@ impl FakeGitBackend {
     /// Script the remote calls ([`GitBackend::fetch`], `pull`, `push`) of
     /// `repo`: each one sends `progress`, one line at a time; the next one
     /// that does not fail sets `status_after` (when given) as the status,
-    /// as a pull that brings new commits does. A cancel before the call or
-    /// during its progress (from the progress callback) gives
-    /// [`GitError::Cancelled`]. [`fail_next_write`](Self::fail_next_write)
-    /// fails a remote call too, after its progress.
+    /// as a pull that brings new commits does. A cancel before the call
+    /// gives [`GitError::Cancelled`] and records no call (no command
+    /// starts); a cancel from the progress callback gives it before the
+    /// next line, but not after the last line (the command has ended).
+    /// [`fail_next_write`](Self::fail_next_write) fails a remote call too,
+    /// after its progress.
     pub fn set_remote_script(
         &self,
         repo: &RepoId,
@@ -335,10 +337,11 @@ impl FakeGitBackend {
     ) -> Result<(), GitError> {
         let lines = {
             let mut state = self.lock();
-            state.writes.push(call);
+            // As the real backend: a cancelled call starts no command.
             if cancel.is_cancelled() {
                 return Err(GitError::Cancelled);
             }
+            state.writes.push(call);
             state
                 .repos
                 .get(repo)
@@ -346,11 +349,13 @@ impl FakeGitBackend {
                 .remote_progress
                 .clone()
         };
-        for line in lines {
-            progress(line);
-            if cancel.is_cancelled() {
+        // A cancel between two lines stops the call; after the last line
+        // the command has ended, as git that ends before the signal.
+        for (index, line) in lines.into_iter().enumerate() {
+            if index > 0 && cancel.is_cancelled() {
                 return Err(GitError::Cancelled);
             }
+            progress(line);
         }
         let mut state = self.lock();
         if let Some(error) = state.fail_next_write.take() {
@@ -1126,9 +1131,23 @@ mod tests {
         );
         assert!(matches!(result, Err(GitError::Cancelled)));
         assert_eq!(seen, 1);
-        // A cancel before the call: no progress.
+        // A cancel before the call: no progress, no call.
         let result = git.push(&repo, &mut |_| panic!("no progress"), &cancel);
         assert!(matches!(result, Err(GitError::Cancelled)));
+        // A cancel after the last line: the command has ended.
+        let late = CancelHandle::new();
+        let mut seen = 0;
+        git.fetch(
+            &repo,
+            &mut |_| {
+                seen += 1;
+                if seen == 2 {
+                    late.cancel();
+                }
+            },
+            &late,
+        )
+        .unwrap();
 
         git.fail_next_write(GitError::Refused {
             command: "push",
@@ -1148,7 +1167,7 @@ mod tests {
             [
                 WriteCall::Pull { repo: repo.clone() },
                 WriteCall::Fetch { repo: repo.clone() },
-                WriteCall::Push { repo: repo.clone() },
+                WriteCall::Fetch { repo: repo.clone() },
                 WriteCall::Push { repo },
             ]
         );

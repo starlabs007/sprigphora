@@ -4,6 +4,7 @@
 use crate::{
     Refusal,
     command::{CONFIG, FETCH, PULL, PUSH, REMOTE, SYMBOLIC_REF},
+    progress::REMOTE_PREFIX,
     write::OPTION_PREFIX,
 };
 
@@ -37,15 +38,28 @@ pub(crate) const REMOTES: &[&str] = &[REMOTE];
 /// in the config (#147 OQ-2).
 pub(crate) const DEFAULT_REMOTE: &str = "origin";
 
-/// The config key of the upstream branch of `branch`: set when the branch
-/// has an upstream (what `git push` uses).
+/// The config section of a branch: `branch.<name>.<key>`.
+const BRANCH_SECTION: &str = "branch";
+/// The key of the upstream branch: set when the branch has an upstream
+/// (what `git push` uses).
+const UPSTREAM_KEY: &str = "merge";
+/// The key of the push remote of one branch.
+const PUSH_REMOTE_KEY: &str = "pushRemote";
+
+/// The config key `key` of `branch` (git's syntax: section, subsection
+/// and key joined by dots; the subsection may have dots of its own).
+fn branch_key(branch: &str, key: &str) -> String {
+    format!("{BRANCH_SECTION}.{branch}.{key}")
+}
+
+/// The config key of the upstream branch of `branch`.
 pub(crate) fn upstream_key(branch: &str) -> String {
-    format!("branch.{branch}.merge")
+    branch_key(branch, UPSTREAM_KEY)
 }
 
 /// The config key of the push remote of `branch`.
 pub(crate) fn push_remote_key(branch: &str) -> String {
-    format!("branch.{branch}.pushRemote")
+    branch_key(branch, PUSH_REMOTE_KEY)
 }
 
 /// The config key of the push remote of all branches.
@@ -79,11 +93,19 @@ pub(crate) fn push_remote(
     }
 }
 
+/// ssh's warning when the host key of a known host changed: maybe an
+/// attack. No hint then: the user must not accept the new key without a
+/// check, so git's text alone shows (#155 review). The warning also ends
+/// with "Host key verification failed.".
+const HOST_KEY_CHANGED: &str = "REMOTE HOST IDENTIFICATION HAS CHANGED";
+
 /// Parts of git's messages (with `LC_ALL=C`), and of ssh's, for each
 /// [`Refusal`] of a remote command, and the commands that can give it.
 /// Each part is in the messages of git 2.30 to the latest git. Looked for
-/// in the text lines of stderr (not the progress lines), and for
-/// [`Refusal::Conflicts`] also in stdout. The first row that matches wins.
+/// in the text lines of stderr (not the progress lines) that the other
+/// side did not write (not "remote: ": a server hook can print any text),
+/// and for [`Refusal::Conflicts`] also in stdout. The first row that
+/// matches wins.
 const REMOTE_REFUSALS: &[(Refusal, &[&str], &[&str])] = &[
     // "Unable to create '<git dir>/index.lock': File exists.", and for a
     // ref "cannot lock ref ...".
@@ -92,12 +114,15 @@ const REMOTE_REFUSALS: &[(Refusal, &[&str], &[&str])] = &[
         &[FETCH, PULL, PUSH],
         &[".lock': File exists"],
     ),
-    // ssh: "No ED25519 host key is known for <host> and you have requested
-    // strict checking.", then "Host key verification failed.".
+    // ssh with no terminal: "No ED25519 host key is known for <host> and
+    // you have requested strict checking.", then "Host key verification
+    // failed."; with a terminal: "The authenticity of host '<host>' can't
+    // be established.". Not "Host key verification failed." alone: a
+    // changed key ends with it too.
     (
         Refusal::HostKeyUnknown,
         &[FETCH, PULL, PUSH],
-        &["Host key verification failed"],
+        &["host key is known for", "The authenticity of host"],
     ),
     // ssh: "<user>@<host>: Permission denied (publickey)."; HTTPS: "fatal:
     // Authentication failed for '<url>'", and with no credential helper
@@ -122,13 +147,18 @@ const REMOTE_REFUSALS: &[(Refusal, &[&str], &[&str])] = &[
         &[FETCH, PULL, PUSH],
         &[
             "does not appear to be a git repository",
-            "' not found",
+            "fatal: repository '",
             "Repository not found",
         ],
     ),
     // " ! [rejected]        main -> main (non-fast-forward)", or "(fetch
-    // first)".
-    (Refusal::PushRejected, &[PUSH], &["! [rejected]"]),
+    // first)": pull first helps. Not other rejections, such as a tag that
+    // "(already exists)" (#155 review).
+    (
+        Refusal::PushRejected,
+        &[PUSH],
+        &["(non-fast-forward)", "(fetch first)"],
+    ),
     // stdout of the merge or rebase: "CONFLICT (content): Merge conflict in
     // <path>".
     (Refusal::Conflicts, &[PULL], &["CONFLICT ("]),
@@ -164,12 +194,20 @@ const REMOTE_REFUSALS: &[(Refusal, &[&str], &[&str])] = &[
 /// text lines of its stderr. `None`: an error that the UI shows with git's
 /// text only.
 pub(crate) fn remote_refusal(command: &'static str, stdout: &str, stderr: &str) -> Option<Refusal> {
+    let local: Vec<&str> = stderr
+        .lines()
+        .filter(|line| !line.starts_with(REMOTE_PREFIX))
+        .collect();
+    if local.iter().any(|line| line.contains(HOST_KEY_CHANGED)) {
+        return None;
+    }
     REMOTE_REFUSALS
         .iter()
         .filter(|(_, commands, _)| commands.contains(&command))
         .find(|(reason, _, parts)| {
             parts.iter().any(|part| {
-                stderr.contains(part) || (*reason == Refusal::Conflicts && stdout.contains(part))
+                local.iter().any(|line| line.contains(part))
+                    || (*reason == Refusal::Conflicts && stdout.contains(part))
             })
         })
         .map(|(reason, _, _)| *reason)
@@ -328,5 +366,32 @@ mod tests {
             None
         );
         assert_eq!(remote_refusal(PUSH, "", "error: some other failure"), None);
+        // Text of a server hook, after "remote: ".
+        assert_eq!(
+            remote_refusal(
+                PUSH,
+                "",
+                "remote: branch 'x' not found\nremote: Permission denied (policy)\n \
+                 ! [remote rejected] main -> main (pre-receive hook declined)"
+            ),
+            None
+        );
+        // A tag that exists: pulling does not help.
+        assert_eq!(
+            remote_refusal(PUSH, "", " ! [rejected]        v1 -> v1 (already exists)"),
+            None
+        );
+        // A changed host key: no hint to accept it.
+        assert_eq!(
+            remote_refusal(
+                FETCH,
+                "",
+                "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n\
+                 @    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n\
+                 Host key for example.com has changed and you have requested strict checking.\n\
+                 Host key verification failed."
+            ),
+            None
+        );
     }
 }
