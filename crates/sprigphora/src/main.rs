@@ -27,6 +27,8 @@ mod git_panel_tests;
 #[cfg(test)]
 mod git_status_tests;
 #[cfg(test)]
+mod git_write_tests;
+#[cfg(test)]
 mod guard_flow_tests;
 #[cfg(test)]
 mod highlight_tests;
@@ -64,6 +66,8 @@ mod tab_flow_tests;
 mod terminate;
 #[cfg(test)]
 mod theme_tests;
+#[cfg(target_os = "macos")]
+mod trash;
 #[cfg(test)]
 mod tree_flow_tests;
 #[cfg(test)]
@@ -101,6 +105,9 @@ fn main() {
         // Git (G-1): found in the background; windows show git state when
         // it is set. Tests set the fake backend instead, or none.
         sprig_ui::git_store::init_system_git(cx);
+        // Discard of an untracked file (#148). Tests set a fake.
+        #[cfg(target_os = "macos")]
+        trash::install(cx);
         #[cfg(target_os = "macos")]
         terminate::install(cx);
         // The windows of the last session (F-9), then the paths of the

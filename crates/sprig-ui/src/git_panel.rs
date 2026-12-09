@@ -17,8 +17,12 @@
 //! - A new status updates the list in place: the selected row stays
 //!   selected while it is in the list.
 //! - The session keeps the row at the top of the list (#124).
-//!
-//! The panel only reads (no stage or commit: M4).
+//! - Stage, unstage and discard (#148, G-12, G-14): row buttons and group
+//!   buttons (on hover and on the selected row), Space and ⌘⌫, and the Git
+//!   menu items for the selected row while the list has focus. The panel
+//!   asks the workspace view to run them ([`GitPanelEvent::Action`]),
+//!   which asks the user first for a discard. A row with a write that its
+//!   status does not show yet is dimmed (OQ-1).
 
 use std::{collections::HashSet, ops::Range, path::PathBuf};
 
@@ -33,14 +37,17 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
+use gpui_kit::assets::IconName;
 use sprig_git::RepoId;
 use sprig_workspace::{GitRowSession, GitSession, SessionGitGroup};
 
 use crate::{
     actions::{
-        CollapseSelected, ExpandSelected, OpenSelected, OpenSettings, SelectNext, SelectPrevious,
+        CollapseSelected, DiscardChanges, ExpandSelected, OpenSelected, OpenSettings, SelectNext,
+        SelectPrevious, StageFile, ToggleStaged, UnstageFile,
     },
     assets::icons,
+    git_actions::{FileAction, FileActionKind},
     git_store::{Badge, Git, GitGroup, GitOff, GitStore, PanelEntry, PanelRepo, RepoGroups},
     layout, strings,
     theme::{ThemeStore, hsla},
@@ -52,6 +59,10 @@ pub const KEY_CONTEXT: &str = "GitPanel";
 /// With more repositories than this, each section starts collapsed
 /// (#124 Q3).
 pub const GIT_PANEL_EXPANDED_REPOS: usize = 5;
+
+/// The opacity of a row with a write that the status does not show yet
+/// (#148 OQ-1).
+pub const GIT_PENDING_ROW_OPACITY: f32 = 0.5;
 
 /// What the panel asks the workspace view to do.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -67,6 +78,9 @@ pub enum GitPanelEvent {
     },
     /// Open the file (the row button).
     OpenFile(PathBuf),
+    /// Stage, unstage or discard files (#148). The workspace view asks the
+    /// user first for a discard.
+    Action(FileAction),
     /// The top row changed: the session must be saved.
     SessionChanged,
 }
@@ -83,6 +97,11 @@ pub enum GitRow {
     /// "No changes" under the title of a repository with no changes.
     NoChanges(usize),
 }
+
+/// The row of an action button, by what it shows: the click finds the
+/// same row again also when the rows changed after the last frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ButtonTarget(RowKey);
 
 /// A row by what it shows, not by its index: it finds the same row again
 /// after an update.
@@ -554,6 +573,206 @@ impl GitPanel {
         }
     }
 
+    /// The action of the file row at `ix`: the discard (`discard`), else
+    /// stage or unstage. `None` for a row that is not a file, a group with
+    /// no such action, and a file with a pending write.
+    pub fn row_action(&self, ix: usize, discard: bool) -> Option<FileAction> {
+        let row @ GitRow::File(repo, ..) = *self.rows.get(ix)? else {
+            return None;
+        };
+        let ((group, entry), repo) = self.file(row).zip(self.repos.get(repo))?;
+        if repo.pending.contains(&entry.path) {
+            return None;
+        }
+        Some(FileAction {
+            kind: FileActionKind::of_row(group, discard)?,
+            repo: repo.id.clone(),
+            files: vec![entry.clone()],
+        })
+    }
+
+    /// The action of a group button of the group row at `ix`: Stage All or
+    /// Discard All (`discard`) in Changes and Untracked, Unstage All in
+    /// Staged Changes (#148 OQ-3). Merge Conflicts has none. Pending files
+    /// are left out.
+    pub fn group_action(&self, ix: usize, discard: bool) -> Option<FileAction> {
+        let GitRow::Group(repo_ix, group_ix) = *self.rows.get(ix)? else {
+            return None;
+        };
+        let (group, files) = self.group(repo_ix, group_ix)?;
+        if group == GitGroup::Conflicts {
+            return None;
+        }
+        let repo = self.repos.get(repo_ix)?;
+        let files: Vec<PanelEntry> = files
+            .iter()
+            .filter(|file| !repo.pending.contains(&file.path))
+            .cloned()
+            .collect();
+        if files.is_empty() {
+            return None;
+        }
+        Some(FileAction {
+            kind: FileActionKind::of_row(group, discard)?,
+            repo: repo.id.clone(),
+            files,
+        })
+    }
+
+    /// Run the action of the file row at `ix` (a row button).
+    pub fn run_row_action(&mut self, ix: usize, discard: bool, cx: &mut Context<Self>) {
+        if let Some(action) = self.row_action(ix, discard) {
+            cx.emit(GitPanelEvent::Action(action));
+        }
+    }
+
+    /// Run the action of the group row at `ix` (a group button).
+    pub fn run_group_action(&mut self, ix: usize, discard: bool, cx: &mut Context<Self>) {
+        if let Some(action) = self.group_action(ix, discard) {
+            cx.emit(GitPanelEvent::Action(action));
+        }
+    }
+
+    /// The action of the selected row for a Git menu item: a file row of a
+    /// group where `kind` is its action.
+    fn selected_action(&self, kind: FileActionKind) -> Option<FileAction> {
+        let ix = self.selected?;
+        [false, true]
+            .into_iter()
+            .filter_map(|discard| self.row_action(ix, discard))
+            .find(|action| {
+                action.kind == kind
+                    || (kind == FileActionKind::Discard && action.kind == FileActionKind::Trash)
+            })
+    }
+
+    /// Space: stage the selected file, or unstage it in Staged Changes.
+    fn toggle_staged(&mut self, _: &ToggleStaged, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.selected {
+            self.run_row_action(ix, false, cx);
+        }
+    }
+
+    /// Git ▸ Stage File for the selected row.
+    fn stage_file(&mut self, _: &StageFile, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(action) = self.selected_action(FileActionKind::Stage) {
+            cx.emit(GitPanelEvent::Action(action));
+        }
+    }
+
+    /// Git ▸ Unstage File for the selected row.
+    fn unstage_file(&mut self, _: &UnstageFile, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(action) = self.selected_action(FileActionKind::Unstage) {
+            cx.emit(GitPanelEvent::Action(action));
+        }
+    }
+
+    /// ⌘⌫ and Git ▸ Discard Changes… for the selected row: a changed file,
+    /// or an untracked file (to the Trash).
+    fn discard_changes(&mut self, _: &DiscardChanges, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(action) = self.selected_action(FileActionKind::Discard) {
+            cx.emit(GitPanelEvent::Action(action));
+        }
+    }
+
+    /// The action buttons of the file row or group row at `ix` in `group`
+    /// (`all`: a group row): discard (or move to the Trash), then stage or
+    /// unstage. They show on hover and on the selected row, as the Open
+    /// File button. A group row of Merge Conflicts has none.
+    fn action_buttons(
+        &self,
+        ix: usize,
+        group: GitGroup,
+        all: bool,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        if all && group == GitGroup::Conflicts {
+            return Vec::new();
+        }
+        [true, false]
+            .into_iter()
+            .filter_map(|discard| {
+                let kind = FileActionKind::of_row(group, discard)?;
+                let button = RowButton::of(kind, group, all);
+                Some(self.row_button(ix, button, discard, all, selected, cx))
+            })
+            .collect()
+    }
+
+    /// The row at `ix`, for a button that acts on it later
+    /// ([`GitPanel::press_button`]).
+    pub fn button_target(&self, ix: usize) -> Option<ButtonTarget> {
+        Some(ButtonTarget(self.row_key(ix)?))
+    }
+
+    /// A click on an action button of the row `target`: its discard
+    /// (`discard`), else stage or unstage; for a group row, of all its
+    /// files. The row is found again by its key: a status can change the
+    /// rows after the last frame, and then the index of the frame is
+    /// another row (#156 review). A row that is gone does nothing.
+    pub fn press_button(&mut self, target: &ButtonTarget, discard: bool, cx: &mut Context<Self>) {
+        let Some(ix) = self.find_row(&target.0) else {
+            return;
+        };
+        if target.0.path.is_some() {
+            self.run_row_action(ix, discard, cx);
+        } else {
+            self.run_group_action(ix, discard, cx);
+        }
+    }
+
+    /// One button of [`GitPanel::action_buttons`]. Its debug selector is
+    /// set only on the selected row (tests click it). The click acts on the
+    /// row that the button showed ([`GitPanel::press_button`]).
+    fn row_button(
+        &self,
+        ix: usize,
+        button: RowButton,
+        discard: bool,
+        all: bool,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        let RowButton {
+            selector,
+            icon,
+            label,
+        } = button;
+        let target = self.button_target(ix);
+        let hover_group = if all {
+            GIT_GROUP_ROW_GROUP
+        } else {
+            GIT_ROW_GROUP
+        };
+        div()
+            .flex_none()
+            .when(selected, |this| {
+                this.debug_selector(move || selector.into())
+            })
+            .when(!selected, |this| {
+                this.invisible()
+                    .group_hover(hover_group, |style| style.visible())
+            })
+            .child(
+                Button::new((selector, ix))
+                    .ghost()
+                    .xsmall()
+                    .icon(icon)
+                    .tooltip(label)
+                    // VoiceOver reads the label: the button shows only an
+                    // icon (#148).
+                    .accessibility_label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(target) = &target {
+                            this.press_button(target, discard, cx);
+                        }
+                    })),
+            )
+            .into_any_element()
+    }
+
     fn render_rows(&mut self, range: Range<usize>, cx: &Context<Self>) -> Vec<gpui::AnyElement> {
         let theme = cx.theme();
         let colors = ThemeStore::global(cx).theme();
@@ -595,11 +814,13 @@ impl GitPanel {
                     GitRow::Group(repo, group) => {
                         let (group, files) = self.group(repo, group)?;
                         h_flex()
+                            .group(SharedString::from(GIT_GROUP_ROW_GROUP))
                             .pl(px(layout::GIT_GROUP_INDENT))
                             .gap(px(layout::BAR_GAP))
                             .text_xs()
                             .text_color(muted)
                             .child(div().flex_1().child(group.title()))
+                            .children(self.action_buttons(ix, group, true, selected, cx))
                             // In the badge column, so the count lines up
                             // with the letters below.
                             .child(
@@ -611,11 +832,21 @@ impl GitPanel {
                                     .child(files.len().to_string()),
                             )
                     }
-                    GitRow::File(..) => {
-                        let (_, entry) = self.file(row)?;
+                    GitRow::File(repo, ..) => {
+                        let (group, entry) = self.file(row)?;
+                        let pending = self
+                            .repos
+                            .get(repo)
+                            .is_some_and(|repo| repo.pending.contains(&entry.path));
                         let color = hsla(colors.git(entry.badge.color()));
                         h_flex()
-                            .group(SharedString::from("git-row"))
+                            .group(SharedString::from(GIT_ROW_GROUP))
+                            // A write that the status does not show yet
+                            // (#148 OQ-1).
+                            .when(pending, |row| {
+                                row.opacity(GIT_PENDING_ROW_OPACITY)
+                                    .debug_selector(|| "git-pending-row".into())
+                            })
                             .pl(px(layout::GIT_FILE_INDENT))
                             .gap(px(layout::BAR_GAP))
                             .child(
@@ -643,7 +874,7 @@ impl GitPanel {
                                         .when(!selected, |button| {
                                             button
                                                 .invisible()
-                                                .group_hover("git-row", |style| style.visible())
+                                                .group_hover(GIT_ROW_GROUP, |style| style.visible())
                                         })
                                         .child(
                                             Button::new(("git-open-file", ix))
@@ -651,12 +882,16 @@ impl GitPanel {
                                                 .xsmall()
                                                 .icon(icons::GIT_OPEN_FILE)
                                                 .tooltip(strings::GIT_OPEN_FILE)
+                                                .accessibility_label(strings::GIT_OPEN_FILE)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.stop_propagation();
                                                     this.open_file(ix, cx);
                                                 })),
                                         ),
                                 )
+                            })
+                            .when(!pending, |this| {
+                                this.children(self.action_buttons(ix, group, false, selected, cx))
                             })
                             .child(
                                 div()
@@ -737,6 +972,62 @@ impl GitPanel {
     }
 }
 
+/// An action button of a row: its debug selector (and id), icon and
+/// label (tooltip and VoiceOver).
+struct RowButton {
+    selector: &'static str,
+    icon: IconName,
+    label: &'static str,
+}
+
+impl RowButton {
+    /// The button of `kind` on a row of `group` (`all`: the group row).
+    fn of(kind: FileActionKind, group: GitGroup, all: bool) -> Self {
+        let (selector, icon, label) = match (kind, all) {
+            (FileActionKind::Stage, false) if group == GitGroup::Conflicts => {
+                ("git-stage", icons::GIT_STAGE, strings::GIT_MARK_RESOLVED)
+            }
+            (FileActionKind::Stage, false) => ("git-stage", icons::GIT_STAGE, strings::GIT_STAGE),
+            (FileActionKind::Stage, true) => {
+                ("git-stage-all", icons::GIT_STAGE, strings::GIT_STAGE_ALL)
+            }
+            (FileActionKind::Unstage, false) => {
+                ("git-unstage", icons::GIT_UNSTAGE, strings::GIT_UNSTAGE)
+            }
+            (FileActionKind::Unstage, true) => (
+                "git-unstage-all",
+                icons::GIT_UNSTAGE,
+                strings::GIT_UNSTAGE_ALL,
+            ),
+            (FileActionKind::Discard, false) => {
+                ("git-discard", icons::GIT_DISCARD, strings::GIT_DISCARD)
+            }
+            (FileActionKind::Discard, true) => (
+                "git-discard-all",
+                icons::GIT_DISCARD,
+                strings::GIT_DISCARD_ALL,
+            ),
+            (FileActionKind::Trash, false) => {
+                ("git-discard", icons::GIT_TRASH, strings::GIT_MOVE_TO_TRASH)
+            }
+            (FileActionKind::Trash, true) => {
+                ("git-discard-all", icons::GIT_TRASH, strings::GIT_TRASH_ALL)
+            }
+        };
+        Self {
+            selector,
+            icon,
+            label,
+        }
+    }
+}
+
+/// The hover group of a file row: its buttons show on hover.
+const GIT_ROW_GROUP: &str = "git-row";
+
+/// The hover group of a group title row.
+const GIT_GROUP_ROW_GROUP: &str = "git-group-row";
+
 /// The name of a repository: the name of its root folder.
 fn repo_name(id: &RepoId) -> String {
     id.root()
@@ -792,6 +1083,21 @@ impl Render for GitPanel {
                     .on_action(cx.listener(Self::collapse_selected))
                     .on_action(cx.listener(Self::expand_selected))
                     .on_action(cx.listener(Self::open_selected))
+                    .on_action(cx.listener(Self::toggle_staged))
+                    // The Git menu acts on the selected row while the list
+                    // has focus; else on the active tab (workspace view).
+                    .when(
+                        self.selected_action(FileActionKind::Stage).is_some(),
+                        |this| this.on_action(cx.listener(Self::stage_file)),
+                    )
+                    .when(
+                        self.selected_action(FileActionKind::Unstage).is_some(),
+                        |this| this.on_action(cx.listener(Self::unstage_file)),
+                    )
+                    .when(
+                        self.selected_action(FileActionKind::Discard).is_some(),
+                        |this| this.on_action(cx.listener(Self::discard_changes)),
+                    )
                     .flex_1()
                     .min_h_0()
                     // The top row is part of the session.

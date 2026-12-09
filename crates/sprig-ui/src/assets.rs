@@ -38,6 +38,8 @@ icon_assets!(
         List,
         // Diff tab in the tab bar (#126).
         GitCompare,
+        // Move to Trash button of an untracked file in the Git panel (#148).
+        Trash,
     ]
 );
 
@@ -116,9 +118,17 @@ pub mod icons {
     pub const DIFF_OPEN_FILE: IconName = IconName::FileText;
     /// A diff tab in the tab bar (#126).
     pub const DIFF_TAB: IconName = IconName::GitCompare;
+    /// Git panel: Stage and Stage All (#148).
+    pub const GIT_STAGE: IconName = IconName::Plus;
+    /// Git panel: Unstage and Unstage All.
+    pub const GIT_UNSTAGE: IconName = IconName::Minus;
+    /// Git panel: Discard Changes and Discard All.
+    pub const GIT_DISCARD: IconName = IconName::Undo2;
+    /// Git panel: Move to Trash of an untracked file.
+    pub const GIT_TRASH: IconName = IconName::Trash;
 
     /// All of them, for the test.
-    pub const ALL: [IconName; 34] = [
+    pub const ALL: [IconName; 38] = [
         ALERT_NOTE,
         ALERT_TIP,
         ALERT_IMPORTANT,
@@ -153,6 +163,10 @@ pub mod icons {
         DIFF_INLINE,
         DIFF_OPEN_FILE,
         DIFF_TAB,
+        GIT_STAGE,
+        GIT_UNSTAGE,
+        GIT_DISCARD,
+        GIT_TRASH,
     ];
 }
 

@@ -903,7 +903,7 @@ fn flow_9_git(setup: &Setup, app: &App, cx: &mut TestAppContext) {
     app.wait_for_gutter(|gutter| gutter.diffs_applied() > 0, cx);
     assert!(app.gutter(cx).read_with(cx, |g, _| g.marks().is_empty()));
 
-    // File ▸ Compare with HEAD on the BOM and CRLF file: no changes.
+    // Git ▸ Compare with HEAD on the BOM and CRLF file: no changes.
     cx.dispatch_action(app.handle, CompareWithHead);
     app.draw(cx);
     let (target, content) = app.active_diff_content(cx);

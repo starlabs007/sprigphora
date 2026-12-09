@@ -50,6 +50,11 @@ url = "2.5.9"
 # delegate. Same version as gpui uses.
 objc2 = "0.6.5"
 
+# Discard of an untracked file moves it to the Trash (G-14, #148 OQ-4).
+# MIT. No default features: they are for other systems (dates for the
+# freedesktop trash).
+trash = { version = "5.4.0", default-features = false }
+
 # Cancel of a remote git command (G-17, TDD §10.3, #147): signals to its
 # process group and a wait that does not reap, with no `unsafe` in
 # sprig-git. Already in the tree through `tempfile`; same version.
