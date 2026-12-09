@@ -8,6 +8,12 @@
 //! the visible rows). Also the walk that finds nested repositories (once
 //! per workspace, and after a `.git` comes or goes).
 //!
+//! Then the ignore rules (#132): a `.gitignore` at the root and in each
+//! folder. The time to read them ([`RepoIgnore::load`], background), and
+//! the UI-thread time of the ignore check of a full watch batch
+//! ([`MAX_BATCH_PATHS`] paths), once with paths in an ignored build
+//! folder and once with paths of tracked files.
+//!
 //! ```text
 //! cargo run --release -p sprig-ui --example git_status_timing
 //! ```
@@ -23,7 +29,7 @@ use std::{
 
 use sprig_git::{CliGitBackend, FindOptions, GitBackend, RepoId, RepoStatus, find_git};
 use sprig_ui::git_store::RepoMarks;
-use sprig_workspace::find_repo_roots;
+use sprig_workspace::{MAX_BATCH_PATHS, RepoIgnore, find_repo_roots};
 
 /// Folders in the repository.
 const FOLDERS: usize = 100;
@@ -40,6 +46,12 @@ const VISIBLE_ROWS: usize = 60;
 const RACY_WAIT: Duration = Duration::from_millis(1_100);
 /// Runs of each case; the report shows the median.
 const RUNS: usize = 5;
+/// The root `.gitignore`: rules of a Rust and a Node project.
+const ROOT_RULES: &str = "/target/\nnode_modules/\n*.log\n.env\ndist/\ncoverage/\n*.tmp\n.cache/\n";
+/// The `.gitignore` of each folder.
+const FOLDER_RULES: &str = "*.bak\nbuild/\n!keep.bak\n";
+/// A path below the ignored build folder, as `cargo build` writes it.
+const BUILD_PATH: &str = "target/debug/build/sprig-0123456789abcdef/out";
 
 fn main() {
     let git = find_git(&FindOptions::new(None)).expect("a git to measure with");
@@ -72,6 +84,51 @@ fn main() {
         changed = target;
         let (status, marks, ui) = measure(&backend, &repo, &root, &files);
         println!("| {target} | {} | {} | {} |", ms(status), ms(marks), ms(ui));
+    }
+    println!();
+    measure_ignore(&root, &files);
+}
+
+/// Write the ignore files, then print the time to read the rules and the
+/// time of the ignore check of one batch.
+fn measure_ignore(root: &Path, files: &[PathBuf]) {
+    fs::write(root.join(".gitignore"), ROOT_RULES).expect("root rules");
+    for folder in 0..FOLDERS {
+        fs::write(root.join(format!("d{folder}/.gitignore")), FOLDER_RULES).expect("folder rules");
+    }
+    let git_dir = root.join(".git");
+    let mut rules: Option<RepoIgnore> = None;
+    let load = median(|| {
+        let start = Instant::now();
+        rules = Some(RepoIgnore::load(root, &git_dir));
+        start.elapsed()
+    });
+    let rules = rules.expect("rules");
+    println!("Read the ignore rules (background): {}", ms(load));
+    let build: Vec<PathBuf> = (0..MAX_BATCH_PATHS)
+        .map(|ix| root.join(BUILD_PATH).join(format!("f{ix}.o")))
+        .collect();
+    // Tracked files in different folders: the check looks at each
+    // folder's rules up to the root.
+    let tracked: Vec<PathBuf> = files
+        .iter()
+        .step_by(files.len() / MAX_BATCH_PATHS)
+        .take(MAX_BATCH_PATHS)
+        .cloned()
+        .collect();
+    println!("| Batch of {MAX_BATCH_PATHS} paths | Ignored | UI thread |");
+    println!("| --- | --- | --- |");
+    for (name, paths) in [("Build folder", &build), ("Tracked files", &tracked)] {
+        let mut ignored = 0;
+        let time = median(|| {
+            let start = Instant::now();
+            ignored = paths
+                .iter()
+                .filter(|path| black_box(rules.is_ignored(path, false)))
+                .count();
+            start.elapsed()
+        });
+        println!("| {name} | {ignored} | {} |", ms(time));
     }
 }
 
