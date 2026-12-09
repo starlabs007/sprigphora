@@ -626,14 +626,32 @@ impl DiffView {
         cx.notify();
     }
 
+    /// Show `row` at the top of the list at the next frame.
+    pub fn scroll_to_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.scroll.scroll_to_item_strict(row, ScrollStrategy::Top);
+        cx.notify();
+    }
+
     /// The index of the row at the top of the list.
-    fn top_row(&self) -> usize {
+    pub fn top_row(&self) -> usize {
         let state = self.scroll.0.borrow();
         match &state.deferred_scroll_to_item {
             Some(deferred) if matches!(deferred.strategy, ScrollStrategy::Top) => {
                 deferred.item_index
             }
-            _ => state.base_handle.logical_scroll_top().0,
+            // Not `logical_scroll_top`: a uniform list keeps the bounds of
+            // the shown rows only, so it gives an index in those rows.
+            _ => {
+                let rows = self.model().map_or(0, |m| m.row_count(self.layout));
+                match state.last_item_size {
+                    Some(size) if rows > 0 && !size.contents.height.is_zero() => {
+                        let row_height = size.contents.height / rows as f32;
+                        let top = -state.base_handle.offset().y / row_height;
+                        (top.max(0.).floor() as usize).min(rows - 1)
+                    }
+                    _ => 0,
+                }
+            }
         }
     }
 

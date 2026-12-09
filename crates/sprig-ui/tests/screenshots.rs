@@ -20,10 +20,13 @@ use gpui_kit::{
     WindowOptions, px, size,
 };
 use sprig_git::{
-    AheadBehind, BranchStatus, Change, Conflict, EntryKind, Head, RepoStatus, StatusEntry, Upstream,
+    AheadBehind, BlobRev, BranchStatus, Change, Conflict, EntryKind, Head, RepoStatus, StatusEntry,
+    Upstream,
 };
+use sprig_settings::DiffLayout;
 use sprig_test_support::{FakeGitBackend, golden};
 use sprig_ui::{Git, GitRow, SettingsStore, SidebarPanel, ThemeStore, ViewMode, WorkspaceView};
+use sprig_workspace::DiffTarget;
 
 /// Window width in points. The test window has a scale factor of 2, so the
 /// image is twice as large in pixels. With the sidebar, the content is
@@ -47,6 +50,18 @@ const GIT_PANEL_DELETED_FILE: &str = "docs/old.md";
 
 /// The folder that the git golden opens, to show a badge in it.
 const GIT_OPEN_FOLDER: &str = "images";
+
+/// Changes from the `HEAD` version of the fixture to the file on disk, for
+/// the diff goldens (#126): `(in HEAD, on disk)`. A changed word, a removed
+/// line and an added line.
+const DIFF_HEAD_CHANGES: [(&str, &str); 3] = [
+    ("title: Preview fixture", "title: Read mode fixture"),
+    (
+        "# Read mode\n\nA line that the working tree removed.\n\n",
+        "# Read mode\n\n",
+    ),
+    ("- First bullet\n", "- First bullet\n- Second bullet\n"),
+];
 
 /// The query of the Search panel golden: it is in both fixture files.
 const SEARCH_QUERY: &str = "link";
@@ -404,6 +419,68 @@ fn capture_git_panel(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result
     Ok(image)
 }
 
+/// A diff tab of the fixture, `HEAD` against the working tree, in
+/// `layout`, in the light theme (#126).
+fn capture_diff(
+    cx: &mut HeadlessAppContext,
+    root: &Path,
+    layout: DiffLayout,
+) -> anyhow::Result<image::RgbaImage> {
+    let disk = std::fs::read_to_string(root.join(FIXTURE_FILE))?;
+    let mut head = disk.clone();
+    for (in_head, on_disk) in DIFF_HEAD_CHANGES {
+        anyhow::ensure!(head.contains(on_disk), "the fixture has no {on_disk:?}");
+        head = head.replacen(on_disk, in_head, 1);
+    }
+    let git = Arc::new(FakeGitBackend::new());
+    let repo = git.add_repo(root);
+    git.set_status(&repo, git_status());
+    git.set_blob(&repo, BlobRev::Head, FIXTURE_FILE, Some(head.as_bytes()));
+    cx.update(|cx| cx.set_global(Git(git)));
+    let root = root.to_path_buf();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: Default::default(),
+            size: size(px(WINDOW_WIDTH), px(SEARCH_WINDOW_HEIGHT)),
+        })),
+        focus: false,
+        show: false,
+        ..Default::default()
+    };
+    let (handle, view) = cx.update(|cx| {
+        let root = root.clone();
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| WorkspaceView::new(Some(root), window, cx))
+        })
+    })?;
+    let handle: AnyWindowHandle = handle;
+    cx.run_until_parked();
+    cx.update(|cx| ThemeStore::system_appearance_changed(WindowAppearance::Light, cx));
+    settle(cx, handle)?;
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.open_diff(root.join(FIXTURE_FILE), DiffTarget::HeadToWorkingTree, cx);
+        })
+    });
+    settle(cx, handle)?;
+    let diff = cx
+        .update(|cx| view.read(cx).diff().cloned())
+        .ok_or_else(|| anyhow::anyhow!("no diff tab"))?;
+    cx.update(|cx| diff.update(cx, |diff, cx| diff.set_layout(layout, cx)));
+    settle(cx, handle)?;
+    let image = cx.capture_screenshot(handle)?;
+    cx.update_window(handle, |_, window, _| window.remove_window())?;
+    Ok(image)
+}
+
+fn diff_side_by_side(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<image::RgbaImage> {
+    capture_diff(cx, root, DiffLayout::SideBySide)
+}
+
+fn diff_inline(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<image::RgbaImage> {
+    capture_diff(cx, root, DiffLayout::Inline)
+}
+
 fn main() -> ExitCode {
     let golden_dir = repo_path("fixtures/golden");
     let out_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("screenshots");
@@ -490,6 +567,8 @@ fn main() -> ExitCode {
             capture_git as fn(&mut HeadlessAppContext, &Path) -> anyhow::Result<image::RgbaImage>,
         ),
         ("git-panel-light", capture_git_panel),
+        ("diff-side-by-side-light", diff_side_by_side),
+        ("diff-inline-light", diff_inline),
     ] {
         let result = capture(&mut cx, &root)
             .map_err(|err| format!("{name}: {err:#}"))

@@ -140,7 +140,7 @@ release. Do the "Before release" part before each release.
 | --- | --- | --- |
 | 9.10 | In a repo with a conflict, a staged file that is changed again, a deleted file and an untracked file, press ⌃⇧G. | The sidebar shows the Git panel; the list has the focus. The section shows the repo name and branch. Groups Merge Conflicts, Staged Changes, Changes, Untracked, each with a count; the staged file is in Staged Changes and in Changes. Names have the badge color; the letters are at the right edge. |
 | 9.11 | Press ↓ ↑, then ← two times, then →. | The selection moves; ← goes to the section title, then collapses it; → expands it. |
-| 9.12 | Click a file row; then hover another row and click its file button. | Each file opens in a tab (the diff view comes in M3-06). The deleted file opens nothing. |
+| 9.12 | Click a file row; then hover another row and click its file button. | The row opens a diff tab; the file button opens the file in a tab. The deleted file opens a diff with an empty right side. |
 | 9.13 | Select a row, then run `git add` on another file in Terminal. | The list changes within a moment; the selected row stays selected. |
 | 9.14 | Set `"git": {"path": "/nope"}` in the settings. | The panel shows "Git features are off." with the reason and an Open Settings button. Remove the setting: the list comes back. |
 | 9.15 | Open a folder that is not in a repo and show the Git panel. | "No git repository." |
@@ -156,6 +156,19 @@ release. Do the "Before release" part before each release.
 | 9.20 | Save, then run `git add` on the file in Terminal. | The marks go; the text does not move left. |
 | 9.21 | Open an untracked file, and a file of a folder that is not a repo, in a split mode. | No strip and no marks. |
 | 9.22 | Open a tracked 5 MB file with many changes; type at the top. | Typing is as smooth as with no changes. |
+
+### Diff view (G-7, G-8, G-10, #126)
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 9.23 | In the Git panel, click a file in Staged Changes, then the same file in Changes. | Two diff tabs: "(HEAD ↔ Index)" and "(Index ↔ Working Tree)". Removed lines are red on the left, added lines green on the right, changed words have a stronger color. Old and new line numbers show. |
+| 9.24 | Click the inline button in the tab header, then the side by side button. | Inline: one column with `-` and `+` rows and two line number columns. The same line stays at the top. Another diff tab keeps its layout. |
+| 9.25 | Open the file in a split mode, type a new first line, do not save. Look at the Index ↔ Working Tree tab. | Within a moment the diff shows the new line. The file on disk does not change. |
+| 9.26 | Save, then run `git add` on the file in Terminal. | The Index ↔ Working Tree tab shows "No changes."; the HEAD ↔ Index tab shows the changes. |
+| 9.27 | Remove the last newline of a tracked file, save, open its diff. | "No newline at end of file" shows under the last line on the right (side by side) and on the `+` row (inline). |
+| 9.28 | Open the active file with File ▸ Compare with HEAD. | A "(HEAD ↔ Working Tree)" tab. |
+| 9.29 | Open the diff of a tracked image and of a 5 MB file with many changes; scroll the 5 MB diff fast, also left and right. | The image shows "Binary file: no text diff.". The big diff scrolls smoothly; the line numbers stay in place when it scrolls left and right. |
+| 9.30 | Quit with diff tabs open, start again; then close a diff tab and press ⌘⇧T. | The diff tabs come back with their layout; ⌘⇧T reopens the closed one. |
 
 ## Before release
 

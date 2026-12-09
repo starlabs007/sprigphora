@@ -10,7 +10,7 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_git::{BlobRev, BranchStatus, Change, EntryKind, Head, RepoId, RepoStatus, StatusEntry};
@@ -18,7 +18,7 @@ use sprig_settings::DiffLayout;
 use sprig_test_support::{FakeGitBackend, FakeWatcher};
 use sprig_ui::{
     DiffContent, DiffView, FileWatcher, Git, WorkspaceView,
-    actions::{CompareWithHead, ReopenClosedTab},
+    actions::{CompareWithHead, ReopenClosedTab, ToggleDiffLayout},
     diff_view::DIFF_UPDATE_DEBOUNCE,
 };
 use sprig_workspace::{DiffTarget, FsEvent, read_session};
@@ -151,6 +151,30 @@ impl Flow {
 
     fn type_text(&self, text: &str, cx: &mut TestAppContext) {
         VisualTestContext::from_window(self.handle, cx).simulate_input(text);
+        draw_all(cx);
+    }
+
+    /// Set the index version of [`FILE`] and the file on disk.
+    fn set_texts(&self, index: &[u8], disk: &[u8]) {
+        self.git
+            .set_blob(&self.repo, BlobRev::Index, FILE, Some(index));
+        fs::write(self.file(), disk).unwrap();
+    }
+
+    fn bounds(
+        &self,
+        selector: &'static str,
+        cx: &mut TestAppContext,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        VisualTestContext::from_window(self.handle, cx).debug_bounds(selector)
+    }
+
+    fn click(&self, selector: &'static str, cx: &mut TestAppContext) {
+        let bounds = self
+            .bounds(selector, cx)
+            .unwrap_or_else(|| panic!("{selector} shows"));
+        VisualTestContext::from_window(self.handle, cx)
+            .simulate_click(bounds.center(), Modifiers::none());
         draw_all(cx);
     }
 
@@ -377,4 +401,131 @@ fn the_diff_follows_the_disk_and_the_index(cx: &mut TestAppContext) {
         changed_pair(&diff, cx),
         ("staged again".to_owned(), "other app".to_owned())
     );
+}
+
+#[gpui::test]
+fn messages_for_no_changes_and_a_binary_file(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.set_texts(DISK_TEXT.as_bytes(), DISK_TEXT.as_bytes());
+    let diff = flow.open_diff(DiffTarget::IndexToWorkingTree, cx);
+    assert!(matches!(
+        cx.read(|cx| diff.read(cx).content().clone()),
+        DiffContent::NoChanges
+    ));
+    assert!(flow.bounds("diff-message", cx).is_some());
+    assert!(flow.bounds("diff-list", cx).is_none());
+    // A NUL byte: git and the app see a binary file.
+    flow.set_texts(DISK_TEXT.as_bytes(), b"GIF89a\0\0");
+    diff.update(cx, |diff, cx| diff.reload(cx));
+    draw_all(cx);
+    assert!(matches!(
+        cx.read(|cx| diff.read(cx).content().clone()),
+        DiffContent::Binary
+    ));
+    assert!(flow.bounds("diff-message", cx).is_some());
+}
+
+#[gpui::test]
+fn the_layout_buttons_and_the_action_change_only_the_tab(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let diff = flow.open_diff(DiffTarget::IndexToWorkingTree, cx);
+    let layout = |cx: &TestAppContext| cx.read(|cx| diff.read(cx).layout());
+    assert_eq!(layout(cx), DiffLayout::SideBySide, "the setting");
+    flow.click("diff-inline", cx);
+    assert_eq!(layout(cx), DiffLayout::Inline);
+    // Inline: the old and the new line are two rows (- then +).
+    let rows = cx.read(|cx| {
+        let diff = diff.read(cx);
+        diff.model().unwrap().row_count(diff.layout())
+    });
+    assert_eq!(rows, 4);
+    flow.click("diff-side-by-side", cx);
+    assert_eq!(layout(cx), DiffLayout::SideBySide);
+    // The action (with the focus in the tab) toggles too.
+    cx.dispatch_action(flow.handle, ToggleDiffLayout);
+    draw_all(cx);
+    assert_eq!(layout(cx), DiffLayout::Inline);
+    // A new diff tab takes the setting, not the layout of this tab.
+    let staged = flow.open_diff(DiffTarget::HeadToIndex, cx);
+    assert_eq!(
+        cx.read(|cx| staged.read(cx).layout()),
+        DiffLayout::SideBySide
+    );
+}
+
+/// Whether the "No newline at end of file" marker shows, and if so,
+/// whether it is in the left half of the rows.
+fn marker_on_left(flow: &Flow, cx: &mut TestAppContext) -> Option<bool> {
+    let marker = flow.bounds("diff-no-newline", cx)?;
+    let list = flow.bounds("diff-list", cx).expect("the rows show");
+    Some(marker.center().x < list.center().x)
+}
+
+#[gpui::test]
+fn a_final_newline_added_or_removed_shows_the_marker(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    // Added: the old side (index) has no final newline.
+    flow.set_texts(b"title\nend", b"title\nend\n");
+    let diff = flow.open_diff(DiffTarget::IndexToWorkingTree, cx);
+    let sides = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            let model = diff.read(cx).model().cloned().expect("a diff");
+            (model.old_no_newline(), model.new_no_newline())
+        })
+    };
+    assert_eq!(sides(cx), (Some(1), None));
+    assert_eq!(marker_on_left(&flow, cx), Some(true), "side by side: left");
+    diff.update(cx, |diff, cx| diff.set_layout(DiffLayout::Inline, cx));
+    draw_all(cx);
+    assert!(marker_on_left(&flow, cx).is_some(), "inline: on the - row");
+
+    // Removed: the new side (disk) has no final newline.
+    flow.set_texts(b"title\nend\n", b"title\nend");
+    diff.update(cx, |diff, cx| diff.reload(cx));
+    draw_all(cx);
+    assert_eq!(sides(cx), (None, Some(1)));
+    assert!(marker_on_left(&flow, cx).is_some(), "inline: on the + row");
+    diff.update(cx, |diff, cx| diff.set_layout(DiffLayout::SideBySide, cx));
+    draw_all(cx);
+    assert_eq!(
+        marker_on_left(&flow, cx),
+        Some(false),
+        "side by side: right"
+    );
+
+    // Both with no final newline and the last line the same: no marker.
+    flow.set_texts(b"old\nend", b"new\nend");
+    diff.update(cx, |diff, cx| diff.reload(cx));
+    draw_all(cx);
+    assert_eq!(sides(cx), (None, None));
+    assert_eq!(marker_on_left(&flow, cx), None);
+}
+
+#[gpui::test]
+fn the_layout_toggle_keeps_the_top_line(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    // Many lines, one change at the start: the rows of both layouts
+    // differ by one after it.
+    let lines: String = (0..500).map(|i| format!("line {i}\n")).collect();
+    let disk = format!("added\n{lines}");
+    flow.set_texts(lines.as_bytes(), disk.as_bytes());
+    let diff = flow.open_diff(DiffTarget::IndexToWorkingTree, cx);
+    diff.update(cx, |diff, cx| diff.scroll_to_row(200, cx));
+    draw_all(cx);
+    draw_all(cx);
+    let top = |cx: &TestAppContext| cx.read(|cx| diff.read(cx).top_row());
+    assert_eq!(top(cx), 200, "the scroll shows row 200 at the top");
+    // Side by side row 200 is new line 200 ("line 199"): inline row 200
+    // too (the added row is the only one with no old line).
+    diff.update(cx, |diff, cx| diff.set_layout(DiffLayout::Inline, cx));
+    draw_all(cx);
+    let inline = top(cx);
+    let line = cx.read(|cx| {
+        let model = diff.read(cx).model().cloned().unwrap();
+        match model.inline_rows()[inline] {
+            sprig_diff::InlineRow::Equal { new, .. } => model.new_line(new).to_owned(),
+            other => panic!("not an equal row: {other:?}"),
+        }
+    });
+    assert_eq!(line, "line 199");
 }
