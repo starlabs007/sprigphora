@@ -1,9 +1,10 @@
 //! Stage, unstage and discard (issue #148, G-12, G-14, TDD §9.4): the row
 //! and group buttons of the Git panel, Space and ⌘⌫, the Git menu items,
 //! the discard confirm, the move of an untracked file to the Trash, the
-//! error alert and the dimmed row. The fake git backend changes only its
-//! own status, and the fake Trash only records paths: no test changes the
-//! work tree (F-11).
+//! error alert, the dimmed row, and the tabs of files moved to the Trash.
+//! The fake git backend changes only its own status: no git write changes
+//! the work tree (F-11). The fake Trash removes the file and records its
+//! path, as a move to the Trash would.
 
 use std::{
     cell::Cell,
@@ -26,7 +27,7 @@ use sprig_ui::{
     git_actions::CONFIRM_MAX_LISTED_FILES,
     strings,
 };
-use sprig_workspace::FsEvent;
+use sprig_workspace::{DiffTarget, FsEvent};
 use tempfile::TempDir;
 
 use crate::app::{AppPaths, init_with, open_folders, open_workspace_window};
@@ -138,6 +139,7 @@ fn open(cx: &mut TestAppContext) -> Flow {
         cx.set_global(FileWatcher(Arc::new(watcher.clone())));
         cx.set_global(Git(git.clone()));
         cx.set_global(Trash(Arc::new(move |path: &Path| {
+            fs::remove_file(path).map_err(|err| err.to_string())?;
             sink.lock().unwrap().push(path.to_path_buf());
             Ok(())
         })));
@@ -295,6 +297,45 @@ impl Flow {
         self.draw(cx);
         cx.read(|cx| self.view.read(cx).document().cloned())
             .expect("a document is open")
+    }
+
+    fn open_diff(&self, path: &str, target: DiffTarget, cx: &mut TestAppContext) {
+        let path = self.root.join(path);
+        self.view.update(cx, |view, cx| {
+            view.open_diff(path, target, cx);
+        });
+        self.draw(cx);
+    }
+
+    /// The document tabs by path relative to the root, and the diff tabs
+    /// by path and target.
+    fn tabs(&self, cx: &TestAppContext) -> (Vec<PathBuf>, Vec<(PathBuf, DiffTarget)>) {
+        cx.read(|cx| {
+            let view = self.view.read(cx);
+            let relative = |path: &Path| path.strip_prefix(&self.root).unwrap().to_path_buf();
+            let documents = view
+                .tab_documents(cx)
+                .iter()
+                .filter_map(|d| d.read(cx).path().map(relative))
+                .collect();
+            let diffs = view
+                .tab_diffs(cx)
+                .iter()
+                .map(|d| (relative(d.read(cx).path()), d.read(cx).target()))
+                .collect();
+            (documents, diffs)
+        })
+    }
+
+    fn list_focused(&self, cx: &mut TestAppContext) -> bool {
+        let panel = self.panel(cx);
+        cx.update(|cx| {
+            self.handle
+                .update(cx, |_, window, cx| {
+                    panel.read(cx).contains_focus(window, cx)
+                })
+                .unwrap()
+        })
     }
 
     fn files_on_disk(&self) -> Vec<(String, Vec<u8>)> {
@@ -652,4 +693,67 @@ fn a_button_acts_on_its_row_after_the_rows_move(cx: &mut TestAppContext) {
     panel.update(cx, |panel, cx| panel.press_button(&target, false, cx));
     flow.draw(cx);
     assert!(flow.take_writes().is_empty());
+}
+
+#[gpui::test]
+fn moving_files_to_the_trash_closes_their_clean_tabs(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    // new.md: a clean document tab and its diff tab.
+    flow.open_file("new.md", cx);
+    flow.open_diff("new.md", DiffTarget::IndexToWorkingTree, cx);
+    // docs/new2.md: a tab with unsaved text, its diff tab and its Compare
+    // tab.
+    flow.open_file("docs/new2.md", cx);
+    flow.keys("cmd-e", cx);
+    flow.visual(cx).simulate_input("Typed ");
+    flow.draw(cx);
+    flow.open_diff("docs/new2.md", DiffTarget::IndexToWorkingTree, cx);
+    flow.open_diff("docs/new2.md", DiffTarget::DiskToWorkingTree, cx);
+    let reopen = cx.read(|cx| flow.view.read(cx).closed_tab_count());
+
+    flow.select("Untracked 2", false, cx);
+    flow.click("git-discard-all", cx);
+    flow.answer(strings::GIT_MOVE_TO_TRASH, cx);
+    assert!(!flow.root.join("new.md").exists());
+    // The clean tabs closed. The tab with unsaved text stays (its text is
+    // not lost), and so does its Compare tab.
+    assert_eq!(
+        flow.tabs(cx),
+        (
+            vec![PathBuf::from("docs/new2.md")],
+            vec![(PathBuf::from("docs/new2.md"), DiffTarget::DiskToWorkingTree)]
+        )
+    );
+    // Not on the ⌘⇧T stack: the files are gone. The focus stays in the
+    // list.
+    assert_eq!(cx.read(|cx| flow.view.read(cx).closed_tab_count()), reopen);
+    assert!(flow.list_focused(cx));
+}
+
+#[gpui::test]
+fn a_failed_move_to_the_trash_keeps_the_tabs_of_the_files_not_moved(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    // The second file of the group fails.
+    cx.update(|cx| {
+        cx.set_global(Trash(Arc::new(|path: &Path| {
+            if path.ends_with("new.md") {
+                return Err("no permission".to_owned());
+            }
+            fs::remove_file(path).map_err(|err| err.to_string())
+        })))
+    });
+    flow.open_file("docs/new2.md", cx);
+    flow.open_file("new.md", cx);
+    flow.select("Untracked 2", false, cx);
+    flow.click("git-discard-all", cx);
+    flow.answer(strings::GIT_MOVE_TO_TRASH, cx);
+    assert_eq!(
+        flow.prompt(cx),
+        Some((
+            strings::GIT_TRASH_FAILED.to_owned(),
+            "no permission".to_owned()
+        ))
+    );
+    flow.answer(strings::OK, cx);
+    assert_eq!(flow.tabs(cx), (vec![PathBuf::from("new.md")], Vec::new()));
 }

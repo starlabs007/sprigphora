@@ -1261,7 +1261,11 @@ impl DiffView {
             DiffContent::Failed(err) => format!("{}\n{err}", strings::DIFF_FAILED).into(),
             DiffContent::Binary => strings::DIFF_BINARY.into(),
             DiffContent::TooLarge => strings::diff_too_large(DIFF_MAX_MB).into(),
-            DiffContent::NoFile => strings::DIFF_NO_FILE.into(),
+            DiffContent::NoFile => {
+                let (old, new) = side_names(self.target);
+                let staged = self.target.new_side() == DiffSide::Index;
+                strings::diff_no_file(old, new, staged).into()
+            }
             DiffContent::NoChanges => strings::DIFF_NO_CHANGES.into(),
             DiffContent::EmptyFileAdded => strings::DIFF_EMPTY_FILE_ADDED.into(),
             DiffContent::EmptyFileDeleted => strings::DIFF_EMPTY_FILE_DELETED.into(),

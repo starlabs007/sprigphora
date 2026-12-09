@@ -1,6 +1,7 @@
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    fs,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -587,6 +588,16 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let kind = action.kind;
+        // The files to move to the Trash: their tabs close when they are
+        // gone (#156 smoke 10.1).
+        let trash_paths: Vec<PathBuf> = match kind {
+            FileActionKind::Trash => action
+                .files
+                .iter()
+                .map(|file| action.repo.root().join(&file.path))
+                .collect(),
+            _ => Vec::new(),
+        };
         let (repo, rows, op) = action.into_write(cx);
         let Some(task) = self
             .git
@@ -594,8 +605,22 @@ impl WorkspaceView {
         else {
             return;
         };
-        cx.spawn_in(window, async move |_, cx| {
-            let Err(err) = ActionError::from_result(task.await) else {
+        cx.spawn_in(window, async move |this, cx| {
+            let result = ActionError::from_result(task.await);
+            if !trash_paths.is_empty() {
+                // Also after a failure: the files before it are in the
+                // Trash.
+                let gone = cx
+                    .background_spawn(async move {
+                        trash_paths
+                            .into_iter()
+                            .filter(|path| fs::symlink_metadata(path).is_err())
+                            .collect::<HashSet<PathBuf>>()
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| this.close_tabs_of_trashed(&gone, cx));
+            }
+            let Err(err) = result else {
                 return;
             };
             tracing::warn!(?kind, "git write failed: {err:?}");
@@ -615,6 +640,53 @@ impl WorkspaceView {
             });
         })
         .detach();
+    }
+
+    /// The files `gone` were moved to the Trash from the app: close their
+    /// tabs, as other apps do for a delete that the user asked for (#156
+    /// smoke 10.1). A document tab with unsaved changes stays open with the
+    /// deleted-file bar, so its text is not lost; so does its Compare tab
+    /// (it compares that text). The closed tabs do not go on the ⌘⇧T stack
+    /// (their files are gone), and the focus stays where it is.
+    fn close_tabs_of_trashed(&mut self, gone: &HashSet<PathBuf>, cx: &mut Context<Self>) {
+        if gone.is_empty() {
+            return;
+        }
+        // A tab path can have a symlink in its folder (`/tmp`); the trashed
+        // paths are under the real root of the repository. The file is
+        // gone, so only its folder can be resolved.
+        let is_gone = |path: &Path| {
+            gone.contains(path)
+                || path
+                    .parent()
+                    .zip(path.file_name())
+                    .and_then(|(folder, name)| Some(fs::canonicalize(folder).ok()?.join(name)))
+                    .is_some_and(|real| gone.contains(&real))
+        };
+        let mut kept: HashSet<PathBuf> = HashSet::new();
+        let mut close: Vec<TabId> = Vec::new();
+        for (id, document) in &self.documents {
+            let document = document.read(cx);
+            let Some(path) = document.path().filter(|path| is_gone(path)) else {
+                continue;
+            };
+            if document.is_dirty() {
+                kept.insert(path.to_path_buf());
+            } else {
+                close.push(*id);
+            }
+        }
+        for (id, diff) in &self.diffs {
+            let diff = diff.read(cx);
+            let compare_kept =
+                diff.target() == DiffTarget::DiskToWorkingTree && kept.contains(diff.path());
+            if is_gone(diff.path()) && !compare_kept {
+                close.push(*id);
+            }
+        }
+        for id in close {
+            self.close_tab_now(id, false, false, cx);
+        }
     }
 
     /// The action of `kind` on the file of the active tab (Git menu, when
@@ -1493,9 +1565,15 @@ impl WorkspaceView {
     /// but a Compare tab (F-5) does not: it shows unsaved text and a change
     /// on disk, which are gone later (as in the session).
     fn remove_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
+        self.close_tab_now(id, true, true, cx);
+    }
+
+    /// [`Self::remove_tab`]: `remember` puts the tab on the ⌘⇧T stack,
+    /// `focus` focuses the tab that becomes active.
+    fn close_tab_now(&mut self, id: TabId, remember: bool, focus: bool, cx: &mut Context<Self>) {
         if let Some(diff) = self.diffs.remove(&id) {
             let diff = diff.read(cx);
-            if diff.target().in_session() {
+            if remember && diff.target().in_session() {
                 self.closed_tabs.push(ClosedTab {
                     path: diff.path().to_path_buf(),
                     kind: ClosedKind::Diff {
@@ -1505,7 +1583,7 @@ impl WorkspaceView {
                 });
             }
             self.update_state(cx, |state| state.close(id));
-            self.tab_changed(true, cx);
+            self.tab_changed(focus, cx);
             return;
         }
         let Some(document) = self.documents.get(&id).cloned() else {
@@ -1531,10 +1609,10 @@ impl WorkspaceView {
         if dirty {
             self.document_text_changed(&document, cx);
         }
-        if let Some(closed) = closed {
+        if let Some(closed) = closed.filter(|_| remember) {
             self.closed_tabs.push(closed);
         }
-        self.tab_changed(true, cx);
+        self.tab_changed(focus, cx);
     }
 
     /// ⌘⇧T: open the last closed tab again, with its mode, split layout,

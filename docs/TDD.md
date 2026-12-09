@@ -1669,6 +1669,15 @@ and the status bar read from it.
     `osascript`, and macOS asks to let the app control Finder). The move
     runs in the write queue too, so the status after it runs. Finder may
     show no "Put Back" for the file (a macOS bug). Tests set a fake.
+  - **Tabs of a file moved to the Trash (#156 smoke 10.1):** as in other
+    editors, a delete that the user asked for in the app closes the file's
+    tabs. When the move ends (also after a failure: the files before it
+    moved), the app checks which files are gone, then closes their clean
+    document tabs and all their diff tabs. A document tab with unsaved
+    changes stays open with the deleted-file bar (its text is not lost),
+    and so does its Compare tab. The closed tabs do not go on the ⌘⇧T
+    stack (their files are gone), and the focus stays where it is. A
+    discard of a tracked file deletes nothing: its tabs stay and reload.
   - **Errors:** an alert (Warning, OK) with the title of the action
     ("Could not stage the changes." …) and, as the detail, a hint for a
     known `Refusal` (`Locked` in M4-03) and git's text. A write that a
@@ -1838,7 +1847,11 @@ Diff tab (M3-06, #126, `sprig-ui/src/diff_view.rs`):
   (20, the search limit) shows "too large"; a side with a NUL byte shows
   "binary"; equal sides show "No changes."; an empty file with no other
   version shows "New empty file." or "Empty file deleted."; a file
-  outside a repository shows "No git repository.". The old diff stays until the new one is
+  outside a repository shows "No git repository."; when neither side has
+  the file, the message names both sides and the likely cause: "This file
+  is not in Index or in Working Tree. It was deleted, moved or renamed."
+  (when the new side is the index: "It is not staged now.", #156 smoke
+  10.1). The old diff stays until the new one is
   ready, so the view does not flash.
 - Rows: one `uniform_list` with a fixed row height (`DIFF_LINE_HEIGHT_EM`
   of the editor font), no wrap. Old and new line numbers (two columns

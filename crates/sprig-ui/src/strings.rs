@@ -825,8 +825,17 @@ pub const DIFF_OPEN_FILE: &str = "Open File";
 pub const DIFF_NO_CHANGES: &str = "No changes.";
 /// Diff view: a version is not text.
 pub const DIFF_BINARY: &str = "Binary file: no text diff.";
-/// Diff view: neither version has the file.
-pub const DIFF_NO_FILE: &str = "Neither version has this file.";
+/// Diff view: neither version has the file (#156 smoke 10.1). `old` and
+/// `new` are the names of the versions. `staged` is true when the new
+/// version is the index: the file is not staged now.
+pub fn diff_no_file(old: &str, new: &str, staged: bool) -> String {
+    let cause = if staged {
+        "It is not staged now."
+    } else {
+        "It was deleted, moved or renamed."
+    };
+    format!("This file is not in {old} or in {new}. {cause}")
+}
 /// Diff view: no repository holds the file.
 pub const DIFF_NO_REPOSITORY: &str = "This file is not in a git repository.";
 /// Diff view: git did not read a version (the error follows).
@@ -921,6 +930,14 @@ mod tests {
 
     #[test]
     fn diff_texts() {
+        assert_eq!(
+            diff_no_file(DIFF_SIDE_INDEX, DIFF_SIDE_WORKING_TREE, false),
+            "This file is not in Index or in Working Tree. It was deleted, moved or renamed."
+        );
+        assert_eq!(
+            diff_no_file(DIFF_SIDE_HEAD, DIFF_SIDE_INDEX, true),
+            "This file is not in HEAD or in Index. It is not staged now."
+        );
         assert_eq!(
             diff_tab_title("a.md", DIFF_SIDE_INDEX, DIFF_SIDE_WORKING_TREE),
             "a.md (Index ↔ Working Tree)"
