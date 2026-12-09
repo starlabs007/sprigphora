@@ -600,3 +600,62 @@ fn cmd_e_toggles_the_layout_of_the_active_diff_tab(cx: &mut TestAppContext) {
     draw_all(cx);
     assert_eq!(layout(cx), DiffLayout::SideBySide);
 }
+
+#[gpui::test]
+fn a_save_makes_the_diff_read_the_disk(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let diff = flow.open_diff(DiffTarget::IndexToWorkingTree, cx);
+    let path = flow.file();
+    flow.view
+        .update(cx, |view, cx| view.open_file(path, None, cx));
+    draw_all(cx);
+    cx.simulate_keystrokes(flow.handle, "cmd-e");
+    draw_all(cx);
+    flow.type_text("new\n", cx);
+    cx.executor().advance_clock(DIFF_UPDATE_DEBOUNCE);
+    draw_all(cx);
+    cx.simulate_keystrokes(flow.handle, "cmd-s");
+    draw_all(cx);
+    assert_eq!(
+        fs::read_to_string(flow.file()).unwrap(),
+        format!("new\n{DISK_TEXT}")
+    );
+    // The tab is clean: the diff has no buffer, so a disk change counts
+    // (with a buffer, `disk_changed` keeps the buffer text).
+    fs::write(flow.file(), "title\nsaved elsewhere\nend\n").unwrap();
+    diff.update(cx, |diff, cx| diff.disk_changed(cx));
+    draw_all(cx);
+    assert_eq!(flow.new_line(&diff, cx), "saved elsewhere");
+}
+
+#[gpui::test]
+fn the_line_numbers_stay_in_place_when_the_text_scrolls(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let long = "x".repeat(400);
+    flow.set_texts(b"title\nend\n", format!("title\n{long}\nend\n").as_bytes());
+    flow.open_diff(DiffTarget::IndexToWorkingTree, cx);
+    let number = flow.bounds("diff-number", cx).expect("numbers show");
+    let text = flow.bounds("diff-text", cx).expect("text shows");
+    let list = flow.bounds("diff-list", cx).expect("the rows show");
+    VisualTestContext::from_window(flow.handle, cx).simulate_event(gpui::ScrollEvent {
+        position: list.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(-200.), gpui::px(0.))),
+        ..gpui::ScrollEvent::default()
+    });
+    draw_all(cx);
+    assert_eq!(flow.bounds("diff-number", cx), Some(number));
+    let moved = flow.bounds("diff-text", cx).expect("text shows");
+    assert_eq!(moved.origin.x, text.origin.x - gpui::px(200.));
+}
+
+#[gpui::test]
+fn the_tab_tooltip_has_the_path_and_the_versions(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let diff = flow.open_diff(DiffTarget::HeadToIndex, cx);
+    let path = flow.file();
+    cx.read(|cx| {
+        let diff = diff.read(cx);
+        assert_eq!(diff.name(), FILE);
+        assert_eq!(diff.tooltip(), format!("{} (HEAD ↔ Index)", path.display()));
+    });
+}

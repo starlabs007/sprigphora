@@ -1035,6 +1035,7 @@ fn number_cell(line: Option<usize>, style: &RowStyle) -> impl IntoElement {
         .px(px(layout::DIFF_CELL_PADDING_X))
         .text_right()
         .text_color(style.muted)
+        .debug_selector(|| "diff-number".into())
         .children(line.map(|line| (line + 1).to_string()))
 }
 
@@ -1071,6 +1072,7 @@ fn text_cell(
         .overflow_hidden()
         .child(
             h_flex()
+                .debug_selector(|| "diff-text".into())
                 .absolute()
                 .left(scroll_x)
                 .h_full()

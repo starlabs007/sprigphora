@@ -159,19 +159,14 @@ release. Do the "Before release" part before each release.
 
 ### Diff view (G-7, G-8, G-10, #126)
 
+Real git, real menus and a real display only: the rest of the diff view is in `sprigphora/src/diff_view_tests.rs` and the diff goldens.
+
 | # | Step | Expected |
 | --- | --- | --- |
-| 9.23 | In the Git panel, click a file in Staged Changes, then the same file in Changes. | Two diff tabs with a compare icon: "notes.md staged" and "notes.md unstaged"; the tooltip, the breadcrumb and the header show the versions ("HEAD ↔ Index", "Index ↔ Working Tree"). Removed lines are red on the left, added lines green on the right, changed words have a stronger color. Old and new line numbers show. |
-| 9.24 | Click the inline button in the tab header, then the side by side button. Then press ⌘E, click a file in the sidebar tree, and press ⌘E again; also use View ▸ Toggle Diff Layout. | Inline: one column with `-` and `+` rows and two line number columns. The same line stays at the top. Another diff tab keeps its layout. ⌘E and the menu item toggle the layout; in a document tab ⌘E still cycles the view modes. |
-| 9.25 | Open the file in a split mode, type a new first line, do not save. Look at the Index ↔ Working Tree tab. | Within a moment the diff shows the new line. The file on disk does not change. |
-| 9.26 | Save, then run `git add` on the file in Terminal. | The Index ↔ Working Tree tab shows "No changes."; the HEAD ↔ Index tab shows the changes. |
-| 9.27 | Remove the last newline of a tracked file, save, open its diff. | "No newline at end of file" shows under the last line on the right (side by side) and on the `+` row (inline). |
-| 9.28 | Open the active file with File ▸ Compare with HEAD. | A diff tab "name HEAD" (HEAD ↔ Working Tree). |
-| 9.29 | Open the diff of a tracked image and of a 5 MB file with many changes; scroll the 5 MB diff fast, also left and right. | The image shows "Binary file: no text diff.". The big diff scrolls smoothly; the line numbers stay in place when it scrolls left and right. |
-| 9.30 | Quit with diff tabs open, start again; then close a diff tab and press ⌘⇧T. | The diff tabs come back with their layout; ⌘⇧T reopens the closed one. |
-| 9.31 | Add a long line of Chinese or Japanese text to a tracked file; open its diff, scroll to the right end, then press ⌘E. | The end of the line can be seen. After ⌘E the text is still on screen, not empty rows. |
-| 9.32 | `touch new.md`, then click it in Untracked. | "New empty file." |
-| 9.33 | Open the staged and the unstaged diff of one file. | The two tabs show no folder name after the title. |
+| 9.23 | In a real repo, change a tracked file and stage a part of it (`git add -p`). In the Git panel, click the file in Staged Changes, then in Changes. Then run `git add` on the file in Terminal. | Two diff tabs, "staged" and "unstaged", with the real git versions. After `git add`, within a moment the "unstaged" tab shows "No changes." and the "staged" tab shows all changes. |
+| 9.24 | With a diff tab active, use View ▸ Toggle Diff Layout; with a document tab active, use File ▸ Compare with HEAD. | The menu item shows ⌘E and toggles the layout; Compare with HEAD opens a "HEAD" diff tab. In a document tab View ▸ Toggle Diff Layout is disabled. |
+| 9.25 | Open the diff of a tracked 5 MB file with many changes. Scroll fast up and down, and left and right with a trackpad. | The scroll is smooth (no visible frame drops). |
+| 9.26 | Add a long line of Chinese or Japanese text to a tracked file; open its diff and scroll to the right end. | The end of the line can be seen, with no large empty space after it. |
 
 ## Before release
 
