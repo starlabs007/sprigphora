@@ -4,9 +4,9 @@
 //! [`DiffView`] reads both versions ([`DiffSide`]) on the background
 //! executor: `HEAD` and the index with `git cat-file`, the working tree from
 //! the buffer of a tab with unsaved changes ([`DiffView::set_buffer`]) or
-//! else from disk, and the disk side of Compare (F-5) from disk. Then it computes the line diff, the rows of both
-//! layouts and the word diffs ([`DiffModel`]), also on the background
-//! executor.
+//! else from disk, and the disk side of Compare (F-5) from disk. Then it
+//! computes the line diff, the rows of both layouts and the word diffs
+//! ([`DiffModel`]), also on the background executor.
 //!
 //! All rows have one height and no soft wrap, so the rows are a gpui
 //! `uniform_list` (P-4). The text of both sides scrolls left and right
@@ -42,6 +42,7 @@ use gpui_component::{
 };
 use ropey::Rope;
 use sprig_diff::{InlineRow, LineDiff, Lines, SideRow, WordDiffs};
+use sprig_document::ByteFormat;
 use sprig_git::{BlobRev, GitBackend, GitError, RepoId, RepoStatus};
 use sprig_settings::{BYTES_PER_MB, DiffLayout};
 use sprig_theme::DiffColor;
@@ -51,6 +52,7 @@ use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 use crate::{
     actions::ToggleDiffLayout,
     assets::icons,
+    document_view::{encoding_label, line_ending_label},
     git_gutter::{GUTTER_DIFF_DEBOUNCE, relative_path},
     git_store::{Git, GitStore, GitStoreEvent},
     layout,
@@ -474,9 +476,30 @@ pub struct SideSource {
     /// The file.
     pub path: PathBuf,
     /// The text of a tab with unsaved changes: the working tree.
-    pub buffer: Option<Rope>,
+    pub buffer: Option<BufferText>,
     /// The size limit in bytes.
     pub max_bytes: u64,
+}
+
+/// The text of a tab with unsaved changes, and how a save writes it.
+#[derive(Clone, Debug)]
+pub struct BufferText {
+    /// The text (all line endings `"\n"`).
+    pub text: Rope,
+    /// The line endings and BOM of the tab. A tab with unsaved changes is
+    /// UTF-8: a file in another encoding opens read-only (F-10).
+    pub format: ByteFormat,
+}
+
+/// The result of [`load`].
+#[derive(Clone, Debug)]
+pub struct Loaded {
+    /// What the view shows.
+    pub content: DiffContent,
+    /// Compare (F-5): the file on disk has other line endings or another
+    /// encoding than the tab text. The diff of the decoded text does not
+    /// show this.
+    pub format_note: Option<String>,
 }
 
 impl SideSource {
@@ -486,7 +509,7 @@ impl SideSource {
             DiffSide::Head => self.read_blob(BlobRev::Head),
             DiffSide::Index => self.read_blob(BlobRev::Index),
             DiffSide::WorkingTree => self.read_working_tree(),
-            DiffSide::Disk => self.read_disk(),
+            DiffSide::Disk => self.read_disk().map(|(text, _)| text),
         }
     }
 
@@ -508,32 +531,43 @@ impl SideSource {
 
     fn read_working_tree(&self) -> Result<SideText, ReadError> {
         if let Some(buffer) = &self.buffer {
-            return Ok(if buffer.len() as u64 > self.max_bytes {
+            return Ok(if buffer.text.len() as u64 > self.max_bytes {
                 SideText::TooLarge
             } else {
-                SideText::Text(buffer.to_string())
+                SideText::Text(buffer.text.to_string())
             });
         }
-        self.read_disk()
+        self.read_disk().map(|(text, _)| text)
     }
 
-    /// The file on disk, also when a tab has unsaved changes.
-    fn read_disk(&self) -> Result<SideText, ReadError> {
+    /// The file on disk, also when a tab has unsaved changes, and the
+    /// labels of its line endings and encoding (for text only).
+    fn read_disk(&self) -> Result<(SideText, Option<String>), ReadError> {
         let failed = |err: io::Error| {
             tracing::warn!(path = %self.path.display(), "diff view: {err}");
             ReadError::Failed(err.to_string())
         };
         match fs::metadata(&self.path) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(SideText::Missing),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Ok((SideText::Missing, None));
+            }
             Err(err) => return Err(failed(err)),
-            Ok(meta) if meta.len() > self.max_bytes => return Ok(SideText::TooLarge),
+            Ok(meta) if meta.len() > self.max_bytes => return Ok((SideText::TooLarge, None)),
             Ok(_) => {}
         }
-        match fs::read(&self.path) {
-            Ok(bytes) => Ok(side_text(&bytes)),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(SideText::Missing),
-            Err(err) => Err(failed(err)),
+        let bytes = match fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Ok((SideText::Missing, None));
+            }
+            Err(err) => return Err(failed(err)),
+        };
+        if sprig_document::is_binary(&bytes) {
+            return Ok((SideText::Binary, None));
         }
+        let decoded = sprig_document::decode(&bytes);
+        let format = format_label(decoded.format, decoded.encoding.map(|e| e.name()));
+        Ok((SideText::Text(decoded.text), Some(format)))
     }
 }
 
@@ -546,10 +580,37 @@ fn side_text(bytes: &[u8]) -> SideText {
     }
 }
 
+/// The line endings and encoding of a text, as the status bar names them.
+fn format_label(format: ByteFormat, encoding: Option<&str>) -> String {
+    strings::text_format(
+        line_ending_label(format.line_ending),
+        &encoding_label(format.bom, encoding),
+    )
+}
+
 /// Read both versions of `target` and diff them (blocking).
-pub fn load(source: &SideSource, target: DiffTarget, word_limit_bytes: usize) -> DiffContent {
-    let read = |side| source.read(side);
-    match (read(target.old_side()), read(target.new_side())) {
+pub fn load(source: &SideSource, target: DiffTarget, word_limit_bytes: usize) -> Loaded {
+    // The disk side of Compare also gives its line endings and encoding.
+    let (old, disk_format) = match target.old_side() {
+        DiffSide::Disk => match source.read_disk() {
+            Ok((text, format)) => (Ok(text), format),
+            Err(err) => (Err(err), None),
+        },
+        side => (source.read(side), None),
+    };
+    // Only a tab with unsaved changes has a format of its own; with no
+    // buffer both sides are the disk.
+    let tab_format = source
+        .buffer
+        .as_ref()
+        .map(|buffer| format_label(buffer.format, None));
+    let format_note = match (disk_format, tab_format) {
+        (Some(disk), Some(tab)) if disk != tab => {
+            Some(strings::compare_format_differs(&disk, &tab))
+        }
+        _ => None,
+    };
+    let content = match (old, source.read(target.new_side())) {
         (Ok(old), Ok(new)) => compute(old, new, word_limit_bytes),
         (Err(ReadError::NoRepository), _) | (_, Err(ReadError::NoRepository)) => {
             DiffContent::NoRepository
@@ -557,6 +618,10 @@ pub fn load(source: &SideSource, target: DiffTarget, word_limit_bytes: usize) ->
         (Err(ReadError::Failed(err)), _) | (_, Err(ReadError::Failed(err))) => {
             DiffContent::Failed(err.into())
         }
+    };
+    Loaded {
+        content,
+        format_note,
     }
 }
 
@@ -647,7 +712,10 @@ pub struct DiffView {
     layout: DiffLayout,
     store: Entity<GitStore>,
     /// The text of a tab of the file with unsaved changes.
-    buffer: Option<Rope>,
+    buffer: Option<BufferText>,
+    /// Compare (F-5): the line endings or encoding on disk differ from the
+    /// tab (see [`Loaded::format_note`]).
+    format_note: Option<SharedString>,
     /// The status of the repository at the last load: a new status `Arc`
     /// loads again (a stage, a commit, a checkout).
     read_for: Option<Arc<RepoStatus>>,
@@ -686,7 +754,7 @@ impl DiffView {
         path: PathBuf,
         target: DiffTarget,
         layout: DiffLayout,
-        buffer: Option<Rope>,
+        buffer: Option<BufferText>,
         store: Entity<GitStore>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -716,6 +784,7 @@ impl DiffView {
             layout,
             store,
             buffer,
+            format_note: None,
             read_for: None,
             content: DiffContent::Loading,
             zoom: Zoom::default(),
@@ -751,6 +820,12 @@ impl DiffView {
     /// What the view shows.
     pub fn content(&self) -> &DiffContent {
         &self.content
+    }
+
+    /// Compare (F-5): the note on other line endings or another encoding
+    /// on disk, if they differ from the tab.
+    pub fn format_note(&self) -> Option<&SharedString> {
+        self.format_note.as_ref()
     }
 
     /// The diff, if the view shows one.
@@ -867,7 +942,7 @@ impl DiffView {
     /// no such tab has changes: then the working tree is read from disk.
     /// An edit diffs again after [`DIFF_UPDATE_DEBOUNCE`]; no buffer (a
     /// save, a tab closed with no save) at once.
-    pub fn set_buffer(&mut self, buffer: Option<Rope>, cx: &mut Context<Self>) {
+    pub fn set_buffer(&mut self, buffer: Option<BufferText>, cx: &mut Context<Self>) {
         let debounce = if buffer.is_some() {
             DIFF_UPDATE_DEBOUNCE
         } else {
@@ -957,13 +1032,14 @@ impl DiffView {
             if !debounce.is_zero() {
                 cx.background_executor().timer(debounce).await;
             }
-            let content = cx
+            let loaded = cx
                 .background_spawn(async move { load(&source, target, word_limit) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.load_task = None;
                 this.loads += 1;
-                this.set_content(content, cx);
+                this.format_note = loaded.format_note.map(SharedString::from);
+                this.set_content(loaded.content, cx);
             });
         }));
     }
@@ -1434,6 +1510,22 @@ impl Render for DiffView {
             .size_full()
             .bg(theme.background)
             .child(self.render_header(cx))
+            // A warning, as the disk bar messages.
+            .when_some(self.format_note.clone(), |this, note| {
+                this.child(
+                    div()
+                        .id("diff-format-note")
+                        .debug_selector(|| "diff-format-note".into())
+                        .flex_none()
+                        .px(px(layout::BAR_PADDING_X))
+                        .py(px(layout::FIND_BAR_PADDING_Y))
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .text_sm()
+                        .text_color(theme.warning)
+                        .child(note),
+                )
+            })
             .when_some(message, |this, message| {
                 this.child(
                     div()
@@ -1672,7 +1764,10 @@ mod tests {
             backend: None,
             repo: None,
             path: path.clone(),
-            buffer: buffer.map(Rope::from),
+            buffer: buffer.map(|text| BufferText {
+                text: Rope::from(text),
+                format: ByteFormat::default(),
+            }),
             max_bytes,
         };
         let read = |source: SideSource| source.read(DiffSide::WorkingTree).unwrap();
@@ -1698,10 +1793,58 @@ mod tests {
             let source = source(Some(buffer), 100);
             load(&source, DiffTarget::DiskToWorkingTree, NO_WORD_LIMIT)
         };
-        let DiffContent::Diff(model) = both("buffer\n") else {
+        let DiffContent::Diff(model) = both("buffer\n").content else {
             panic!("a diff");
         };
         assert_eq!((model.old_line(0), model.new_line(0)), ("disk", "buffer"));
-        assert!(matches!(both("disk\n"), DiffContent::NoChanges));
+        let same = both("disk\n");
+        assert!(matches!(same.content, DiffContent::NoChanges));
+        assert_eq!(same.format_note, None, "same line endings and encoding");
+    }
+
+    /// Compare (F-5): the decoded texts are the same, but the line endings
+    /// or the encoding on disk are not those of the tab. A note says so.
+    #[test]
+    fn compare_notes_other_line_endings_and_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        let compare = |buffer: Option<ByteFormat>| {
+            let source = SideSource {
+                backend: None,
+                repo: None,
+                path: path.clone(),
+                buffer: buffer.map(|format| BufferText {
+                    text: Rope::from("café\n"),
+                    format,
+                }),
+                max_bytes: 100,
+            };
+            load(&source, DiffTarget::DiskToWorkingTree, NO_WORD_LIMIT)
+        };
+        let lf = ByteFormat::default();
+        let tab = strings::text_format(strings::LINE_ENDING_LF, strings::ENCODING_UTF8);
+
+        fs::write(&path, "café\r\n").unwrap();
+        let loaded = compare(Some(lf));
+        assert!(matches!(loaded.content, DiffContent::NoChanges));
+        let disk = strings::text_format(strings::LINE_ENDING_CRLF, strings::ENCODING_UTF8);
+        assert_eq!(
+            loaded.format_note,
+            Some(strings::compare_format_differs(&disk, &tab))
+        );
+
+        // windows-1252 bytes of the same text.
+        fs::write(&path, b"caf\xe9\n").unwrap();
+        let note = compare(Some(lf)).format_note.expect("a note");
+        assert!(note.contains("windows-1252"), "{note}");
+
+        // A UTF-8 BOM on disk.
+        fs::write(&path, "\u{FEFF}café\n").unwrap();
+        let note = compare(Some(lf)).format_note.expect("a note");
+        assert!(note.contains(strings::ENCODING_UTF8_BOM), "{note}");
+
+        // No buffer (after Reload or a save): both sides are the disk.
+        fs::write(&path, "café\r\n").unwrap();
+        assert_eq!(compare(None).format_note, None);
     }
 }

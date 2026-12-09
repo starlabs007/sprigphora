@@ -950,7 +950,11 @@ makes on a network volume (README).
    (right), target `DiskToWorkingTree`. It needs no git repository. The
    bar stays until Reload or Keep Mine. The diff tab follows a new change
    on disk (watcher event) and an edit in the tab (debounce); after Reload
-   or a save its two sides are equal ("No changes."). Compare only reads
+   or a save its two sides are equal ("No changes."). Both sides are
+   decoded text, so the diff does not show other line endings, a BOM or
+   another encoding on disk: when these differ from the tab, a warning
+   line under the header names both ("Line endings or encoding differ. On
+   disk: CRLF, UTF-8. In the editor: LF, UTF-8."). Compare only reads
    (F-11).
 6. If the file was deleted (or moved away): show "This file was deleted on
    disk. Save creates it again." The tab name is struck through. Keep the
@@ -1770,7 +1774,10 @@ Diff tab (M3-06, #126, `sprig-ui/src/diff_view.rs`):
   `GitStoreEvent::BaseChanged` of the file's repository load again.
 - Session: `TabSession.diff = {target, layout}` (optional, so version 1
   files still load). A Compare tab is not kept (`DiffTarget::in_session`):
-  its right side is unsaved text, which the session does not keep. ⌘⇧T reopens a closed diff tab with its target and
+  its right side is unsaved text, which the session does not keep. When it
+  is the active tab, the next kept tab is the active one in the session,
+  else the kept tab before it. A closed Compare tab does not go on the
+  ⌘⇧T stack either. ⌘⇧T reopens a closed diff tab with its target and
   layout.
 
 Measured scroll cost (P-4, `sprig-ui/examples/diff_timing.rs`, release,

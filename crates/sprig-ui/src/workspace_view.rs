@@ -22,7 +22,6 @@ use gpui_component::{
 };
 
 use gpui_kit::assets::IconName;
-use ropey::Rope;
 use sprig_settings::{DiffLayout, ModeSwitch};
 use sprig_workspace::{
     ClosedTabs, DiffTarget, FsEvent, Tab, TabId, TabSession, WindowFrame, WindowSession, Workspace,
@@ -38,7 +37,7 @@ use crate::{
         ToggleSidebar, ZoomIn, ZoomOut,
     },
     assets::icons,
-    diff_view::{self, DiffView, DiffViewEvent},
+    diff_view::{self, BufferText, DiffView, DiffViewEvent},
     document_view::{
         DocumentEvent, DocumentView, MatchTarget, OtherTabCheck, ViewMode, ViewState,
         loading_spinner,
@@ -944,14 +943,17 @@ impl WorkspaceView {
     /// The text of a tab of the file at `path` with unsaved changes: the
     /// working tree of a diff (G-10). A rope clone is cheap; the diff makes
     /// a string of it on the background executor.
-    fn dirty_text(&self, path: &Path, cx: &App) -> Option<Rope> {
+    fn dirty_text(&self, path: &Path, cx: &App) -> Option<BufferText> {
         self.documents
             .values()
             .map(|document| document.read(cx))
             .filter(|document| document.is_dirty())
             .filter_map(DocumentView::document)
             .find(|doc| doc.path().is_some_and(|p| same_file(p, path)))
-            .map(|doc| doc.text().clone())
+            .map(|doc| BufferText {
+                text: doc.text().clone(),
+                format: doc.format(),
+            })
     }
 
     /// The diff tabs of the file at `path`.
@@ -1350,17 +1352,21 @@ impl WorkspaceView {
         GuardResult::Close
     }
 
-    /// Close the tab `id` now, with no guard. It goes on the ⌘⇧T stack.
+    /// Close the tab `id` now, with no guard. It goes on the ⌘⇧T stack,
+    /// but a Compare tab (F-5) does not: it shows unsaved text and a change
+    /// on disk, which are gone later (as in the session).
     fn remove_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
         if let Some(diff) = self.diffs.remove(&id) {
             let diff = diff.read(cx);
-            self.closed_tabs.push(ClosedTab {
-                path: diff.path().to_path_buf(),
-                kind: ClosedKind::Diff {
-                    target: diff.target(),
-                    layout: diff.layout(),
-                },
-            });
+            if diff.target().in_session() {
+                self.closed_tabs.push(ClosedTab {
+                    path: diff.path().to_path_buf(),
+                    kind: ClosedKind::Diff {
+                        target: diff.target(),
+                        layout: diff.layout(),
+                    },
+                });
+            }
             self.update_state(cx, |state| state.close(id));
             self.tab_changed(true, cx);
             return;
@@ -1632,9 +1638,15 @@ impl WorkspaceView {
                 .restoring_tabs
                 .as_ref()
                 .is_none_or(|restoring| restoring.active_before != active_id);
+            // The active tab is not kept (untitled, Compare): the next kept
+            // tab becomes the active one, else the kept tab before it.
+            let mut active_skipped = false;
+            let mut last_ix = None;
             for tab in state.tabs() {
+                let is_active = user_activated && active_id == Some(tab.id);
                 let Some(entry) = self.tab_session(tab, cx) else {
                     // Untitled tabs have no file to open again.
+                    active_skipped |= is_active;
                     continue;
                 };
                 let ix = match tabs
@@ -1647,9 +1659,14 @@ impl WorkspaceView {
                         tabs.len() - 1
                     }
                 };
-                if user_activated && active_id == Some(tab.id) {
+                if is_active || active_skipped {
                     active_tab = Some(ix);
+                    active_skipped = false;
                 }
+                last_ix = Some(ix);
+            }
+            if active_skipped && last_ix.is_some() {
+                active_tab = last_ix;
             }
         }
         WindowSession {

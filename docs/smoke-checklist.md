@@ -169,6 +169,7 @@ Real git, real menus and a real display only: the rest of the diff view is in `s
 | 9.25 | Turn on View ▸ Show Frame Rate. Open the diff of a tracked 5 MB file with many changes. Scroll fast up and down, and left and right with a trackpad. Stop, and wait 2 s. | The scroll is smooth (no visible frame drops). While it scrolls, the counter in the status bar shows about the refresh rate of the display (for example "120 fps") and a slowest frame under its frame budget (8.3 ms at 120 Hz). After the stop it shows "0 fps" (P-4, P-8). |
 | 9.26 | Add a long line of Chinese or Japanese text to a tracked file; open its diff and scroll to the right end. | While it scrolls, a horizontal scrollbar shows at the bottom. The scroll stops when the end of the line reaches the right edge. |
 | 9.28 | In a folder that is not a git repo, type in a file (do not save). Change and save it in another editor. Click Compare in the bar. Change the file in the other editor again, then type more in the tab. Then click Reload (Discard). | A "disk" diff tab opens: Disk (left) and Editor (right). The bar stays in the document tab. The diff follows the second change and your typing. After Reload the diff tab shows "No changes." (F-5, #127). |
+| 9.29 | Type in a file (do not save). In another editor, save the file with CRLF line endings. Click Compare in the bar. | A warning line under the diff header says that the line endings differ (On disk: CRLF; In the editor: LF) (#127). |
 
 ## Before release
 

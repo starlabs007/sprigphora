@@ -224,6 +224,26 @@ pub struct EditorView {
     pub scroll_y: f64,
 }
 
+/// The name of `line_ending`, as the status bar shows it.
+pub fn line_ending_label(line_ending: LineEnding) -> &'static str {
+    match line_ending {
+        LineEnding::Lf => strings::LINE_ENDING_LF,
+        LineEnding::CrLf => strings::LINE_ENDING_CRLF,
+        LineEnding::Mixed => strings::LINE_ENDING_MIXED,
+    }
+}
+
+/// The name of an encoding, as the status bar shows it: `encoding` is the
+/// WHATWG name of a file that is not UTF-8, else `None`; `bom` is a UTF-8
+/// byte order mark.
+pub fn encoding_label(bom: bool, encoding: Option<&str>) -> String {
+    match encoding {
+        Some(name) => name.to_owned(),
+        None if bom => strings::ENCODING_UTF8_BOM.to_owned(),
+        None => strings::ENCODING_UTF8.to_owned(),
+    }
+}
+
 /// Where a search result opens a document (S-4, TDD §8.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatchTarget {
@@ -761,21 +781,19 @@ impl DocumentView {
 
     /// The line endings of the file, as the status bar shows them.
     pub fn line_ending_label(&self) -> Option<&'static str> {
-        Some(match self.document.as_ref()?.format().line_ending {
-            LineEnding::Lf => strings::LINE_ENDING_LF,
-            LineEnding::CrLf => strings::LINE_ENDING_CRLF,
-            LineEnding::Mixed => strings::LINE_ENDING_MIXED,
-        })
+        Some(line_ending_label(
+            self.document.as_ref()?.format().line_ending,
+        ))
     }
 
     /// The encoding of the file, as the status bar shows it.
     pub fn encoding_label(&self) -> Option<String> {
         let document = self.document.as_ref()?;
-        Some(match document.read_only() {
-            Some(ReadOnlyReason::Encoding(name)) => name.to_string(),
-            _ if document.format().bom => strings::ENCODING_UTF8_BOM.to_string(),
-            _ => strings::ENCODING_UTF8.to_string(),
-        })
+        let encoding = match document.read_only() {
+            Some(ReadOnlyReason::Encoding(name)) => Some(name),
+            _ => None,
+        };
+        Some(encoding_label(document.format().bom, encoding))
     }
 
     /// Let the document ask the window about other tabs (Save As).

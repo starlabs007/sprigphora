@@ -378,6 +378,18 @@ pub const DISCARD: &str = "Discard";
 pub const KEEP_MINE: &str = "Keep Mine";
 /// Bar button: open a diff of the file on disk and the text in the tab.
 pub const COMPARE_WITH_DISK: &str = "Compare";
+/// Compare (F-5): the file on disk has other line endings or another
+/// encoding than the tab text, which the diff of the decoded text does
+/// not show. `disk` and `editor` are "line endings, encoding" each.
+pub fn compare_format_differs(disk: &str, editor: &str) -> String {
+    format!("Line endings or encoding differ. On disk: {disk}. In the editor: {editor}.")
+}
+
+/// The line endings and the encoding of one side, for
+/// [`compare_format_differs`].
+pub fn text_format(line_ending: &str, encoding: &str) -> String {
+    format!("{line_ending}, {encoding}")
+}
 /// Bar in a tab whose file was deleted or moved away (TDD §8.3 step 6).
 /// The title bar Save button shows for it.
 pub const DELETED_ON_DISK_BAR: &str = "This file was deleted on disk. Save creates it again.";

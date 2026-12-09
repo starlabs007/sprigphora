@@ -666,8 +666,44 @@ fn compare_opens_the_diff_of_the_disk_and_the_tab(cx: &mut TestAppContext) {
     assert_eq!(flow.mtime(), mtime, "Compare does not write");
     assert_eq!(fs::read_to_string(flow.path()).unwrap(), "theirs\n");
     // The session does not keep the tab: its right side is unsaved text.
+    // With the Compare tab active, the document tab is the active one.
+    flow.open_file(flow.path(), cx);
+    flow.click("disk-compare", cx);
     let session = cx.read(|cx| flow.view.read(cx).session(cx));
     assert!(session.tabs.iter().all(|tab| tab.diff.is_none()));
+    assert_eq!(
+        session.active_tab.map(|ix| session.tabs[ix].path.clone()),
+        Some(flow.path())
+    );
+    // No line endings or encoding note: the disk and the tab are LF UTF-8.
+    assert!(!flow.shows("diff-format-note", cx));
+
+    // A closed Compare tab does not go on the ⌘⇧T stack.
+    flow.keys("cmd-w", cx);
+    assert!(cx.read(|cx| flow.view.read(cx).tab_diffs(cx).is_empty()));
+    flow.keys("cmd-shift-t", cx);
+    assert!(cx.read(|cx| flow.view.read(cx).tab_diffs(cx).is_empty()));
+}
+
+/// Compare shows a note when the file on disk has other line endings
+/// than the tab: the diff of the decoded text cannot show them.
+#[gpui::test]
+fn compare_notes_other_line_endings_on_disk(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.set_cursor(0, cx);
+    flow.type_text("mine ", cx);
+    fs::write(flow.path(), format!("mine {TEXT}").replace('\n', "\r\n")).unwrap();
+    flow.send(vec![FsEvent::Modified(flow.path())], cx);
+    flow.click("disk-compare", cx);
+
+    let diff = flow.diff(cx);
+    assert!(matches!(
+        diff.read_with(cx, |diff, _| diff.content().clone()),
+        DiffContent::NoChanges
+    ));
+    let note = diff.read_with(cx, |diff, _| diff.format_note().cloned());
+    assert!(note.is_some_and(|note| note.contains(strings::LINE_ENDING_CRLF)));
+    assert!(flow.shows("diff-format-note", cx));
 }
 
 /// The diff follows a second change on disk and an edit in the tab. After
