@@ -2,17 +2,29 @@
 
 use std::{
     collections::HashMap,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
+    process::Command,
     sync::{Arc, Mutex, MutexGuard},
 };
 
 use crate::{
-    BlobRev, GitBackend, GitError, GitExe, NOT_ABSOLUTE, RepoId, RepoInfo, RepoStatus,
+    BlobRev, Branch, BranchKind, GitBackend, GitError, GitExe, NOT_ABSOLUTE, RepoId, RepoInfo,
+    RepoStatus,
     blob::{Answer, CatFile, object_name},
-    command::{CAT_FILE, REV_PARSE, STATUS, read_command, run},
+    branches::{BRANCHES, parse_branches},
+    command::{
+        ADD, BRANCH, CAT_FILE, COMMIT, FOR_EACH_REF, LOG, RESET, RESTORE, REV_PARSE, STATUS,
+        SWITCH, read_command, run, run_write, with_env, write_command,
+    },
+    queue::WriteQueue,
     status::parse_status,
+    write::{
+        AMEND, COMMIT_ARGS, CREATE_BRANCH, DELETE_BRANCH, DISCARD, FORCE_DELETE_BRANCH, HAS_HEAD,
+        LAST_MESSAGE, STAGE, SWITCH_LOCAL, SWITCH_REMOTE, UNSTAGE, check_branch_name,
+        pathspec_input, with_paths_on_stdin,
+    },
 };
 
 /// The discovery command (TDD §10.4): the work tree root, then the git
@@ -57,12 +69,16 @@ type BlobReaderSlot = Arc<Mutex<BlobReader>>;
 
 /// The git CLI backend. Reads can run at the same time from many threads;
 /// the blob reads of one repository wait for each other (one `cat-file`
-/// process each).
+/// process each). The writes of one repository run one at a time, in the
+/// order they came (TDD §10.3).
 pub struct CliGitBackend {
     git: GitExe,
     /// Discovery results by folder (TDD §10.4).
     discovered: Mutex<HashMap<PathBuf, Option<RepoInfo>>>,
     blob_readers: Mutex<HashMap<RepoId, BlobReaderSlot>>,
+    writes: WriteQueue,
+    /// Extra environment of each command (not of `cat-file`).
+    env: Vec<(OsString, OsString)>,
 }
 
 impl CliGitBackend {
@@ -72,7 +88,17 @@ impl CliGitBackend {
             git,
             discovered: Mutex::default(),
             blob_readers: Mutex::default(),
+            writes: WriteQueue::default(),
+            env: Vec::new(),
         }
+    }
+
+    /// Set the variable `name` for each command (not for the `cat-file`
+    /// blob reader). Tests use it for a home folder with no user config
+    /// and a fixed author; the app sets nothing.
+    pub fn with_env(mut self, name: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.env.push((name.into(), value.into()));
+        self
     }
 
     /// The git that this backend runs.
@@ -86,9 +112,50 @@ impl CliGitBackend {
         lock(&self.blob_readers).remove(repo);
     }
 
+    /// A read command in `dir` with the extra environment.
+    fn read<I, S>(&self, dir: &Path, args: I) -> Command
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        with_env(read_command(&self.git.path, dir, args), &self.env)
+    }
+
+    /// Run a write command in `repo` through its queue, with `input` on
+    /// stdin.
+    fn write(
+        &self,
+        repo: &RepoId,
+        name: &'static str,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<(), GitError> {
+        let command = with_env(write_command(&self.git.path, repo.root(), args), &self.env);
+        self.writes
+            .run(repo, || run_write(name, command, input))
+            .map(drop)
+    }
+
+    /// Run the write `args` (a command that reads paths from stdin) for
+    /// `paths`. No paths: nothing runs (an empty list would mean all files
+    /// to some commands).
+    fn write_paths(
+        &self,
+        repo: &RepoId,
+        name: &'static str,
+        args: &[&'static str],
+        paths: &[PathBuf],
+    ) -> Result<(), GitError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let input = pathspec_input(paths)?;
+        self.write(repo, name, &with_paths_on_stdin(args), Some(&input))
+    }
+
     fn discover_folder(&self, folder: &Path) -> Result<Option<RepoInfo>, GitError> {
         let name = REV_PARSE;
-        let stdout = match run(name, read_command(&self.git.path, folder, DISCOVER_ARGS)) {
+        let stdout = match run(name, self.read(folder, DISCOVER_ARGS)) {
             Ok(stdout) => stdout,
             Err(GitError::Failed { stderr, .. })
                 if NOT_IN_WORK_TREE.iter().any(|part| stderr.contains(part)) =>
@@ -124,10 +191,7 @@ impl CliGitBackend {
 
     fn index_file(&self, repo: &RepoId) -> Result<PathBuf, GitError> {
         let name = REV_PARSE;
-        let stdout = run(
-            name,
-            read_command(&self.git.path, repo.root(), INDEX_PATH_ARGS),
-        )?;
+        let stdout = run(name, self.read(repo.root(), INDEX_PATH_ARGS))?;
         let line = stdout.strip_suffix(b"\n").unwrap_or(&stdout);
         if line.is_empty() {
             return Err(GitError::Parse {
@@ -163,10 +227,7 @@ impl GitBackend for CliGitBackend {
     }
 
     fn status(&self, repo: &RepoId) -> Result<RepoStatus, GitError> {
-        let stdout = run(
-            STATUS,
-            read_command(&self.git.path, repo.root(), STATUS_ARGS),
-        )?;
+        let stdout = run(STATUS, self.read(repo.root(), STATUS_ARGS))?;
         parse_status(&stdout)
     }
 
@@ -231,6 +292,65 @@ impl GitBackend for CliGitBackend {
     fn clear_discovered(&self) {
         lock(&self.discovered).clear();
     }
+
+    fn stage(&self, repo: &RepoId, paths: &[PathBuf]) -> Result<(), GitError> {
+        self.write_paths(repo, ADD, STAGE, paths)
+    }
+
+    fn unstage(&self, repo: &RepoId, paths: &[PathBuf]) -> Result<(), GitError> {
+        self.write_paths(repo, RESET, UNSTAGE, paths)
+    }
+
+    fn discard(&self, repo: &RepoId, paths: &[PathBuf]) -> Result<(), GitError> {
+        self.write_paths(repo, RESTORE, DISCARD, paths)
+    }
+
+    fn commit(&self, repo: &RepoId, message: &str, amend: bool) -> Result<(), GitError> {
+        let mut args = COMMIT_ARGS.to_vec();
+        if amend {
+            args.push(AMEND);
+        }
+        self.write(repo, COMMIT, &args, Some(message.as_bytes()))
+    }
+
+    fn last_commit_message(&self, repo: &RepoId) -> Result<Option<String>, GitError> {
+        match run(REV_PARSE, self.read(repo.root(), HAS_HEAD)) {
+            Ok(_) => {}
+            // `-q --verify` fails with no output when there is no commit.
+            Err(GitError::Failed { stderr, .. }) if stderr.is_empty() => return Ok(None),
+            Err(err) => return Err(err),
+        }
+        let stdout = run(LOG, self.read(repo.root(), LAST_MESSAGE))?;
+        Ok(Some(String::from_utf8_lossy(&stdout).into_owned()))
+    }
+
+    fn branches(&self, repo: &RepoId) -> Result<Vec<Branch>, GitError> {
+        parse_branches(&run(FOR_EACH_REF, self.read(repo.root(), BRANCHES))?)
+    }
+
+    fn create_branch(&self, repo: &RepoId, name: &str) -> Result<(), GitError> {
+        check_branch_name(SWITCH, name)?;
+        self.write(repo, SWITCH, &[CREATE_BRANCH, &[name]].concat(), None)
+    }
+
+    fn switch_branch(&self, repo: &RepoId, name: &str, kind: BranchKind) -> Result<(), GitError> {
+        check_branch_name(SWITCH, name)?;
+        let args = match kind {
+            BranchKind::Local => SWITCH_LOCAL,
+            BranchKind::Remote => SWITCH_REMOTE,
+        };
+        self.write(repo, SWITCH, &[args, &[name]].concat(), None)
+    }
+
+    fn delete_branch(&self, repo: &RepoId, name: &str, force: bool) -> Result<(), GitError> {
+        check_branch_name(BRANCH, name)?;
+        let args = if force {
+            FORCE_DELETE_BRANCH
+        } else {
+            DELETE_BRANCH
+        };
+        self.write(repo, BRANCH, &[args, &[name]].concat(), None)
+    }
 }
 
 /// A path from raw bytes.
@@ -239,8 +359,8 @@ fn path(bytes: &[u8]) -> PathBuf {
 }
 
 /// Lock `mutex`; a panic in another thread does not make the data bad
-/// (maps of results and processes).
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+/// (maps of results and processes, queue tickets).
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
 }
 

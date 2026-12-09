@@ -22,8 +22,11 @@
 //! executor, and read again when a `.gitignore` file or `info/exclude`
 //! changes. Until they are read, no event is skipped.
 //!
-//! The store only reads: git runs with `GIT_OPTIONAL_LOCKS=0`, so a status
-//! does not write the index (F-11, TDD §10.3).
+//! A status runs with `GIT_OPTIONAL_LOCKS=0`, so it does not write the
+//! index (F-11, TDD §10.3). Writes (M4, #146) go through
+//! [`GitStore::write`]: the writes of one repository run one after the
+//! other, in the order the window asked for them, and each one ends with a
+//! new status.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -33,6 +36,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_channel::oneshot;
 use gpui::{App, AppContext as _, Context, EventEmitter, Global, SharedString, Task};
 use sprig_git::{
     BranchStatus, Change, CliGitBackend, EntryKind, FindOptions, GitBackend, GitError, Head,
@@ -399,6 +403,18 @@ struct Repo {
     ignore_task: Option<Task<()>>,
 }
 
+/// The writes of one repository that the window asked for and that have
+/// not ended. Kept apart from [`Repo`]: a write that the user asked for
+/// runs to its end also when its repository leaves the window meanwhile
+/// (#154 review).
+struct WriteLine {
+    /// The last write asked for. The next write waits for it, so the
+    /// writes run in the order they were asked for.
+    tail: Task<()>,
+    /// Writes asked for that have not ended.
+    pending: usize,
+}
+
 impl Repo {
     fn new(info: RepoInfo) -> Self {
         Self {
@@ -440,6 +456,9 @@ pub struct GitStore {
     outside_generation: u64,
     /// Status jobs started, for tests (P-8: none when nothing changes).
     jobs_started: usize,
+    /// The writes that have not ended, by repository. A line goes when its
+    /// last write ends.
+    writes: HashMap<RepoId, WriteLine>,
     _git: gpui::Subscription,
 }
 
@@ -458,6 +477,7 @@ impl GitStore {
             outside_task: None,
             outside_generation: 0,
             jobs_started: 0,
+            writes: HashMap::new(),
             _git: git,
         }
     }
@@ -512,6 +532,80 @@ impl GitStore {
         if let Some(id) = self.repo_of(path).map(|repo| repo.info.id.clone()) {
             self.refresh(&id, cx);
         }
+    }
+
+    /// Run the write `op` on the repository `id` (stage, commit, …) on the
+    /// background executor, after the writes that the window asked for
+    /// before it. When it ends, the status of the repository (and of its
+    /// submodule parents) runs again, and [`GitStoreEvent::BaseChanged`]
+    /// tells the gutter that the index or `HEAD` can be new (TDD §9.4).
+    ///
+    /// `None` when git is off or `id` is not a repository of the window. A
+    /// write runs to its end also when its repository leaves the window
+    /// meanwhile; the task gives [`GitError::Cancelled`] only when the
+    /// window (the store) closes before the write ran.
+    pub fn write<T: Send + 'static>(
+        &mut self,
+        id: &RepoId,
+        op: impl FnOnce(&dyn GitBackend) -> Result<T, GitError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<T, GitError>>> {
+        let backend = Git::get(cx)?;
+        if !self.repos.contains_key(id) {
+            return None;
+        }
+        let parents = self.submodule_parents(id);
+        let (sender, receiver) = oneshot::channel();
+        let line = self.writes.remove(id);
+        let pending = line.as_ref().map_or(0, |line| line.pending) + 1;
+        let previous = line.map(|line| line.tail);
+        let tail = cx.spawn({
+            let id = id.clone();
+            async move |this, cx| {
+                if let Some(previous) = previous {
+                    previous.await;
+                }
+                let result = cx
+                    .background_spawn(async move { op(backend.as_ref()) })
+                    .await;
+                let _ = this.update(cx, |this, cx| this.write_done(&id, parents, cx));
+                // The caller can have dropped its task: no one waits.
+                let _ = sender.send(result);
+            }
+        });
+        self.writes.insert(id.clone(), WriteLine { tail, pending });
+        Some(cx.background_spawn(async move { receiver.await.unwrap_or(Err(GitError::Cancelled)) }))
+    }
+
+    /// Whether writes of `id` were asked for and have not ended.
+    pub fn is_writing(&self, id: &RepoId) -> bool {
+        self.writes.contains_key(id)
+    }
+
+    /// A write of `id` ended (also with an error: git can have changed
+    /// something before it failed). The parents that have `id` as a
+    /// submodule were found when the write was asked for, so they refresh
+    /// also when `id` left the window meanwhile (#154 review).
+    fn write_done(&mut self, id: &RepoId, parents: Vec<RepoId>, cx: &mut Context<Self>) {
+        if let Some(line) = self.writes.get_mut(id) {
+            line.pending -= 1;
+            if line.pending == 0
+                && let Some(line) = self.writes.remove(id)
+            {
+                // The tail is this write's own task, which is ending: detach
+                // it (a drop would cancel it), so the map holds only lines
+                // with writes.
+                line.tail.detach();
+            }
+        }
+        let mut ids = parents;
+        ids.insert(0, id.clone());
+        // `refresh` skips a repository that is not in the window.
+        for id in ids {
+            cx.emit(GitStoreEvent::BaseChanged(id.clone()));
+            self.refresh(&id, cx);
+        }
+        cx.notify();
     }
 
     /// A batch of the watcher: run the status of each repository that it

@@ -11,6 +11,6 @@ pub mod golden;
 pub mod http;
 pub mod watcher;
 
-pub use git::{FAKE_BRANCH, FakeGitBackend};
+pub use git::{FAKE_BRANCH, FakeGitBackend, WriteCall};
 pub use http::{Route, TestServer};
 pub use watcher::FakeWatcher;

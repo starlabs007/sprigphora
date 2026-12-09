@@ -15,14 +15,18 @@ use std::{
 use sprig_git::{CliGitBackend, GitExe, REPO_LOCAL_ENV, RepoId};
 use tempfile::TempDir;
 
-/// The fixed author, committer and time of all test commits, so that
-/// commit ids are the same on each run.
-const ENV: &[(&str, &str)] = &[
+/// The fixed author and committer of all test commits.
+const IDENTITY: &[(&str, &str)] = &[
     ("GIT_AUTHOR_NAME", "Test"),
     ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
-    ("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z"),
     ("GIT_COMMITTER_NAME", "Test"),
     ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+];
+
+/// The fixed time of all test commits (with [`IDENTITY`], commit ids are
+/// the same on each run), no system config, and English messages.
+const ENV: &[(&str, &str)] = &[
+    ("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z"),
     ("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z"),
     // No system or user config: the same repositories on each machine.
     ("GIT_CONFIG_NOSYSTEM", "1"),
@@ -78,6 +82,27 @@ impl Sandbox {
 
     pub fn path(&self, relative: &str) -> PathBuf {
         self.root.join(relative)
+    }
+
+    /// The backend under test, with the environment of the setup commands:
+    /// the sandbox's home folder (no user config), no system config, the
+    /// fixed author and time.
+    pub fn backend(&self) -> CliGitBackend {
+        IDENTITY
+            .iter()
+            .fold(self.backend_without_identity(), |backend, (name, value)| {
+                backend.with_env(name, value)
+            })
+    }
+
+    /// As [`backend`](Self::backend), but with no author or committer.
+    pub fn backend_without_identity(&self) -> CliGitBackend {
+        ENV.iter()
+            .fold(CliGitBackend::new(git_exe()), |backend, (name, value)| {
+                backend.with_env(name, value)
+            })
+            .with_env("HOME", &self.home)
+            .with_env("XDG_CONFIG_HOME", &self.home)
     }
 
     /// `git init` a new repository at `relative`.
@@ -201,6 +226,7 @@ where
         .arg(dir)
         .args(CONFIG)
         .args(args)
+        .envs(IDENTITY.iter().copied())
         .envs(ENV.iter().copied())
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home);

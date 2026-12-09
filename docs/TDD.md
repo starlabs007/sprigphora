@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.61 (M3 close-out: F-11 flow 9 §13.3, P-7 in the app §9.4, #128) |
+| Status | Draft v0.62 (M4-01: local git writes and the write queue §10.1, §10.3, §9.4, #146) |
 | Date | 2026-12-09 |
 | Based on | `docs/PRD.md` v0.23 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1516,7 +1516,21 @@ and the status bar read from it.
   removed or renamed (then the discovery cache is cleared:
   `GitBackend::clear_discovered`, §10.1).
 - **Refresh triggers:** watch events (§8.2), window focus, a save of a
-  file (`DocumentEvent::Saved`), and after each git write (M4). An event
+  file (`DocumentEvent::Saved`), and after each git write.
+- **Writes (#146):** `GitStore::write(repo, op)` runs `op` (a call of a
+  write method) on the background executor after the writes that the
+  window asked for before it (each one waits for the task of the one
+  before), so they run in the order the user asked for them. When it ends,
+  also with an error (git can change something before it fails), the
+  status of the repository and of its submodule parents runs again, and
+  `GitStoreEvent::BaseChanged` tells the gutter to read its base again.
+  `is_writing(repo)` is true from the ask to the end (M4-03 dims rows with
+  it). The writes are kept apart from the repositories of the window: a
+  write that the user asked for runs to its end also when its repository
+  leaves the window meanwhile (the last tab of an outside file closes),
+  and its submodule parents (found when it was asked for) still refresh
+  (#154 review). Only a window that closes drops writes that did not run:
+  their tasks give `GitError::Cancelled`. An event
   in a work tree refreshes the repository with the deepest root that holds
   the path. A removed or moved folder that holds a repository root finds
   the repositories again (the watcher can report only that folder, #135).
@@ -1915,6 +1929,18 @@ pub trait GitBackend: Send + Sync {
     fn blob(&self, repo: &RepoId, rev: BlobRev, path: &Path, max_bytes: u64)
         -> Result<Option<Vec<u8>>, GitError>;
     fn clear_discovered(&self) {}   // forget cached `discover` results
+
+    // Local writes (M4-01, #146)
+    fn stage(&self, repo: &RepoId, paths: &[PathBuf]) -> Result<(), GitError>;
+    fn unstage(&self, repo: &RepoId, paths: &[PathBuf]) -> Result<(), GitError>;
+    fn discard(&self, repo: &RepoId, paths: &[PathBuf]) -> Result<(), GitError>;
+    fn commit(&self, repo: &RepoId, message: &str, amend: bool) -> Result<(), GitError>;
+    fn last_commit_message(&self, repo: &RepoId) -> Result<Option<String>, GitError>;
+    fn branches(&self, repo: &RepoId) -> Result<Vec<Branch>, GitError>;
+    fn create_branch(&self, repo: &RepoId, name: &str) -> Result<(), GitError>;
+    fn switch_branch(&self, repo: &RepoId, name: &str, kind: BranchKind)
+        -> Result<(), GitError>;
+    fn delete_branch(&self, repo: &RepoId, name: &str, force: bool) -> Result<(), GitError>;
 }
 ```
 
@@ -1927,10 +1953,41 @@ The methods are sync (#121 Q1): each one blocks until git answers, so the
 caller runs it on the gpui background executor, as `sprig-search` does. No
 async runtime, no `async_trait`, and the trait stays `dyn`-compatible.
 
-M3 has the read methods only (#121 Q2). M4 adds the write methods and the
-write queue (§10.3): `branches`, `stage`, `unstage`, `discard`, `commit`,
-`create_branch`, `switch_branch`, `delete_branch`, `fetch`, `pull`,
-`push` (the remote ones with a progress sink).
+M3 has the read methods only (#121 Q2). M4-01 (#146) adds the local
+write methods above and the write queue (§10.3); M4-02 (#147) adds
+`fetch`, `pull` and `push` (with progress and cancel).
+
+- Paths of `stage`, `unstage`, `discard` are relative to the root, with no
+  `.` or `..` parts (else `GitError::Path`). An empty list runs nothing
+  (`git reset` with no paths would unstage all files). For a staged rename
+  the caller gives both paths. `discard` is for tracked files only:
+  untracked files go to the Trash in the UI (M4-03).
+- `branches`: local branches, then remote-tracking ones, each newest
+  commit first; no symbolic refs (`origin/HEAD`). `Branch` has the short
+  name (`main`, `origin/main`), the kind (`BranchKind::Local` or
+  `Remote`), the commit, the upstream of a local branch, the committer
+  date (Unix seconds) and whether it is the current branch.
+- `create_branch` makes the branch at `HEAD` and switches to it.
+  `switch_branch` with `BranchKind::Remote` makes a local branch that
+  tracks the remote one (`git switch --track`). `delete_branch` without
+  `force` refuses a branch that is not merged.
+- `last_commit_message` (for amend) is a read: no queue. `None` before the
+  first commit.
+- Errors: `GitError::Refused { command, reason, message }` for the known
+  cases that the UI explains with a hint (#146 OQ-2); `reason` is a
+  `Refusal`: `Locked` (a lock file such as `index.lock` exists),
+  `NothingToCommit`, `NothingToAmend`, `EmptyMessage`, `NoIdentity`,
+  `HookFailed`, `LocalChanges` (a switch would overwrite them),
+  `NotMerged`, `BranchExists`, `InvalidName`. `message` is git's text
+  (stderr, then stdout). Other failures stay `GitError::Failed` with git's
+  text. `GitError::Cancelled`: the write did not run (its window closed
+  first).
+- `FakeGitBackend`: the write methods change the status in memory as git
+  does in the usual cases, record each call (`write_calls`, `WriteCall`),
+  and fail the next write with a given error (`fail_next_write`). Branches
+  and the last message are set by the test (`set_branches`,
+  `set_last_commit_message`); the fake has no merge state, so tests get
+  `NotMerged` with `fail_next_write`.
 
 `RepoId` is the work tree root as git gives it (`--show-toplevel`:
 symbolic links resolved, for example `/private/var/...` for `/var/...`).
@@ -2002,15 +2059,54 @@ profiling shows a need (PRD §5).
 - Diff: we do not parse `git diff` output. We get both blobs and diff them
   in `sprig-diff`. This gives one code path for the diff view, the gutter
   and dirty buffers.
-- Write commands go through a per-repository queue: one at a time, in
-  order. Reads can run in parallel with each other.
+- Write commands (#146): no `GIT_OPTIONAL_LOCKS=0` (a write takes the
+  locks it needs); `GIT_LITERAL_PATHSPECS=1`, so a file named `*.md` or
+  `:(glob)x` is a name, not a pattern; `GIT_EDITOR=:`, so no command waits
+  for an editor; stdin is empty, except the paths and the commit message.
+  - Stage: `git add`; unstage: `git reset -q` (works also before the
+    first commit, where `git restore --staged` has no `HEAD`); discard:
+    `git restore --worktree`. Each one reads its paths from stdin
+    (`--pathspec-from-file=- --pathspec-file-nul`, git 2.26+): no limit on
+    the number of paths, any byte in a path.
+  - Commit: `git commit -F -` (the message on stdin, as typed; the user's
+    `commit.cleanup` applies, so `#` lines stay), `--amend` when asked.
+    git runs the hooks and signs as the user's config says.
+  - `last_commit_message`: `git rev-parse -q --verify HEAD^{commit}`
+    (fails with no output before the first commit), then `git log -1
+    --no-show-signature --encoding=UTF-8 --pretty=format:%B HEAD --`: no
+    signature lines with `log.showSignature`, and UTF-8 with any
+    `i18n.logOutputEncoding`, as amend saves this text (#154 review).
+  - Branches: `git for-each-ref --sort=-committerdate` on `refs/heads` and
+    `refs/remotes`, fields split by `%00` (a ref name has no NUL and no
+    line break). `git switch <name>`, `git switch --track <remote>/<name>`,
+    `git switch -c <name>`, `git branch -d` / `-D`. A name that is empty or
+    starts with `-` is refused before git runs (`Refusal::InvalidName`);
+    git checks the other rules.
+  - Known errors are read from git's English text (`LC_ALL=C`), with parts
+    that are the same from git 2.30 to the latest git (`write.rs`
+    `REFUSALS`). Each reason is looked for only in the output of the
+    commands that can give it. `git commit` that ends with exit status 1
+    stopped for a reason of its own: a stderr line that is exactly
+    "Aborting commit due to empty commit message." is `EmptyMessage`,
+    "nothing to commit" (and the like) in stdout is `NothingToCommit`, else
+    a hook failed (git writes no text of its own then): `HookFailed`, with
+    the hook's output as the message. So the text of a hook never gives
+    another reason (#154 review). The fatal errors of `commit` (`Locked`,
+    `NoIdentity`, `NothingToAmend`) end with status 128.
+- Write commands go through a per-repository queue (`WriteQueue`): one at
+  a time, in the order they came (tickets), also from two windows. The
+  last write of a repository removes its line, so the queue holds only
+  repositories with writes. A write must not start another write of the
+  same repository (it would wait for itself). Reads
+  do not wait for it and run in parallel with each other and with a
+  write. The window keeps its own order too (`GitStore::write`, §9.4).
 - Remote commands: `--progress`; read stderr line by line (split on `\r`
   and `\n`) and send progress to the UI. Cancel kills the process. (G-17,
   G-18)
 - Pull uses the user's git config (`pull.rebase`, `pull.ff`).
 - Discard (G-14) after confirm: tracked file → `git restore --worktree`
-  (and `--staged` when the user asks); untracked file → move to Trash, not
-  delete.
+  (back to the index; a staged change stays staged); untracked file →
+  move to Trash, not delete (M4-03).
 
 ### 10.4 Repository discovery (G-1)
 
@@ -2584,6 +2680,13 @@ bytes of each corpus file, not a hash.
   state (commits, branches, staged files, conflicts, renames, unicode
   paths), then calls `CliGitBackend`.
 - Remote tests use a local bare repo as `origin` (no network).
+- Write tests (`tests/write.rs`, #146) use `Sandbox::backend()`: the
+  backend with the environment of the setup commands (`HOME` in the
+  sandbox, no system config, fixed author and time; `CliGitBackend::
+  with_env`). `backend_without_identity()` has no author, for the
+  `NoIdentity` test (with `user.useConfigOnly`). Each write test also
+  checks that files the command does not name keep their bytes and
+  modification time (F-11).
 - Parser snapshot tests use saved `porcelain=v2` output from several git
   versions (2.30.0, Homebrew 2.43.0, Apple git 2.54.0, latest 2.56.1),
   stored in `fixtures/git/` (`<scenario>.<version>.z`).
@@ -2756,5 +2859,5 @@ These choices were accepted on 2026-12-03.
 | M1 | Document load/save with F-11 tests, tabs, Quick Open, Source mode (E-1a), M-7 highlighting, code fences, highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), watcher and reload, unsaved-changes guard (F-6, C-13), settings tab and default view mode (K-1, K-2), large files (§11.4), session restore and recent items (F-7), open files (F-1) and the `.app` bundle (F-2), remote images in the preview (M-5, `sprig-images`). Close-out (#60): minimum macOS 14, F-11 UI-level test (§13.3), spot checks P-1, P-3, P-8 (start-up misses → #100, v1.0), manual smoke checklist (§13.7). |
 | M2 | Workspace search: engine (`sprig-search`, C-14), Search panel, open at match and current results (§8.4). Close-out (#109): F-11 flow 8 (§13.3), P-6 in the app (§8.4) and P-8 after a search (§11.3) met, manual smoke checklist M2 part (§13.7). |
 | M3 | `CliGitBackend` reads (§10), status, badges and the Git panel (§9.4), gutter marks (§9.6), source diff views and Compare in the disk-change bar (§9.5, §8.3), no status for events in ignored folders (#132), frame rate counter (#140). Close-out (#128): F-11 flow 9 read part (§13.3), P-7 in the app (§9.4), manual smoke checklist M3 part (§13.7). |
-| M4 | Git writes, progress, errors. |
+| M4 | Git writes, progress, errors. M4-01 (#146): local write methods, `Refusal` errors, `WriteQueue` (§10.1, §10.3), `GitStore::write` (§9.4). |
 | v1.0 | Benchmarks against §8.1, accessibility pass, manual checklist, tagged source release. |
