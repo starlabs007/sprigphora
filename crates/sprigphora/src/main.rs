@@ -9,6 +9,8 @@ mod code_file_flow_tests;
 #[cfg(test)]
 mod current_results_tests;
 #[cfg(test)]
+mod diff_view_tests;
+#[cfg(test)]
 mod f11_e2e_tests;
 #[cfg(test)]
 mod find_flow_tests;

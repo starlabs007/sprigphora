@@ -461,6 +461,12 @@ pub fn font_not_installed(family: &str, fallback: &str) -> String {
 /// Alert title: the app cannot open a settings file.
 pub const SETTINGS_OPEN_FAILED: &str = "Cannot open the settings file.";
 
+/// File menu: Compare with HEAD: the diff of the active file against the
+/// last commit (G-10, #126).
+pub const MENU_COMPARE_WITH_HEAD: &str = "Compare with HEAD";
+/// Status bar: the mode of a diff tab (G-7, G-8).
+pub const STATUS_DIFF: &str = "Diff";
+
 /// File menu: Close Tab (⌘W, T-1).
 pub const MENU_CLOSE_TAB: &str = "Close Tab";
 /// File menu: Reopen Closed Tab (⌘⇧T, T-1).

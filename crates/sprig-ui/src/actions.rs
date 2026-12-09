@@ -102,6 +102,9 @@ sprig_actions!(
     /// Diff view: switch the layout of the active diff tab between side
     /// by side and inline (G-7, G-8, #126 Q2).
     ToggleDiffLayout,
+    /// File ▸ Compare with HEAD: open the diff of the file of the active
+    /// tab against the last commit (G-10, #126).
+    CompareWithHead,
     /// Search panel: move from the result list to the query field (Esc).
     FocusSearchField,
     /// Enter or exit full screen.

@@ -7,9 +7,9 @@
 //! (dim) and the badge letter.
 //!
 //! - A click or ⏎ on a file row opens the diff of the file in that group
-//!   ([`GitPanelEvent::OpenDiff`]). Until the diff view (M3-06) lands, the
-//!   workspace view opens the file. The row button opens the file
-//!   ([`GitPanelEvent::OpenFile`]). A deleted file has nothing to open.
+//!   ([`GitPanelEvent::OpenDiff`]); a deleted file too, its old text shows
+//!   as removed. The row button opens the file
+//!   ([`GitPanelEvent::OpenFile`]); a deleted file has no file to open.
 //! - ↑ ↓ move the selection, ← → collapse and expand a section, as in the
 //!   Search panel.
 //! - With more than [`GIT_PANEL_EXPANDED_REPOS`] repositories, the
@@ -57,7 +57,8 @@ pub const GIT_PANEL_EXPANDED_REPOS: usize = 5;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum GitPanelEvent {
     /// Open the diff of a file in its group (a click or ⏎ on a file row,
-    /// #124 Q1). Until M3-06 the workspace view opens the file.
+    /// #124 Q1). The workspace view opens a diff tab (M3-06), or the file
+    /// for a conflict.
     OpenDiff {
         /// The full path of the file.
         path: PathBuf,
@@ -531,14 +532,11 @@ impl GitPanel {
                 let Some(((group, entry), repo)) = self.file(row).zip(self.repos.get(repo)) else {
                     return;
                 };
-                // A deleted file has nothing to open until the diff view
-                // (M3-06) shows its old text.
-                if entry.badge != Badge::Deleted {
-                    cx.emit(GitPanelEvent::OpenDiff {
-                        path: repo.id.root().join(&entry.path),
-                        group,
-                    });
-                }
+                // A deleted file too: its diff shows the old text.
+                cx.emit(GitPanelEvent::OpenDiff {
+                    path: repo.id.root().join(&entry.path),
+                    group,
+                });
             }
             Some(GitRow::Group(..) | GitRow::NoChanges(_)) | None => {}
         }
