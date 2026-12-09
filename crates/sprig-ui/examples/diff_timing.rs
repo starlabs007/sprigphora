@@ -10,6 +10,9 @@
 //! cargo run --release -p sprig-ui --example diff_timing
 //! ```
 //!
+//! Each layout runs with the frame rate counter of the status bar off and
+//! on (#140): the counter must add no measurable time to a frame.
+//!
 //! The text is the one of `gutter_timing`: 100,000 lines (5.2 MB), one
 //! change in each 20 lines. The base comes from the fake git backend, as
 //! the index version of the file.
@@ -26,7 +29,9 @@ use gpui_kit::{
 use sprig_git::{BlobRev, Change, EntryKind, RepoStatus, StatusEntry};
 use sprig_settings::DiffLayout;
 use sprig_test_support::FakeGitBackend;
-use sprig_ui::{DiffContent, DiffView, Git, GitStore, SettingsStore, ThemeStore};
+use sprig_ui::{
+    DiffContent, DiffView, Git, GitStore, SettingsStore, ThemeStore, frame_rate::WithFrameRate,
+};
 use sprig_workspace::DiffTarget;
 
 /// Lines of the base text.
@@ -147,7 +152,8 @@ fn main() {
         ..Default::default()
     };
     let path = root.join(FILE);
-    let (handle, view) = cx
+    let mut diff_view = None;
+    let (handle, wrapper) = cx
         .update(|cx| {
             gpui_kit::open_window(options, cx, |_, cx| {
                 let store = cx.new(|cx| {
@@ -155,7 +161,7 @@ fn main() {
                     store.set_workspace(root.clone(), cx);
                     store
                 });
-                cx.new(|cx| {
+                let view = cx.new(|cx| {
                     DiffView::new(
                         path,
                         DiffTarget::IndexToWorkingTree,
@@ -163,10 +169,13 @@ fn main() {
                         store,
                         cx,
                     )
-                })
+                });
+                diff_view = Some(view.clone());
+                cx.new(|_| WithFrameRate::new(view))
             })
         })
         .expect("window opens");
+    let view = diff_view.expect("the diff view is made");
     let handle: AnyWindowHandle = handle;
     let start = Instant::now();
     settle(&mut cx, handle);
@@ -180,9 +189,19 @@ fn main() {
     });
 
     let side = scroll(&mut cx, handle, &view);
+    set_counter(&mut cx, handle, &wrapper, true);
+    let side_fps = scroll(&mut cx, handle, &view);
+    let counted = cx.update(|cx| {
+        let frame_rate = wrapper.read(cx).frame_rate().expect("the counter shows");
+        frame_rate.read(cx).frames_counted()
+    });
+    assert!(counted >= STEPS as u64, "the counter counts the frames");
+    set_counter(&mut cx, handle, &wrapper, false);
     cx.update(|cx| view.update(cx, |v, cx| v.set_layout(DiffLayout::Inline, cx)));
     settle(&mut cx, handle);
     let inline = scroll(&mut cx, handle, &view);
+    set_counter(&mut cx, handle, &wrapper, true);
+    let inline_fps = scroll(&mut cx, handle, &view);
 
     println!(
         "{} lines, {:.1} MB, {} side by side rows, {} inline rows",
@@ -199,7 +218,26 @@ fn main() {
         side.0, side.1
     );
     println!(
+        "| Scroll frame, side by side, frame rate counter | {:.2} ms | {:.2} ms |",
+        side_fps.0, side_fps.1
+    );
+    println!(
         "| Scroll frame, inline | {:.2} ms | {:.2} ms |",
         inline.0, inline.1
     );
+    println!(
+        "| Scroll frame, inline, frame rate counter | {:.2} ms | {:.2} ms |",
+        inline_fps.0, inline_fps.1
+    );
+}
+
+/// Turn the frame rate counter (#140) off or on, and draw.
+fn set_counter(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    wrapper: &Entity<WithFrameRate>,
+    on: bool,
+) {
+    cx.update(|cx| wrapper.update(cx, |wrapper, cx| wrapper.set_counter(on, cx)));
+    settle(cx, handle);
 }

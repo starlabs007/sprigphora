@@ -124,6 +124,9 @@ pub const MENU_SWAP_SPLIT_SIDES: &str = "Swap Split Sides";
 /// View menu: turn split-mode scroll sync off or on (E-3), with a
 /// checkmark.
 pub const MENU_TOGGLE_SCROLL_SYNC: &str = "Scroll Sync";
+/// View menu: show or hide the frame rate counter in the status bar
+/// (#140), with a checkmark.
+pub const MENU_TOGGLE_FRAME_RATE: &str = "Show Frame Rate";
 /// View menu: zoom in (⌘+, E-12).
 pub const MENU_ZOOM_IN: &str = "Zoom In";
 /// View menu: zoom out (⌘-, E-12).
@@ -493,6 +496,24 @@ pub const SAVE: &str = "Save";
 pub const DONT_SAVE: &str = "Don\u{2019}t Save";
 /// Dialog button: close all documents and drop all their changes.
 pub const DONT_SAVE_ALL: &str = "Don\u{2019}t Save All";
+
+/// Digits after the point of the slowest frame time in the frame rate
+/// counter: 0.1 ms is enough to see a frame over its budget.
+const FRAME_TIME_DECIMALS: usize = 1;
+/// Milliseconds in a second, for the frame time.
+const MILLIS_PER_SECOND: f64 = 1_000.;
+
+/// The frame rate counter of the status bar (#140): "120 fps · 4.1 ms"
+/// (frames in the last second, slowest frame time), or "0 fps".
+pub fn frame_rate(frames: usize, slowest: Option<std::time::Duration>) -> String {
+    match slowest {
+        Some(slowest) => format!(
+            "{frames} fps · {:.FRAME_TIME_DECIMALS$} ms",
+            slowest.as_secs_f64() * MILLIS_PER_SECOND
+        ),
+        None => format!("{frames} fps"),
+    }
+}
 
 /// Status bar: the number of words in the rendered text (PRD §6).
 pub fn word_count(words: usize) -> String {

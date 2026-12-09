@@ -72,6 +72,9 @@ sprig_actions!(
     /// Turn split-mode scroll sync (E-3) of the window off or on. The menu
     /// item has a checkmark while sync is on.
     ToggleScrollSync,
+    /// Show or hide the frame rate counter of the window's status bar
+    /// (#140, TDD §11.3). The menu item has a checkmark while it shows.
+    ToggleFrameRate,
     /// Close the active tab (⌘W, T-1).
     CloseTab,
     /// Open the last closed tab again (⌘⇧T, T-1).

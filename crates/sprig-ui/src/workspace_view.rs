@@ -34,8 +34,8 @@ use crate::{
         ActivateTab, CloseTab, CompareWithHead, CycleViewMode, Find, FindAndReplace, FindNext,
         FindPrevious, NewFile, NextTab, OpenFolder, OpenPaths, OpenSettings, PreviousTab,
         QuickOpen, RefreshPreview, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace,
-        ShowGitPanel, SwapSplitSides, ToggleDiffLayout, ToggleScrollSync, ToggleSidebar, ZoomIn,
-        ZoomOut,
+        ShowGitPanel, SwapSplitSides, ToggleDiffLayout, ToggleFrameRate, ToggleScrollSync,
+        ToggleSidebar, ZoomIn, ZoomOut,
     },
     assets::icons,
     diff_view::{self, DiffView, DiffViewEvent},
@@ -45,6 +45,7 @@ use crate::{
     },
     file_tree::{FileTreeEvent, FileTreeView},
     find_bar::FindMemory,
+    frame_rate::{self, FrameRate},
     git_panel::{GitPanel, GitPanelEvent},
     git_store::{GitGroup, GitStore, GitStoreEvent, branch_status_text},
     layout,
@@ -67,6 +68,8 @@ use crate::{
 pub struct MenuChecks {
     /// View ▸ Scroll Sync (E-3).
     pub scroll_sync: bool,
+    /// View ▸ Show Frame Rate (#140).
+    pub show_fps: bool,
 }
 
 impl gpui::Global for MenuChecks {}
@@ -264,6 +267,13 @@ pub struct WorkspaceView {
     /// The values that the status bar showed last. While a new tab's file
     /// loads, the status bar keeps them (#133).
     last_status: Option<StatusValues>,
+    /// The frame rate counter of the status bar and the observer that
+    /// draws the window when its timer ends (#140). `None` while it does
+    /// not show: then nothing of it runs.
+    frame_rate: Option<(Entity<FrameRate>, Subscription)>,
+    /// `ui.show_fps` as last read. When the setting changes, the window
+    /// takes the new value.
+    show_fps_setting: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -327,16 +337,22 @@ impl WorkspaceView {
         // The drop feedback moves to another window: draw again, so that
         // this window shows or hides its overlay.
         let drop_window = cx.observe_global::<ExternalDropWindow>(|_, cx| cx.notify());
-        // A change of `editor.scroll_sync` in the settings file applies to
-        // the window: the user changed it on purpose.
+        // A change of `editor.scroll_sync` or `ui.show_fps` in the settings
+        // file applies to the window: the user changed it on purpose.
         let settings = cx.observe_global_in::<SettingsStore>(window, |this, window, cx| {
             let setting = SettingsStore::global(cx).settings().editor.scroll_sync;
             if setting != this.scroll_sync_setting {
                 this.scroll_sync_setting = setting;
                 this.set_scroll_sync(setting, window, cx);
             }
+            let show_fps = SettingsStore::global(cx).settings().ui.show_fps;
+            if show_fps != this.show_fps_setting {
+                this.show_fps_setting = show_fps;
+                this.set_show_fps(show_fps, window, cx);
+            }
         });
         let scroll_sync = SettingsStore::global(cx).settings().editor.scroll_sync;
+        let show_fps = SettingsStore::global(cx).settings().ui.show_fps;
         // A-2: with "follow macOS", the theme follows the appearance.
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
             ThemeStore::system_appearance_changed(window.appearance(), cx);
@@ -388,6 +404,8 @@ impl WorkspaceView {
             restoring_tabs: None,
             focus_handle,
             last_status: None,
+            frame_rate: None,
+            show_fps_setting: show_fps,
             _subscriptions: vec![
                 activation,
                 focus_lost,
@@ -400,6 +418,9 @@ impl WorkspaceView {
                 git_panel_events,
             ],
         };
+        if show_fps {
+            this.frame_rate = Some(Self::new_frame_rate(cx));
+        }
         // A new window comes to the front.
         this.publish_menu_checks(cx);
         if let Some(root) = root {
@@ -1499,6 +1520,39 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Whether the status bar of this window shows the frame rate counter
+    /// (#140).
+    pub fn show_fps(&self) -> bool {
+        self.frame_rate.is_some()
+    }
+
+    /// The frame rate counter of this window while it shows (for tests).
+    pub fn frame_rate(&self) -> Option<&Entity<FrameRate>> {
+        self.frame_rate.as_ref().map(|(frame_rate, _)| frame_rate)
+    }
+
+    /// Show or hide the frame rate counter of this window (#140). A counter
+    /// that shows again starts with no frames. The app does not write
+    /// `settings.json` (F-11).
+    pub fn set_show_fps(&mut self, on: bool, window: &Window, cx: &mut Context<Self>) {
+        if on == self.show_fps() {
+            return;
+        }
+        self.frame_rate = on.then(|| Self::new_frame_rate(cx));
+        if window.is_window_active() {
+            self.publish_menu_checks(cx);
+        }
+        cx.notify();
+    }
+
+    /// A new counter. Its timer notifies it when drawing stopped: the
+    /// window draws once more, so the counter shows 0.
+    fn new_frame_rate(cx: &mut Context<Self>) -> (Entity<FrameRate>, Subscription) {
+        let frame_rate = cx.new(|_| FrameRate::default());
+        let observer = cx.observe(&frame_rate, |_, _, cx| cx.notify());
+        (frame_rate, observer)
+    }
+
     /// The editor and preview zoom of this window (E-12).
     pub fn zoom(&self) -> Zoom {
         self.zoom
@@ -1522,6 +1576,7 @@ impl WorkspaceView {
     fn publish_menu_checks(&self, cx: &mut App) {
         let checks = MenuChecks {
             scroll_sync: self.scroll_sync,
+            show_fps: self.show_fps(),
         };
         if cx.try_global::<MenuChecks>() != Some(&checks) {
             cx.set_global(checks);
@@ -1535,6 +1590,15 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.set_scroll_sync(!self.scroll_sync, window, cx);
+    }
+
+    fn toggle_frame_rate(
+        &mut self,
+        _: &ToggleFrameRate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_show_fps(!self.show_fps(), window, cx);
     }
 
     fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
@@ -2545,8 +2609,14 @@ impl WorkspaceView {
                     })
                     .when_some(encoding, |bar, encoding| {
                         bar.child(div().id("encoding").child(encoding))
-                    }),
+                    })
+                    .children(self.render_frame_rate(cx)),
             )
+    }
+
+    /// The frame rate counter, last on the right (#140, TDD §11.3).
+    fn render_frame_rate(&self, cx: &App) -> Option<impl IntoElement> {
+        Some(frame_rate::counter(self.frame_rate()?, cx))
     }
 }
 
@@ -2561,6 +2631,12 @@ pub fn workspace_name(root: &Path) -> String {
 
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The frame time of the counter starts here: this view is just
+        // below the window's `Root`, so its render is at the start of the
+        // frame (#140).
+        if let Some(frame_rate) = self.frame_rate() {
+            FrameRate::start_frame(frame_rate, cx);
+        }
         let drop_over_this_window = cx.has_active_drag()
             && cx.try_global::<ExternalDropWindow>().and_then(|w| w.0)
                 == Some(window.window_handle().window_id());
@@ -2620,6 +2696,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::show_git_panel))
             .on_action(cx.listener(Self::toggle_scroll_sync))
+            .on_action(cx.listener(Self::toggle_frame_rate))
             // Zoom (E-12): a menu item is disabled where it changes nothing.
             .when(self.zoom.can_zoom_in(), |this| {
                 this.on_action(cx.listener(Self::zoom_in))

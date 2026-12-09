@@ -19,6 +19,8 @@ mod focus_guard_tests;
 #[cfg(test)]
 mod format_flow_tests;
 #[cfg(test)]
+mod frame_rate_tests;
+#[cfg(test)]
 mod git_gutter_tests;
 #[cfg(test)]
 mod git_panel_tests;

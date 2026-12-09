@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.57 (Diff view §9.5, #126) |
+| Status | Draft v0.58 (Frame rate counter §11.3, #140) |
 | Date | 2026-12-08 |
 | Based on | `docs/PRD.md` v0.22 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1991,6 +1991,36 @@ submodule state.
   0.0% CPU, power 0.0, 0 frames in the 60 s. Idle wakeups: 1 with no
   search, 23–43 after a search (the M1 check had 28–42); they cause no
   frame and no CPU use.
+- Frame rate counter (#140, `sprig-ui/src/frame_rate.rs`): a status bar
+  item, last on the right, for example "120 fps · 4.1 ms": the frames
+  that the window drew in the last second (`FRAME_RATE_WINDOW`) and the
+  slowest of them. Off by default (`ui.show_fps`, View ▸ Show Frame Rate
+  with a checkmark); each window has its own counter, and a window with
+  the counter off has no counter object.
+  - It counts frames, it does not ask for them. The item has a paint
+    callback (a `canvas`). gpui draws all views that are not cached on
+    each frame, and no view above the status bar is cached, so the
+    callback runs once for each frame that the window draws (checked in a
+    spike on #140: one paint per draw, also when only the editor, a
+    cached view, changed). A frame that gpui shows again with no new draw
+    has no new content and is not counted.
+  - Frame time: from the start of the render of `WorkspaceView` (just
+    below the window's `Root`) to the paint of the counter. This is the
+    UI thread time of the frame; GPU time and the deferred draws (menus,
+    tooltips) are not in it.
+  - When drawing stops, one timer at `FRAME_RATE_WINDOW` after the last
+    frame draws the window once more, so the counter shows "0 fps". That
+    frame is not counted and starts no timer, so an idle window stays at
+    0 frames/s (P-8). While frames come, the same timer waits again; it
+    never runs when the window is idle.
+  - Measured (release): scroll frames of `diff_timing` and keystroke
+    frames of `gutter_timing` are the same with the counter on and off
+    (differences of ±0.03 ms median, in the noise; both examples run each
+    case with the counter off and on). Idle app, the §11.3 method (15 s
+    after the start, then 60 s of `top`, frames counted with a local log
+    line), a 1 MB file: counter off and on both 0.0% CPU, power 0.0,
+    0 frames in the 60 s. With the counter on, the app drew 1 more frame
+    at the start: the "0 fps" frame of the timer.
 - Closed risk: on macOS 13 gpui uses `CVDisplayLink`, which ticks while
   the window is visible (frames are skipped, but the app wakes each
   refresh). The minimum is macOS 14 (#60), where gpui uses
@@ -2167,6 +2197,7 @@ pub struct TokenStyle {
   | `appearance` | `"system"` (`"light"`, `"dark"`, `"system"`) |
   | `ui.font_family`, `ui.font_size` | `"system"` (the macOS system font), 13 |
   | `ui.mode_switch` | `"icons"` (`"icons"`: the mode name is in the tooltip; `"icons_and_labels"`). Title bar mode switch, §9.3. |
+  | `ui.show_fps` | `false`. The frame rate counter in the status bar (§11.3, #140). The start value of each window; View ▸ Show Frame Rate turns it on or off in one window, and a change of the setting applies to all windows. |
   | `view.default_mode` | `"read"` (`"split_vertical"`, `"split_horizontal"`, `"source"`). Mode of a new Markdown tab (PRD §7.4, #58 Q2). F-3 files and large files open in Source mode. |
   | `editor.font_family`, `editor.font_size` | `"SF Mono"`, 14 |
   | `editor.soft_wrap`, `editor.line_numbers` | `true`, `true` |

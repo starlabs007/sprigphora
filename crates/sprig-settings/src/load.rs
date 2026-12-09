@@ -210,6 +210,14 @@ mod tests {
     }
 
     #[test]
+    fn show_fps_is_off_by_default_and_can_be_turned_on() {
+        assert!(!Settings::default().ui.show_fps);
+        let loaded = parse(r#"{ "ui": { "show_fps": true } }"#).unwrap().settings;
+        assert!(loaded.ui.show_fps);
+        assert_eq!(loaded.ui.mode_switch, Settings::default().ui.mode_switch);
+    }
+
+    #[test]
     fn mode_switch_values() {
         let parse_switch = |value: &str| {
             parse(&format!(r#"{{ "ui": {{ "mode_switch": {value} }} }}"#))

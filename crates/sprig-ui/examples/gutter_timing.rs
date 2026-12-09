@@ -11,6 +11,9 @@
 //! cargo run --release -p sprig-ui --example gutter_timing
 //! ```
 //!
+//! With the marks, the keystroke and the frame also run with the frame rate
+//! counter of the status bar on (#140): it must add no measurable time.
+//!
 //! The text is the one of the spike: 100,000 lines, one change in each 20
 //! lines (modified, added, deleted in turn), so 5,000 marks. The base comes
 //! from the fake git backend, as the index version of the file.
@@ -27,7 +30,9 @@ use gpui_kit::{
 use sprig_diff::LineDiff;
 use sprig_git::{BlobRev, Change, EntryKind, RepoStatus, StatusEntry};
 use sprig_test_support::FakeGitBackend;
-use sprig_ui::{DocumentView, Git, GitStore, SettingsStore, ThemeStore, ViewMode};
+use sprig_ui::{
+    DocumentView, Git, GitStore, SettingsStore, ThemeStore, ViewMode, frame_rate::WithFrameRate,
+};
 
 /// Lines of the base text.
 const LINES: usize = 100_000;
@@ -35,6 +40,9 @@ const LINES: usize = 100_000;
 const CHANGE_EVERY: usize = 20;
 /// Keystrokes per variant; the median counts.
 const RUNS: usize = 41;
+/// Runs of [`RUNS`] frames each with the frame rate counter on: the
+/// keystrokes and the split costs.
+const COUNTER_RUNS: usize = 2;
 /// Window size in points: the default window size of the app.
 const WINDOW_WIDTH: f32 = 1100.;
 const WINDOW_HEIGHT: f32 = 760.;
@@ -121,12 +129,13 @@ fn split_costs(
     (median(edits), median(frames))
 }
 
-/// Open the file in Source mode, with the git store of `root` or none.
+/// Open the file in Source mode, with the git store of `root` or none,
+/// in a window with the frame rate counter off.
 fn open(
     cx: &mut HeadlessAppContext,
     root: &std::path::Path,
     git: bool,
-) -> (AnyWindowHandle, Entity<DocumentView>) {
+) -> (AnyWindowHandle, Entity<DocumentView>, Entity<WithFrameRate>) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin: Default::default(),
@@ -137,7 +146,8 @@ fn open(
         ..Default::default()
     };
     let root_buf = root.to_path_buf();
-    let (handle, view) = cx
+    let mut document_view = None;
+    let (handle, wrapper) = cx
         .update(|cx| {
             gpui_kit::open_window(options, cx, |_, cx| {
                 let store = git.then(|| {
@@ -147,16 +157,19 @@ fn open(
                         store
                     })
                 });
-                cx.new(|cx| {
+                let view = cx.new(|cx| {
                     let mut view = DocumentView::new(Some(root_buf.clone()), cx);
                     if let Some(store) = store {
                         view.set_git_store(store, cx);
                     }
                     view
-                })
+                });
+                document_view = Some(view.clone());
+                cx.new(|_| WithFrameRate::new(view))
             })
         })
         .expect("window opens");
+    let view = document_view.expect("the document view is made");
     settle(cx, handle);
     let path = root.join(FILE);
     cx.update(|cx| view.update(cx, |v, cx| v.open_file(path, None, cx)));
@@ -166,7 +179,7 @@ fn open(
     })
     .expect("window is open");
     settle(cx, handle);
-    (handle, view)
+    (handle, view, wrapper)
 }
 
 fn main() {
@@ -210,10 +223,10 @@ fn main() {
     let marks = LineDiff::new(&base, &edited).gutter_marks();
     let diff_ms = ms(start);
 
-    let (plain_handle, plain) = open(&mut cx, &root, false);
+    let (plain_handle, plain, _) = open(&mut cx, &root, false);
     let without = keystrokes(&mut cx, plain_handle, &plain);
 
-    let (handle, view) = open(&mut cx, &root, true);
+    let (handle, view, wrapper) = open(&mut cx, &root, true);
     let gutter = cx.update(|cx| view.read(cx).git_gutter().cloned().expect("gutter"));
     let (set, ruler) = cx.update(|cx| {
         let gutter = gutter.read(cx);
@@ -222,6 +235,18 @@ fn main() {
     assert_eq!(set, marks.len(), "the marks are set");
     let with = keystrokes(&mut cx, handle, &view);
     let (edit, frame) = split_costs(&mut cx, handle, &view);
+    cx.update(|cx| wrapper.update(cx, |wrapper, cx| wrapper.set_counter(true, cx)));
+    settle(&mut cx, handle);
+    let with_fps = keystrokes(&mut cx, handle, &view);
+    let (_, frame_fps) = split_costs(&mut cx, handle, &view);
+    let counted = cx.update(|cx| {
+        let frame_rate = wrapper.read(cx).frame_rate().expect("the counter shows");
+        frame_rate.read(cx).frames_counted()
+    });
+    assert!(
+        counted >= (COUNTER_RUNS * RUNS) as u64,
+        "the counter counts the frames"
+    );
 
     println!(
         "{} lines, {:.1} MB, {} marks, {ruler} scrollbar marks",
@@ -236,4 +261,6 @@ fn main() {
     println!("| Keystroke + frame, marks | {with:.2} ms |");
     println!("| Keystroke alone, marks | {edit:.2} ms |");
     println!("| Frame alone, marks | {frame:.2} ms |");
+    println!("| Keystroke + frame, marks, frame rate counter | {with_fps:.2} ms |");
+    println!("| Frame alone, marks, frame rate counter | {frame_fps:.2} ms |");
 }

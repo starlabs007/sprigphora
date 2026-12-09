@@ -29,6 +29,10 @@ pub const DEFAULT_OPEN_OUTSIDE_WORKSPACE: OpenOutsideWorkspace = OpenOutsideWork
 /// Default layout of a new diff tab (G-7, #126 Q2): two columns.
 pub const DEFAULT_DIFF_LAYOUT: DiffLayout = DiffLayout::SideBySide;
 
+/// Default: the status bar shows no frame rate counter (P-4, P-8; #140).
+/// It is a tool for checks, not for daily use.
+pub const DEFAULT_SHOW_FPS: bool = false;
+
 /// Default UI font: the system font.
 pub const DEFAULT_UI_FONT_FAMILY: &str = SYSTEM_FONT;
 /// Default UI font size in points: the macOS default for app text.
@@ -250,6 +254,10 @@ pub struct UiSettings {
     pub font_size: f32,
     /// How the title bar mode switch shows its buttons.
     pub mode_switch: ModeSwitch,
+    /// Show the frame rate counter in the status bar (TDD §11.3). The
+    /// start value of each window; View ▸ Show Frame Rate changes it in one
+    /// window, and a change of this setting applies to all windows.
+    pub show_fps: bool,
 }
 
 impl Default for UiSettings {
@@ -258,6 +266,7 @@ impl Default for UiSettings {
             font_family: DEFAULT_UI_FONT_FAMILY.into(),
             font_size: DEFAULT_UI_FONT_SIZE,
             mode_switch: DEFAULT_MODE_SWITCH,
+            show_fps: DEFAULT_SHOW_FPS,
         }
     }
 }

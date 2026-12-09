@@ -18,9 +18,9 @@ use sprig_ui::{
         NextTab, OpenFile, OpenFolder, OpenRecentFile, OpenRecentWorkspace, OpenSettings,
         PreviousTab, QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom,
         Save, SaveAs, SearchWorkspace, SetHeading, ShowAll, ShowDefaultSettings, ShowGitPanel,
-        ShowHelp, SwapSplitSides, ToggleBold, ToggleBulletList, ToggleDiffLayout, ToggleFullScreen,
-        ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote, ToggleScrollSync,
-        ToggleSidebar, ToggleTaskList, Zoom, ZoomIn, ZoomOut,
+        ShowHelp, SwapSplitSides, ToggleBold, ToggleBulletList, ToggleDiffLayout, ToggleFrameRate,
+        ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote,
+        ToggleScrollSync, ToggleSidebar, ToggleTaskList, Zoom, ZoomIn, ZoomOut,
     },
     strings,
 };
@@ -113,6 +113,8 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action(strings::MENU_REFRESH_PREVIEW, RefreshPreview),
             MenuItem::action(strings::MENU_TOGGLE_SCROLL_SYNC, ToggleScrollSync)
                 .checked(checks.scroll_sync),
+            MenuItem::action(strings::MENU_TOGGLE_FRAME_RATE, ToggleFrameRate)
+                .checked(checks.show_fps),
             MenuItem::separator(),
             MenuItem::action(strings::MENU_ZOOM_IN, ZoomIn),
             MenuItem::action(strings::MENU_ZOOM_OUT, ZoomOut),
