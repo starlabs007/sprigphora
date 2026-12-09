@@ -331,7 +331,7 @@ pub fn tab_details(paths: &[Option<&Path>]) -> Vec<Option<String>> {
 }
 
 /// [`tab_details`] for the tab bar. Document tabs and the diff tabs of each
-/// target have other titles ("a.md (HEAD ↔ Index)"): only tabs of one kind
+/// target have other titles ("a.md staged"): only tabs of one kind
 /// and target can show the same title, so each such group tells its names
 /// apart. Two diff tabs of one file with other targets get no detail.
 pub fn tab_bar_details(tabs: &[Tab]) -> Vec<Option<String>> {

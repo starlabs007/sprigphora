@@ -738,6 +738,22 @@ pub fn diff_tab_title(name: &str, old: &str, new: &str) -> String {
     format!("{name} ({old} ↔ {new})")
 }
 
+/// Diff tab in the tab bar, after the file name: HEAD ↔ Index.
+pub const DIFF_TAB_STAGED: &str = "staged";
+/// Diff tab in the tab bar, after the file name: Index ↔ Working Tree.
+pub const DIFF_TAB_UNSTAGED: &str = "unstaged";
+/// Diff tab in the tab bar, after the file name: HEAD ↔ Working Tree.
+pub const DIFF_TAB_HEAD: &str = "HEAD";
+
+/// The dim text after the name of a diff tab: its short target word, and
+/// the folder detail when other tabs show the same title.
+pub fn diff_tab_detail(word: &str, folder: Option<&str>) -> String {
+    match folder {
+        Some(folder) => format!("{word} · {folder}"),
+        None => word.to_owned(),
+    }
+}
+
 /// The versions in the header of a diff tab.
 pub fn diff_sides(old: &str, new: &str) -> String {
     format!("{old} ↔ {new}")
@@ -797,6 +813,11 @@ mod tests {
             "a.md (Index ↔ Working Tree)"
         );
         assert_eq!(diff_sides(DIFF_SIDE_HEAD, DIFF_SIDE_INDEX), "HEAD ↔ Index");
+        assert_eq!(diff_tab_detail(DIFF_TAB_STAGED, None), "staged");
+        assert_eq!(
+            diff_tab_detail(DIFF_TAB_UNSTAGED, Some("docs")),
+            "unstaged · docs"
+        );
         assert_eq!(
             diff_too_large(20),
             "This file is larger than 20 MB: no diff."

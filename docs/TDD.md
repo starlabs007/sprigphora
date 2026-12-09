@@ -1671,7 +1671,11 @@ Diff tab (M3-06, #126, `sprig-ui/src/diff_view.rs`):
 - A tab kind of its own: `Tab.diff = Some(DiffTarget)`. A file can have a
   document tab and diff tabs at the same time; `find_path` and the file
   commands skip diff tabs. Read only: the view has no editor and writes
-  nothing (F-11). The title is "name (Old ↔ New)". The tab bar adds a
+  nothing (F-11). The tab shows a compare icon (Lucide `git-compare`), the file name and
+  a dim word for the target: "staged" (HEAD ↔ Index), "unstaged" (Index ↔
+  Working Tree), "HEAD" (HEAD ↔ Working Tree). The versions show in the
+  tooltip (with the path), the breadcrumb ("name (Old ↔ New)") and the
+  header, so the tab stays short. The tab bar adds a
   folder detail only between tabs with the same title: documents with
   the same name, or diff tabs with the same name and target
   (`tab_bar_details`).

@@ -2143,8 +2143,9 @@ impl WorkspaceView {
         if let Some(diff) = self.diffs.get(&id) {
             let diff = diff.read(cx);
             return Some(TabLabel {
-                name: diff.title(),
-                tooltip: Some(diff.path().to_string_lossy().into_owned().into()),
+                name: diff.name(),
+                tooltip: Some(diff.tooltip().into()),
+                diff: Some(diff.target()),
                 dirty: false,
                 loading: false,
                 deleted: false,
@@ -2154,6 +2155,7 @@ impl WorkspaceView {
         let deleted = doc.is_deleted_on_disk();
         Some(TabLabel {
             name: doc.name(),
+            diff: None,
             tooltip: doc.path().map(|path| {
                 let path = path.to_string_lossy();
                 if deleted {
@@ -2180,17 +2182,34 @@ impl WorkspaceView {
         let theme = cx.theme();
         let TabLabel {
             name,
+            diff,
             tooltip,
             dirty,
             loading,
             deleted,
         } = label;
         let group = SharedString::from(format!("tab-{ix}"));
+        let detail = match diff {
+            Some(target) => Some(strings::diff_tab_detail(
+                diff_view::target_word(target),
+                detail.as_deref(),
+            )),
+            None => detail,
+        };
         let label = h_flex()
             .flex_1()
             .min_w_0()
             .gap(px(layout::BAR_GAP))
             .overflow_hidden()
+            .when(diff.is_some(), |label| {
+                label.child(
+                    div()
+                        .debug_selector(move || format!("tab-diff-{ix}"))
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .child(Icon::new(icons::DIFF_TAB).xsmall()),
+                )
+            })
             .when(loading, |label| {
                 label.child(
                     div()
@@ -2732,6 +2751,9 @@ fn drop_overlay() -> impl IntoElement {
 /// What a tab shows in the tab bar.
 struct TabLabel {
     name: String,
+    /// The target of a diff tab: an icon before the name and a short word
+    /// after it.
+    diff: Option<DiffTarget>,
     tooltip: Option<SharedString>,
     dirty: bool,
     loading: bool,

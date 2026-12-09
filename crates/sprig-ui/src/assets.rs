@@ -36,6 +36,8 @@ icon_assets!(
         FileText,
         // Inline layout button of the diff view (G-8, #126).
         List,
+        // Diff tab in the tab bar (#126).
+        GitCompare,
     ]
 );
 
@@ -112,9 +114,11 @@ pub mod icons {
     pub const DIFF_INLINE: IconName = IconName::List;
     /// Diff view: open the file (#126 Q1).
     pub const DIFF_OPEN_FILE: IconName = IconName::FileText;
+    /// A diff tab in the tab bar (#126).
+    pub const DIFF_TAB: IconName = IconName::GitCompare;
 
     /// All of them, for the test.
-    pub const ALL: [IconName; 33] = [
+    pub const ALL: [IconName; 34] = [
         ALERT_NOTE,
         ALERT_TIP,
         ALERT_IMPORTANT,
@@ -148,6 +152,7 @@ pub mod icons {
         DIFF_SIDE_BY_SIDE,
         DIFF_INLINE,
         DIFF_OPEN_FILE,
+        DIFF_TAB,
     ];
 }
 

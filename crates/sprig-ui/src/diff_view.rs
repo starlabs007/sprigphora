@@ -634,7 +634,24 @@ impl DiffView {
         self.scroll_x
     }
 
-    /// The tab title: the file name and the two versions.
+    /// The file name, as the tab bar shows it.
+    pub fn name(&self) -> String {
+        self.path.file_name().map_or_else(
+            || self.path.to_string_lossy().into_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    }
+
+    /// The tooltip of the tab: the path and the two versions.
+    pub fn tooltip(&self) -> String {
+        strings::diff_tab_title(
+            &self.path.to_string_lossy(),
+            side_name(self.target.old_side()),
+            side_name(self.target.new_side()),
+        )
+    }
+
+    /// The breadcrumb title: the file name and the two versions.
     pub fn title(&self) -> String {
         let name = self.path.file_name().map_or_else(
             || self.path.to_string_lossy(),
@@ -987,6 +1004,16 @@ impl DiffView {
             DiffContent::EmptyFileAdded => strings::DIFF_EMPTY_FILE_ADDED.into(),
             DiffContent::EmptyFileDeleted => strings::DIFF_EMPTY_FILE_DELETED.into(),
         })
+    }
+}
+
+/// The short word of a target after the name in the tab bar (#126: the
+/// versions are in the breadcrumb and the header, so the tab stays short).
+pub fn target_word(target: DiffTarget) -> &'static str {
+    match target {
+        DiffTarget::HeadToIndex => strings::DIFF_TAB_STAGED,
+        DiffTarget::IndexToWorkingTree => strings::DIFF_TAB_UNSTAGED,
+        DiffTarget::HeadToWorkingTree => strings::DIFF_TAB_HEAD,
     }
 }
 

@@ -247,6 +247,23 @@ fn each_target_shows_its_two_versions(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_diff_tab_shows_a_compare_icon(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let path = flow.file();
+    flow.view
+        .update(cx, |view, cx| view.open_file(path, None, cx));
+    draw_all(cx);
+    flow.open_diff(DiffTarget::HeadToIndex, cx);
+    // Tab 0 is the document, tab 1 the diff.
+    assert!(flow.bounds("tab-diff-0", cx).is_none());
+    assert!(flow.bounds("tab-diff-1", cx).is_some());
+    assert_eq!(
+        sprig_ui::diff_view::target_word(DiffTarget::HeadToIndex),
+        sprig_ui::strings::DIFF_TAB_STAGED
+    );
+}
+
+#[gpui::test]
 fn a_closed_diff_tab_reopens_with_its_target_and_layout(cx: &mut TestAppContext) {
     let flow = open(cx);
     let diff = flow.open_diff(DiffTarget::HeadToIndex, cx);
