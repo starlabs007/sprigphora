@@ -694,3 +694,43 @@ fn the_scroll_stops_at_the_end_of_a_line_of_wide_chars(cx: &mut TestAppContext) 
         );
     }
 }
+
+#[gpui::test]
+fn a_resize_keeps_the_scroll_limit_at_the_line_end(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let line = "x".repeat(300);
+    flow.set_texts(b"", format!("{line}\n").as_bytes());
+    flow.open_diff(DiffTarget::IndexToWorkingTree, cx);
+    let window = cx.update(|cx| {
+        flow.handle
+            .update(cx, |_, window, _| window.bounds().size)
+            .unwrap()
+    });
+    // Narrow: scroll fully to the right.
+    VisualTestContext::from_window(flow.handle, cx)
+        .simulate_resize(gpui::size(window.width * 0.5, window.height));
+    draw_all(cx);
+    let list = flow.bounds("diff-list", cx).expect("the rows show");
+    VisualTestContext::from_window(flow.handle, cx).simulate_event(gpui::ScrollEvent {
+        position: list.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(-100_000.), gpui::px(0.))),
+        ..gpui::ScrollEvent::default()
+    });
+    draw_all(cx);
+    // The scroll stops at the line end in the narrow window.
+    let line_end_at_edge = |cx: &mut TestAppContext| {
+        let cell = flow.bounds("diff-cell", cx).expect("the cell shows");
+        let text = flow.bounds("diff-text", cx).expect("the text shows");
+        (text.right() - cell.right()).abs() <= gpui::px(LAYOUT_ROUNDING_PX)
+    };
+    assert!(line_end_at_edge(cx), "narrow: the line end shows");
+    // Wider, one frame: the line end is at the right edge of its cell
+    // in that frame, with no empty space after it.
+    VisualTestContext::from_window(flow.handle, cx).simulate_resize(window);
+    cx.update(|cx| {
+        flow.handle
+            .update(cx, |_, window, cx| window.render_frame(cx))
+            .unwrap()
+    });
+    assert!(line_end_at_edge(cx), "wide: no empty space after the line");
+}

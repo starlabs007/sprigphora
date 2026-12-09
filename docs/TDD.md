@@ -1709,7 +1709,9 @@ Diff tab (M3-06, #126, `sprig-ui/src/diff_view.rs`):
   `DIFF_WIDTH_SAMPLE_LINES` (16) lines with the most columns
   (`unicode-width`: CJK and emoji count two, tabs, the marker); the view
   lays them out with the text system and takes the widest, once per diff,
-  font and size. Columns alone are not enough: CJK in a fallback font is
+  font and size. The limit is computed from the width of the rows when
+  they get their bounds (prepaint, before the rows are laid out), so a
+  resize or a new diff uses the width of the same frame. Columns alone are not enough: CJK in a fallback font is
   about 1 em, two columns of SF Mono 1.2 em (300 chars overshot by about
   840 pt). The scroll is clamped again after a layout change, a new diff,
   a zoom or a new width. Colors: the `diff.*` theme keys.

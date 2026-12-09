@@ -367,8 +367,10 @@ fn wide_lines(sides: [SideLines<'_>; 2], count: usize) -> Vec<WideLine> {
 }
 
 /// The left and right scroll of the text, shared with the horizontal
-/// scrollbar: the bar reads and sets the offset; the view sets the
-/// viewport (the rows) and the largest scroll.
+/// scrollbar: the bar reads and sets the offset. The view sets the text
+/// geometry when it renders, and the viewport (the rows) in prepaint
+/// before the rows are laid out, so the largest scroll of a frame uses
+/// the width of that frame (a resize, the first frame of a new diff).
 #[derive(Clone, Default)]
 pub struct TextScroll(Rc<TextScrollState>);
 
@@ -377,7 +379,13 @@ struct TextScrollState {
     /// Zero or less (as gpui).
     x: Cell<Pixels>,
     viewport: Cell<Bounds<Pixels>>,
-    max: Cell<Pixels>,
+    /// The widest line with the padding of its cell.
+    content: Cell<Pixels>,
+    /// The parts of the rows that are not text: line numbers, signs, the
+    /// divider.
+    fixed: Cell<Pixels>,
+    /// Two text columns share the width (side by side).
+    halves: Cell<bool>,
 }
 
 impl TextScroll {
@@ -387,19 +395,31 @@ impl TextScroll {
 
     /// Set the offset, kept in its range. Whether it changed.
     fn set_x(&self, x: Pixels) -> bool {
-        let x = x.max(-self.0.max.get()).min(Pixels::ZERO);
+        let x = x.max(-self.max()).min(Pixels::ZERO);
         let changed = x != self.0.x.get();
         self.0.x.set(x);
         changed
     }
 
-    fn set_max(&self, max: Pixels) {
-        self.0.max.set(max.max(Pixels::ZERO));
+    /// The largest left scroll: the widest line fits in a text column.
+    fn max(&self) -> Pixels {
+        let rest = self.0.viewport.get().size.width - self.0.fixed.get();
+        let column = if self.0.halves.get() { rest / 2. } else { rest };
+        (self.0.content.get() - column).max(Pixels::ZERO)
+    }
+
+    /// The text geometry of the shown diff and layout (render).
+    fn set_geometry(&self, content: Pixels, fixed: Pixels, halves: bool) {
+        self.0.content.set(content);
+        self.0.fixed.set(fixed);
+        self.0.halves.set(halves);
         self.set_x(self.x());
     }
 
-    fn width(&self) -> Pixels {
-        self.0.viewport.get().size.width
+    /// The bounds of the rows (prepaint, before the rows).
+    fn set_viewport(&self, bounds: Bounds<Pixels>) {
+        self.0.viewport.set(bounds);
+        self.set_x(self.x());
     }
 }
 
@@ -418,7 +438,7 @@ impl ScrollbarHandle for TextScroll {
 
     fn content_size(&self) -> Size<Pixels> {
         let viewport = self.0.viewport.get().size;
-        size(viewport.width + self.0.max.get(), viewport.height)
+        size(viewport.width + self.max(), viewport.height)
     }
 }
 
@@ -605,10 +625,11 @@ struct RowStyle {
     filler: Hsla,
 }
 
-/// What the widest line of the shown diff was measured with (a new diff
-/// clears the width).
+/// What the widest line was measured for: the diff and the font.
 #[derive(Clone, PartialEq)]
 struct WidthKey {
+    /// [`DiffView::content_id`] of the diff.
+    content: u64,
     font_size: Pixels,
     family: SharedString,
 }
@@ -633,6 +654,8 @@ pub struct DiffView {
     /// The width of the widest line in pixels (marker included), and the
     /// font and size it was measured with. `None` until measured.
     widest: Option<(WidthKey, Pixels)>,
+    /// Goes up with each new content: the key of [`Self::widest`].
+    content_id: u64,
     /// The width of one char at the last frame.
     char_width: Pixels,
     load_task: Option<Task<()>>,
@@ -691,6 +714,7 @@ impl DiffView {
             scroll: UniformListScrollHandle::new(),
             text_scroll: TextScroll::default(),
             widest: None,
+            content_id: 0,
             char_width: Pixels::ZERO,
             load_task: None,
             loads: 0,
@@ -937,7 +961,7 @@ impl DiffView {
     fn set_content(&mut self, content: DiffContent, cx: &mut Context<Self>) {
         self.content = content;
         // Measure the new diff at the next frame.
-        self.widest = None;
+        self.content_id += 1;
         cx.notify();
     }
 
@@ -946,7 +970,19 @@ impl DiffView {
     /// width can make the largest scroll smaller.
     fn update_text_scroll(&mut self, window: &Window, cx: &App) {
         self.measure_widest(window, cx);
-        self.text_scroll.set_max(self.max_scroll_x());
+        let Some(model) = self.model() else {
+            return;
+        };
+        let number = self.number_width(model);
+        let (fixed, halves) = match self.layout {
+            DiffLayout::SideBySide => (number * 2. + px(layout::DIFF_DIVIDER_WIDTH), true),
+            DiffLayout::Inline => (number * 2. + self.sign_width(), false),
+        };
+        // The padding on the left and on the right of the text.
+        let padding = px(2. * layout::DIFF_CELL_PADDING_X);
+        let widest = self.widest.as_ref().map_or(Pixels::ZERO, |(_, w)| *w);
+        self.text_scroll
+            .set_geometry(widest + padding, fixed, halves);
     }
 
     /// The width in pixels of the widest of the [`DiffModel::wide_lines`],
@@ -962,6 +998,7 @@ impl DiffView {
         let font_id = text.resolve_font(&font(family.clone()));
         self.char_width = text.ch_advance(font_id, font_size).unwrap_or(font_size);
         let key = WidthKey {
+            content: self.content_id,
             font_size,
             family: family.clone(),
         };
@@ -1021,23 +1058,6 @@ impl DiffView {
         if self.text_scroll.set_x(self.text_scroll.x() + delta) {
             cx.notify();
         }
-    }
-
-    /// The largest left scroll: the longest line fits in the text column.
-    fn max_scroll_x(&self) -> Pixels {
-        let Some(model) = self.model() else {
-            return Pixels::ZERO;
-        };
-        let number = self.number_width(model);
-        let width = self.text_scroll.width();
-        let text_width = match self.layout {
-            DiffLayout::SideBySide => (width - px(layout::DIFF_DIVIDER_WIDTH)) / 2. - number,
-            DiffLayout::Inline => width - number * 2. - self.sign_width(),
-        };
-        // The padding on the left and on the right of the text.
-        let padding = px(2. * layout::DIFF_CELL_PADDING_X);
-        let widest = self.widest.as_ref().map_or(Pixels::ZERO, |(_, w)| *w);
-        (widest + padding - text_width).max(Pixels::ZERO)
     }
 
     fn number_width(&self, model: &DiffModel) -> Pixels {
@@ -1420,7 +1440,7 @@ impl Render for DiffView {
                         .on_scroll(cx.listener(Self::scroll_wheel))
                         .child(
                             canvas(
-                                move |bounds, _, _| text_scroll.0.viewport.set(bounds),
+                                move |bounds, _, _| text_scroll.set_viewport(bounds),
                                 |_, _, _, _| {},
                             )
                             .absolute()
@@ -1506,6 +1526,31 @@ mod tests {
             kind(compute(empty(), empty(), NO_WORD_LIMIT)),
             kind(DiffContent::NoChanges)
         );
+    }
+
+    #[test]
+    fn the_scroll_limit_follows_the_viewport_at_once() {
+        let scroll = TextScroll::default();
+        let bounds = |width: f32| Bounds {
+            origin: point(px(0.), px(0.)),
+            size: size(px(width), px(100.)),
+        };
+        // A 1,000 px line, 20 px of numbers, two halves.
+        scroll.set_geometry(px(1_000.), px(20.), true);
+        scroll.set_viewport(bounds(420.));
+        // Each half: (420 - 20) / 2 = 200 px of text, so 800 px to scroll.
+        scroll.set_x(px(-5_000.));
+        assert_eq!(scroll.x(), px(-800.));
+        // Wider: the limit and the offset change with the new width, with
+        // no render between (a resize).
+        scroll.set_viewport(bounds(1_020.));
+        assert_eq!(scroll.x(), px(-500.));
+        assert_eq!(scroll.content_size().width, px(1_020. + 500.));
+        // One column (inline): all the width but the fixed part.
+        scroll.set_geometry(px(1_000.), px(20.), false);
+        assert_eq!(scroll.x(), px(0.));
+        scroll.set_x(px(-5_000.));
+        assert_eq!(scroll.x(), px(0.), "the line fits: no scroll");
     }
 
     #[test]
