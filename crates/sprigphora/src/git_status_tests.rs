@@ -1,25 +1,28 @@
 //! Git status in the window (issue #123, G-1 to G-3, TDD §9.4): tree
 //! badges and folder dots, refresh on watch events, on window focus and on
 //! save, at most two status jobs for a burst, branch in the status bar,
-//! nested repositories and files outside the workspace. The
+//! nested repositories and files outside the workspace; writes through
+//! the store run in order and end with a new status (#146). The
 //! fake git backend reads nothing and runs nothing; no test writes to the
 //! work tree (F-11).
 
 use std::{
+    cell::RefCell,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    rc::Rc,
+    sync::{Arc, Mutex},
 };
 
 use gpui::{TestAppContext, VisualTestContext};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_git::{
-    AheadBehind, BranchStatus, Change, Conflict, EntryKind, Head, RepoId, RepoStatus, StatusEntry,
-    SubmoduleState, Upstream,
+    AheadBehind, BranchStatus, Change, Conflict, EntryKind, GitBackend, GitError, Head, Refusal,
+    RepoId, RepoStatus, StatusEntry, SubmoduleState, Upstream,
 };
-use sprig_test_support::{FakeGitBackend, FakeWatcher};
-use sprig_ui::{Badge, FileWatcher, Git, GitStore, WorkspaceView};
+use sprig_test_support::{FakeGitBackend, FakeWatcher, WriteCall};
+use sprig_ui::{Badge, FileWatcher, Git, GitStore, GitStoreEvent, WorkspaceView};
 use sprig_workspace::FsEvent;
 use tempfile::TempDir;
 
@@ -195,6 +198,46 @@ impl Flow {
     fn send(&self, events: Vec<FsEvent>, cx: &mut TestAppContext) {
         self.watcher.send(events);
         self.draw(cx);
+    }
+
+    /// Ask the store for the write `op` on the root repository. The slot
+    /// gets the result when the write ends.
+    #[allow(clippy::type_complexity)]
+    fn write(
+        &self,
+        op: impl FnOnce(&dyn GitBackend) -> Result<(), GitError> + Send + 'static,
+        cx: &mut TestAppContext,
+    ) -> Rc<RefCell<Option<Result<(), GitError>>>> {
+        let store = self.store(cx);
+        let task = store
+            .update(cx, |store, cx| store.write(&self.repo, op, cx))
+            .expect("the root repository is in the window");
+        let slot = Rc::new(RefCell::new(None));
+        let sink = slot.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |_| *sink.borrow_mut() = Some(task.await))
+                .detach();
+        });
+        slot
+    }
+
+    /// The events of the store from now on.
+    fn store_events(&self, cx: &mut TestAppContext) -> Rc<RefCell<Vec<GitStoreEvent>>> {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let store = self.store(cx);
+        let sink = events.clone();
+        cx.update(|cx| {
+            cx.subscribe(&store, move |_, event: &GitStoreEvent, _| {
+                sink.borrow_mut().push(event.clone());
+            })
+            .detach();
+        });
+        events
+    }
+
+    fn is_writing(&self, cx: &TestAppContext) -> bool {
+        let store = self.store(cx);
+        cx.read(|cx| store.read(cx).is_writing(&self.repo))
     }
 
     fn activate(&self, handle: AnyWindowHandle, cx: &mut TestAppContext) {
@@ -707,4 +750,119 @@ fn a_removed_gitignore_clears_its_rules(cx: &mut TestAppContext) {
     let jobs = flow.jobs(cx);
     flow.send(vec![FsEvent::Modified(flow.root.join("target/a.o"))], cx);
     assert_eq!(flow.jobs(cx), jobs + 1, "`target/` is no longer ignored");
+}
+
+#[gpui::test]
+fn a_write_ends_with_a_new_status_and_a_base_event(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let jobs = flow.jobs(cx);
+    let events = flow.store_events(cx);
+    let paths = vec![PathBuf::from("docs/guide.md")];
+    let repo = flow.repo.clone();
+    let result = flow.write(move |git| git.stage(&repo, &paths), cx);
+    assert!(flow.is_writing(cx));
+    flow.draw(cx);
+    assert!(matches!(*result.borrow(), Some(Ok(()))));
+    assert!(!flow.is_writing(cx));
+    let store = flow.store(cx);
+    let (_, status) = cx
+        .read(|cx| store.read(cx).file_status(&flow.root.join("docs/guide.md")))
+        .unwrap();
+    assert_eq!(
+        status.entries[0],
+        entry(
+            "docs/guide.md",
+            modified(Change::Modified, Change::Unmodified)
+        )
+    );
+    // A status after the write, and the gutter reads its base again.
+    assert_eq!(flow.jobs(cx), jobs + 1);
+    let base_events = events
+        .borrow()
+        .iter()
+        .filter(|event| **event == GitStoreEvent::BaseChanged(flow.repo.clone()))
+        .count();
+    assert_eq!(base_events, 1);
+}
+
+#[gpui::test]
+fn writes_run_in_the_order_they_were_asked_for(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let guide = vec![PathBuf::from("docs/guide.md")];
+    let results: Vec<_> = [true, false, true]
+        .into_iter()
+        .enumerate()
+        .map(|(number, stage)| {
+            let (order, repo, paths) = (order.clone(), flow.repo.clone(), guide.clone());
+            flow.write(
+                move |git| {
+                    order.lock().unwrap().push(number);
+                    if stage {
+                        git.stage(&repo, &paths)
+                    } else {
+                        git.unstage(&repo, &paths)
+                    }
+                },
+                cx,
+            )
+        })
+        .collect();
+    flow.draw(cx);
+    assert_eq!(*order.lock().unwrap(), [0, 1, 2]);
+    assert!(
+        results
+            .iter()
+            .all(|result| matches!(*result.borrow(), Some(Ok(()))))
+    );
+    let calls = flow.git.write_calls();
+    assert!(matches!(
+        &calls[..],
+        [
+            WriteCall::Stage { .. },
+            WriteCall::Unstage { .. },
+            WriteCall::Stage { .. }
+        ]
+    ));
+    assert_eq!(
+        flow.git.status(&flow.repo).unwrap().entries[0],
+        entry(
+            "docs/guide.md",
+            modified(Change::Modified, Change::Unmodified)
+        )
+    );
+}
+
+#[gpui::test]
+fn a_failed_write_gives_its_error_and_still_refreshes(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let jobs = flow.jobs(cx);
+    flow.git.fail_next_write(GitError::Refused {
+        command: "add",
+        reason: Refusal::Locked,
+        message: "index.lock': File exists".into(),
+    });
+    let (repo, paths) = (flow.repo.clone(), vec![PathBuf::from("docs/guide.md")]);
+    let result = flow.write(move |git| git.stage(&repo, &paths), cx);
+    flow.draw(cx);
+    assert!(matches!(
+        *result.borrow(),
+        Some(Err(GitError::Refused {
+            reason: Refusal::Locked,
+            ..
+        }))
+    ));
+    // git can change something before it fails: the status runs again.
+    assert_eq!(flow.jobs(cx), jobs + 1);
+    assert!(!flow.is_writing(cx));
+}
+
+#[gpui::test]
+fn no_write_for_a_repository_that_is_not_in_the_window(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let store = flow.store(cx);
+    let task = store.update(cx, |store, cx| {
+        store.write(&RepoId::new("/elsewhere"), |_| Ok(()), cx)
+    });
+    assert!(task.is_none());
 }

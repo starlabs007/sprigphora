@@ -1,0 +1,277 @@
+//! The local write commands (TDD §10.3, issue #146): their arguments, the
+//! checks of their input, and the known reasons of their errors.
+
+use std::{
+    os::unix::ffi::OsStrExt,
+    path::{Component, PathBuf},
+};
+
+use crate::{
+    GitError, Refusal,
+    command::{ADD, BRANCH, COMMIT, LOG, RESET, RESTORE, REV_PARSE, SWITCH, refused},
+};
+
+/// Read the paths from stdin, each one ended by NUL: no limit on the
+/// number of paths (a long command line can fail), and any byte in a path.
+/// git 2.26 or later.
+const PATHSPEC_STDIN: &[&str] = &["--pathspec-from-file=-", "--pathspec-file-nul"];
+
+/// Stage: `git add` also stages a deleted file and resolves a conflict.
+pub(crate) const STAGE: &[&str] = &[ADD];
+/// Unstage: `git reset -- <paths>` gives the index the `HEAD` version back;
+/// with no `HEAD` (before the first commit) the paths leave the index.
+/// (`git restore --staged` needs a `HEAD`.)
+pub(crate) const UNSTAGE: &[&str] = &[RESET, "-q"];
+/// Discard: the work tree gets the index version back.
+pub(crate) const DISCARD: &[&str] = &[RESTORE, "--worktree"];
+/// Commit with the message on stdin, as typed (`commit.cleanup` of the
+/// user applies).
+pub(crate) const COMMIT_ARGS: &[&str] = &[COMMIT, "-F", "-"];
+/// Replace the last commit.
+pub(crate) const AMEND: &str = "--amend";
+/// Exit status 1, and no output, when there is no `HEAD` commit.
+pub(crate) const HAS_HEAD: &[&str] = &[REV_PARSE, "-q", "--verify", "HEAD^{commit}"];
+/// The message of the `HEAD` commit, in UTF-8 (`format:` adds no line
+/// break at the end).
+pub(crate) const LAST_MESSAGE: &[&str] = &[LOG, "-1", "--pretty=format:%B", "HEAD", "--"];
+/// Make a branch at `HEAD` and switch to it.
+pub(crate) const CREATE_BRANCH: &[&str] = &[SWITCH, "-c"];
+/// Switch to a local branch.
+pub(crate) const SWITCH_LOCAL: &[&str] = &[SWITCH];
+/// Make a local branch that tracks a remote-tracking branch, and switch to
+/// it.
+pub(crate) const SWITCH_REMOTE: &[&str] = &[SWITCH, "--track"];
+/// Delete a merged branch.
+pub(crate) const DELETE_BRANCH: &[&str] = &[BRANCH, "-d"];
+/// Delete a branch also when it is not merged.
+pub(crate) const FORCE_DELETE_BRANCH: &[&str] = &[BRANCH, "-D"];
+
+/// The arguments of a command that reads its paths from stdin.
+pub(crate) fn with_paths_on_stdin(args: &[&'static str]) -> Vec<&'static str> {
+    [args, PATHSPEC_STDIN].concat()
+}
+
+/// The stdin of a command that reads `paths`: each one ended by NUL. Each
+/// path must be relative to the root, with no `.` or `..` parts.
+pub(crate) fn pathspec_input(paths: &[PathBuf]) -> Result<Vec<u8>, GitError> {
+    let mut input = Vec::new();
+    for path in paths {
+        if path.as_os_str().is_empty()
+            || !path
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
+        {
+            return Err(GitError::Path {
+                path: path.clone(),
+                reason: "not a plain path relative to the repository root",
+            });
+        }
+        input.extend_from_slice(path.as_os_str().as_bytes());
+        input.push(0);
+    }
+    Ok(input)
+}
+
+/// Refuse a branch name that git would read as an option. git checks the
+/// other rules ([`Refusal::InvalidName`] from its message).
+pub(crate) fn check_branch_name(command: &'static str, name: &str) -> Result<(), GitError> {
+    if name.is_empty() || name.starts_with('-') {
+        return Err(refused(
+            command,
+            Refusal::InvalidName,
+            &format!("'{name}' is not a valid branch name"),
+            "",
+        ));
+    }
+    Ok(())
+}
+
+/// Parts of git's messages (with `LC_ALL=C`) for each [`Refusal`]. Each
+/// part is in the messages of git 2.30 to the latest git.
+const REFUSALS: &[(Refusal, &[&str])] = &[
+    // "Unable to create '<git dir>/index.lock': File exists."
+    (Refusal::Locked, &[".lock': File exists"]),
+    // "*** Please tell me who you are." (no name, or no email and
+    // `user.useConfigOnly`); "fatal: empty ident name ... not allowed";
+    // "fatal: unable to auto-detect email address".
+    (
+        Refusal::NoIdentity,
+        &[
+            "Please tell me who you are",
+            "empty ident name",
+            "unable to auto-detect email address",
+        ],
+    ),
+    (Refusal::NothingToAmend, &["You have nothing to amend"]),
+    // "Aborting commit due to empty commit message."
+    (Refusal::EmptyMessage, &["empty commit message"]),
+    // "Your local changes to the following files would be overwritten by
+    // checkout", "The following untracked working tree files would be
+    // overwritten by checkout".
+    (Refusal::LocalChanges, &["would be overwritten by checkout"]),
+    // "error: The branch 'x' is not fully merged."
+    (Refusal::NotMerged, &["is not fully merged"]),
+    // "fatal: A branch named 'x' already exists." (git 2.30; later git:
+    // "a branch named").
+    (Refusal::BranchExists, &["branch named '"]),
+    (Refusal::InvalidName, &["is not a valid branch name"]),
+];
+
+/// Parts of the stdout of `git commit` when nothing is staged: "nothing to
+/// commit", "nothing added to commit but untracked files present", "no
+/// changes added to commit".
+const NOTHING_TO_COMMIT: &[&str] = &[
+    "nothing to commit",
+    "nothing added to commit",
+    "no changes added to commit",
+];
+
+/// The exit status of `git commit` when it stops for a reason of its own,
+/// not a fatal error (128): nothing staged, an empty message, or a hook
+/// that failed.
+const COMMIT_STOPPED: i32 = 1;
+
+/// The known reason of a failed write, from its exit status and output.
+/// `None`: an error that the UI shows with git's text only.
+pub(crate) fn refusal(
+    command: &'static str,
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> Option<Refusal> {
+    let known = REFUSALS
+        .iter()
+        .find(|(_, parts)| parts.iter().any(|part| stderr.contains(part)))
+        .map(|(reason, _)| *reason);
+    if known.is_some() || command != COMMIT || code != Some(COMMIT_STOPPED) {
+        return known;
+    }
+    if NOTHING_TO_COMMIT.iter().any(|part| stdout.contains(part)) {
+        Some(Refusal::NothingToCommit)
+    } else {
+        // git writes no message of its own when a `pre-commit` or
+        // `commit-msg` hook fails: the output is the hook's.
+        Some(Refusal::HookFailed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_go_to_stdin_ended_by_nul() {
+        let paths = [PathBuf::from("a b.md"), PathBuf::from("docs/*.md")];
+        assert_eq!(pathspec_input(&paths).unwrap(), b"a b.md\0docs/*.md\0");
+        for bad in ["", "/abs.md", "../up.md", "a/../b.md", "./a.md"] {
+            assert!(
+                matches!(
+                    pathspec_input(&[PathBuf::from(bad)]),
+                    Err(GitError::Path { .. })
+                ),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn branch_names_that_look_like_options_are_refused() {
+        assert!(check_branch_name(SWITCH, "feature/x").is_ok());
+        for bad in ["", "-d", "--force"] {
+            assert!(matches!(
+                check_branch_name(SWITCH, bad),
+                Err(GitError::Refused {
+                    reason: Refusal::InvalidName,
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn known_messages_give_their_refusal() {
+        let cases = [
+            (
+                ADD,
+                128,
+                "",
+                "fatal: Unable to create '/w/.git/index.lock': File exists.",
+                Some(Refusal::Locked),
+            ),
+            (
+                COMMIT,
+                128,
+                "",
+                "Author identity unknown\n\n*** Please tell me who you are.",
+                Some(Refusal::NoIdentity),
+            ),
+            (
+                COMMIT,
+                1,
+                "On branch main\nnothing to commit, working tree clean",
+                "",
+                Some(Refusal::NothingToCommit),
+            ),
+            (
+                COMMIT,
+                1,
+                "",
+                "Aborting commit due to empty commit message.",
+                Some(Refusal::EmptyMessage),
+            ),
+            (COMMIT, 1, "", "lint: 2 errors", Some(Refusal::HookFailed)),
+            (
+                COMMIT,
+                128,
+                "",
+                "fatal: You have nothing to amend.",
+                Some(Refusal::NothingToAmend),
+            ),
+            (
+                SWITCH,
+                1,
+                "",
+                "error: Your local changes to the following files would be overwritten by checkout:\n\ta.md",
+                Some(Refusal::LocalChanges),
+            ),
+            (
+                BRANCH,
+                1,
+                "",
+                "error: The branch 'x' is not fully merged.",
+                Some(Refusal::NotMerged),
+            ),
+            (
+                SWITCH,
+                128,
+                "",
+                "fatal: A branch named 'x' already exists.",
+                Some(Refusal::BranchExists),
+            ),
+            (
+                SWITCH,
+                128,
+                "",
+                "fatal: 'a..b' is not a valid branch name",
+                Some(Refusal::InvalidName),
+            ),
+            // A signing error is fatal (128): no known reason.
+            (
+                COMMIT,
+                128,
+                "",
+                "error: gpg failed to sign the data\nfatal: failed to write commit object",
+                None,
+            ),
+            // Exit status 1 of another command is not a hook.
+            (ADD, 1, "", "error: something else", None),
+        ];
+        for (command, code, stdout, stderr, expected) in cases {
+            assert_eq!(
+                refusal(command, Some(code), stdout, stderr),
+                expected,
+                "{stderr:?}"
+            );
+        }
+    }
+}

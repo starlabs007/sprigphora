@@ -22,8 +22,11 @@
 //! executor, and read again when a `.gitignore` file or `info/exclude`
 //! changes. Until they are read, no event is skipped.
 //!
-//! The store only reads: git runs with `GIT_OPTIONAL_LOCKS=0`, so a status
-//! does not write the index (F-11, TDD §10.3).
+//! A status runs with `GIT_OPTIONAL_LOCKS=0`, so it does not write the
+//! index (F-11, TDD §10.3). Writes (M4, #146) go through
+//! [`GitStore::write`]: the writes of one repository run one after the
+//! other, in the order the window asked for them, and each one ends with a
+//! new status.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -33,6 +36,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_channel::oneshot;
 use gpui::{App, AppContext as _, Context, EventEmitter, Global, SharedString, Task};
 use sprig_git::{
     BranchStatus, Change, CliGitBackend, EntryKind, FindOptions, GitBackend, GitError, Head,
@@ -397,6 +401,11 @@ struct Repo {
     ignore: Option<Arc<RepoIgnore>>,
     /// Reads `ignore`. A new read drops (stops) the old one.
     ignore_task: Option<Task<()>>,
+    /// The last write that the window asked for. The next write waits for
+    /// it, so the writes run in the order they were asked for.
+    write_tail: Option<Task<()>>,
+    /// Writes asked for that have not ended.
+    writes_pending: usize,
 }
 
 impl Repo {
@@ -414,6 +423,8 @@ impl Repo {
             dirty: false,
             ignore: None,
             ignore_task: None,
+            write_tail: None,
+            writes_pending: 0,
         }
     }
 
@@ -512,6 +523,64 @@ impl GitStore {
         if let Some(id) = self.repo_of(path).map(|repo| repo.info.id.clone()) {
             self.refresh(&id, cx);
         }
+    }
+
+    /// Run the write `op` on the repository `id` (stage, commit, …) on the
+    /// background executor, after the writes that the window asked for
+    /// before it. When it ends, the status of the repository (and of its
+    /// submodule parents) runs again, and [`GitStoreEvent::BaseChanged`]
+    /// tells the gutter that the index or `HEAD` can be new (TDD §9.4).
+    ///
+    /// `None` when git is off or `id` is not a repository of the window. The
+    /// task gives [`GitError::Cancelled`] if the repository leaves the
+    /// window before the write ran.
+    pub fn write<T: Send + 'static>(
+        &mut self,
+        id: &RepoId,
+        op: impl FnOnce(&dyn GitBackend) -> Result<T, GitError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<T, GitError>>> {
+        let backend = Git::get(cx)?;
+        let repo = self.repos.get_mut(id)?;
+        let previous = repo.write_tail.take();
+        repo.writes_pending += 1;
+        let (sender, receiver) = oneshot::channel();
+        let id = id.clone();
+        repo.write_tail = Some(cx.spawn(async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let result = cx
+                .background_spawn(async move { op(backend.as_ref()) })
+                .await;
+            let _ = this.update(cx, |this, cx| this.write_done(&id, cx));
+            // The caller can have dropped its task: no one waits.
+            let _ = sender.send(result);
+        }));
+        Some(cx.background_spawn(async move { receiver.await.unwrap_or(Err(GitError::Cancelled)) }))
+    }
+
+    /// Whether writes of `id` were asked for and have not ended.
+    pub fn is_writing(&self, id: &RepoId) -> bool {
+        self.repos
+            .get(id)
+            .is_some_and(|repo| repo.writes_pending > 0)
+    }
+
+    /// A write of `id` ended (also with an error: git can have changed
+    /// something before it failed).
+    fn write_done(&mut self, id: &RepoId, cx: &mut Context<Self>) {
+        let Some(repo) = self.repos.get_mut(id) else {
+            return;
+        };
+        repo.writes_pending = repo.writes_pending.saturating_sub(1);
+        let mut ids = self.submodule_parents(id);
+        ids.insert(0, id.clone());
+        for id in ids {
+            cx.emit(GitStoreEvent::BaseChanged(id.clone()));
+            self.refresh(&id, cx);
+        }
+        cx.notify();
     }
 
     /// A batch of the watcher: run the status of each repository that it

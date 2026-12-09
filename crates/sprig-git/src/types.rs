@@ -193,3 +193,30 @@ pub enum BlobRev {
     /// The file in the index, stage 0 (`:path`).
     Index,
 }
+
+/// A branch that [`branches`](crate::GitBackend::branches) lists (G-16).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branch {
+    /// The short name: `main` for a local branch, `origin/main` for a
+    /// remote-tracking branch.
+    pub name: String,
+    /// Local or remote-tracking.
+    pub kind: BranchKind,
+    /// The commit (full hex id).
+    pub oid: String,
+    /// The short name of the upstream of a local branch (`origin/main`).
+    pub upstream: Option<String>,
+    /// The committer date of the commit, in seconds since 1970 (UTC).
+    pub date: i64,
+    /// `HEAD` is this branch.
+    pub current: bool,
+}
+
+/// Where a branch is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BranchKind {
+    /// A branch in `refs/heads`.
+    Local,
+    /// A remote-tracking branch in `refs/remotes`.
+    Remote,
+}
