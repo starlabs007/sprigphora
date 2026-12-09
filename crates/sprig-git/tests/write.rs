@@ -334,7 +334,9 @@ fn a_failing_hook_stops_the_commit_and_gives_its_output() {
     let git = sandbox.backend();
     repo.write(
         ".git/hooks/pre-commit",
-        "#!/bin/sh\necho 'lint: 2 errors' >&2\nexit 1\n",
+        // Hook text that looks like git's own messages is still the hook's
+        // (#154 review).
+        "#!/bin/sh\necho 'lint: 2 errors' >&2\necho \"lint: Unable to create 'x.lock': File exists.\" >&2\necho \"lint: a branch named 'x' already exists\"\nexit 1\n",
     );
     let hook = repo.root.join(".git/hooks/pre-commit");
     let mut permissions = std::fs::metadata(&hook).unwrap().permissions();
@@ -502,4 +504,29 @@ fn a_remote_branch_switch_makes_a_tracking_branch() {
     assert!(local.current);
     assert_eq!(local.upstream.as_deref(), Some("origin/feature"));
     assert!(repo.root.join("b.md").exists());
+}
+
+#[test]
+fn the_last_message_is_utf8_whatever_the_log_config_says() {
+    let sandbox = Sandbox::new();
+    let repo = committed(&sandbox);
+    let git = sandbox.backend();
+    // A commit message stored in Latin-1, and log output asked in Latin-1:
+    // amend must still get the text right (#154 review).
+    repo.write("msg.txt", b"Caf\xe9\n").write("a.md", "a2\n");
+    repo.git(["add", "a.md"]);
+    repo.git([
+        "-c",
+        "i18n.commitEncoding=ISO-8859-1",
+        "commit",
+        "-q",
+        "-F",
+        "msg.txt",
+    ]);
+    repo.git(["config", "i18n.logOutputEncoding", "ISO-8859-1"]);
+    repo.git(["config", "log.showSignature", "true"]);
+    assert_eq!(
+        git.last_commit_message(&repo.id()).unwrap().as_deref(),
+        Some("Café\n")
+    );
 }

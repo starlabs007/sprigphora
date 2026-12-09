@@ -31,9 +31,19 @@ pub(crate) const COMMIT_ARGS: &[&str] = &[COMMIT, "-F", "-"];
 pub(crate) const AMEND: &str = "--amend";
 /// Exit status 1, and no output, when there is no `HEAD` commit.
 pub(crate) const HAS_HEAD: &[&str] = &[REV_PARSE, "-q", "--verify", "HEAD^{commit}"];
-/// The message of the `HEAD` commit, in UTF-8 (`format:` adds no line
-/// break at the end).
-pub(crate) const LAST_MESSAGE: &[&str] = &[LOG, "-1", "--pretty=format:%B", "HEAD", "--"];
+/// The message of the `HEAD` commit (`format:` adds no line break at the
+/// end). In UTF-8 whatever `i18n.logOutputEncoding` says, and with no
+/// signature lines before it whatever `log.showSignature` says (#154
+/// review): amend puts this text in the new commit.
+pub(crate) const LAST_MESSAGE: &[&str] = &[
+    LOG,
+    "-1",
+    "--no-show-signature",
+    "--encoding=UTF-8",
+    "--pretty=format:%B",
+    "HEAD",
+    "--",
+];
 /// Make a branch at `HEAD` and switch to it.
 pub(crate) const CREATE_BRANCH: &[&str] = &[SWITCH, "-c"];
 /// Switch to a local branch.
@@ -72,10 +82,13 @@ pub(crate) fn pathspec_input(paths: &[PathBuf]) -> Result<Vec<u8>, GitError> {
     Ok(input)
 }
 
+/// The first character of a command line option.
+const OPTION_PREFIX: char = '-';
+
 /// Refuse a branch name that git would read as an option. git checks the
 /// other rules ([`Refusal::InvalidName`] from its message).
 pub(crate) fn check_branch_name(command: &'static str, name: &str) -> Result<(), GitError> {
-    if name.is_empty() || name.starts_with('-') {
+    if name.is_empty() || name.starts_with(OPTION_PREFIX) {
         return Err(refused(
             command,
             Refusal::InvalidName,
@@ -86,40 +99,66 @@ pub(crate) fn check_branch_name(command: &'static str, name: &str) -> Result<(),
     Ok(())
 }
 
-/// Parts of git's messages (with `LC_ALL=C`) for each [`Refusal`]. Each
-/// part is in the messages of git 2.30 to the latest git.
-const REFUSALS: &[(Refusal, &[&str])] = &[
-    // "Unable to create '<git dir>/index.lock': File exists."
-    (Refusal::Locked, &[".lock': File exists"]),
+/// Parts of git's messages (with `LC_ALL=C`) for each [`Refusal`], and
+/// the commands that can give it. Each part is in the messages of git
+/// 2.30 to the latest git. A reason is looked for only in the output of
+/// its commands, so text of a hook (a commit that ends with
+/// [`COMMIT_STOPPED`]) never gives one of these (#154 review).
+const REFUSALS: &[(Refusal, &[&str], &[&str])] = &[
+    // "fatal: Unable to create '<git dir>/index.lock': File exists.", and
+    // for a ref "cannot lock ref ...: Unable to create '<ref>.lock': File
+    // exists.".
+    (
+        Refusal::Locked,
+        &[ADD, RESET, RESTORE, COMMIT, SWITCH, BRANCH],
+        &[".lock': File exists"],
+    ),
     // "*** Please tell me who you are." (no name, or no email and
     // `user.useConfigOnly`); "fatal: empty ident name ... not allowed";
     // "fatal: unable to auto-detect email address".
     (
         Refusal::NoIdentity,
+        &[COMMIT],
         &[
             "Please tell me who you are",
             "empty ident name",
             "unable to auto-detect email address",
         ],
     ),
-    (Refusal::NothingToAmend, &["You have nothing to amend"]),
-    // "Aborting commit due to empty commit message."
-    (Refusal::EmptyMessage, &["empty commit message"]),
+    (
+        Refusal::NothingToAmend,
+        &[COMMIT],
+        &["You have nothing to amend"],
+    ),
     // "Your local changes to the following files would be overwritten by
     // checkout", "The following untracked working tree files would be
     // overwritten by checkout".
-    (Refusal::LocalChanges, &["would be overwritten by checkout"]),
+    (
+        Refusal::LocalChanges,
+        &[SWITCH],
+        &["would be overwritten by checkout"],
+    ),
     // "error: The branch 'x' is not fully merged."
-    (Refusal::NotMerged, &["is not fully merged"]),
+    (Refusal::NotMerged, &[BRANCH], &["is not fully merged"]),
     // "fatal: A branch named 'x' already exists." (git 2.30; later git:
     // "a branch named").
-    (Refusal::BranchExists, &["branch named '"]),
-    (Refusal::InvalidName, &["is not a valid branch name"]),
+    (Refusal::BranchExists, &[SWITCH], &["branch named '"]),
+    (
+        Refusal::InvalidName,
+        &[SWITCH, BRANCH],
+        &["is not a valid branch name"],
+    ),
 ];
+
+/// git's line when the commit message is empty (exit status
+/// [`COMMIT_STOPPED`]). The whole line must match: a hook that fails also
+/// ends with that status, and its text is not git's.
+const EMPTY_MESSAGE_LINE: &str = "Aborting commit due to empty commit message.";
 
 /// Parts of the stdout of `git commit` when nothing is staged: "nothing to
 /// commit", "nothing added to commit but untracked files present", "no
-/// changes added to commit".
+/// changes added to commit". The output of a hook goes to stderr, so
+/// these come from git.
 const NOTHING_TO_COMMIT: &[&str] = &[
     "nothing to commit",
     "nothing added to commit",
@@ -139,20 +178,23 @@ pub(crate) fn refusal(
     stdout: &str,
     stderr: &str,
 ) -> Option<Refusal> {
-    let known = REFUSALS
+    if command == COMMIT && code == Some(COMMIT_STOPPED) {
+        // The reasons of git that end with this status; else a hook stopped
+        // the commit (git writes no text of its own then, the output is the
+        // hook's).
+        return Some(if stderr.lines().any(|line| line == EMPTY_MESSAGE_LINE) {
+            Refusal::EmptyMessage
+        } else if NOTHING_TO_COMMIT.iter().any(|part| stdout.contains(part)) {
+            Refusal::NothingToCommit
+        } else {
+            Refusal::HookFailed
+        });
+    }
+    REFUSALS
         .iter()
-        .find(|(_, parts)| parts.iter().any(|part| stderr.contains(part)))
-        .map(|(reason, _)| *reason);
-    if known.is_some() || command != COMMIT || code != Some(COMMIT_STOPPED) {
-        return known;
-    }
-    if NOTHING_TO_COMMIT.iter().any(|part| stdout.contains(part)) {
-        Some(Refusal::NothingToCommit)
-    } else {
-        // git writes no message of its own when a `pre-commit` or
-        // `commit-msg` hook fails: the output is the hook's.
-        Some(Refusal::HookFailed)
-    }
+        .filter(|(_, commands, _)| commands.contains(&command))
+        .find(|(_, _, parts)| parts.iter().any(|part| stderr.contains(part)))
+        .map(|(reason, _, _)| *reason)
 }
 
 #[cfg(test)]
@@ -220,6 +262,30 @@ mod tests {
                 Some(Refusal::EmptyMessage),
             ),
             (COMMIT, 1, "", "lint: 2 errors", Some(Refusal::HookFailed)),
+            // A hook's text that looks like a message of git is still the
+            // hook's.
+            (
+                COMMIT,
+                1,
+                "",
+                "lint: branch named 'x' is not fully merged\nUnable to create 'a.lock': File exists",
+                Some(Refusal::HookFailed),
+            ),
+            (
+                COMMIT,
+                1,
+                "",
+                "lint: Aborting commit due to empty commit message. (not really)",
+                Some(Refusal::HookFailed),
+            ),
+            // A reason of another command is not looked for.
+            (
+                ADD,
+                1,
+                "",
+                "error: The branch 'x' is not fully merged.",
+                None,
+            ),
             (
                 COMMIT,
                 128,

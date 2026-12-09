@@ -1525,8 +1525,12 @@ and the status bar read from it.
   status of the repository and of its submodule parents runs again, and
   `GitStoreEvent::BaseChanged` tells the gutter to read its base again.
   `is_writing(repo)` is true from the ask to the end (M4-03 dims rows with
-  it). A repository that leaves the window drops its writes that did not
-  run: their tasks give `GitError::Cancelled`. An event
+  it). The writes are kept apart from the repositories of the window: a
+  write that the user asked for runs to its end also when its repository
+  leaves the window meanwhile (the last tab of an outside file closes),
+  and its submodule parents (found when it was asked for) still refresh
+  (#154 review). Only a window that closes drops writes that did not run:
+  their tasks give `GitError::Cancelled`. An event
   in a work tree refreshes the repository with the deepest root that holds
   the path. A removed or moved folder that holds a repository root finds
   the repositories again (the watcher can report only that folder, #135).
@@ -1976,7 +1980,8 @@ write methods above and the write queue (§10.3); M4-02 (#147) adds
   `HookFailed`, `LocalChanges` (a switch would overwrite them),
   `NotMerged`, `BranchExists`, `InvalidName`. `message` is git's text
   (stderr, then stdout). Other failures stay `GitError::Failed` with git's
-  text. `GitError::Cancelled`: the write did not run (its window closed).
+  text. `GitError::Cancelled`: the write did not run (its window closed
+  first).
 - `FakeGitBackend`: the write methods change the status in memory as git
   does in the usual cases, record each call (`write_calls`, `WriteCall`),
   and fail the next write with a given error (`fail_next_write`). Branches
@@ -2068,7 +2073,9 @@ profiling shows a need (PRD §5).
     git runs the hooks and signs as the user's config says.
   - `last_commit_message`: `git rev-parse -q --verify HEAD^{commit}`
     (fails with no output before the first commit), then `git log -1
-    --pretty=format:%B HEAD --`.
+    --no-show-signature --encoding=UTF-8 --pretty=format:%B HEAD --`: no
+    signature lines with `log.showSignature`, and UTF-8 with any
+    `i18n.logOutputEncoding`, as amend saves this text (#154 review).
   - Branches: `git for-each-ref --sort=-committerdate` on `refs/heads` and
     `refs/remotes`, fields split by `%00` (a ref name has no NUL and no
     line break). `git switch <name>`, `git switch --track <remote>/<name>`,
@@ -2077,11 +2084,20 @@ profiling shows a need (PRD §5).
     git checks the other rules.
   - Known errors are read from git's English text (`LC_ALL=C`), with parts
     that are the same from git 2.30 to the latest git (`write.rs`
-    `REFUSALS`). `git commit` writes no text of its own when a hook fails:
-    exit status 1 with no "nothing to commit" in stdout and no other known
-    text is `HookFailed`, and the message is the hook's output.
+    `REFUSALS`). Each reason is looked for only in the output of the
+    commands that can give it. `git commit` that ends with exit status 1
+    stopped for a reason of its own: a stderr line that is exactly
+    "Aborting commit due to empty commit message." is `EmptyMessage`,
+    "nothing to commit" (and the like) in stdout is `NothingToCommit`, else
+    a hook failed (git writes no text of its own then): `HookFailed`, with
+    the hook's output as the message. So the text of a hook never gives
+    another reason (#154 review). The fatal errors of `commit` (`Locked`,
+    `NoIdentity`, `NothingToAmend`) end with status 128.
 - Write commands go through a per-repository queue (`WriteQueue`): one at
-  a time, in the order they came (tickets), also from two windows. Reads
+  a time, in the order they came (tickets), also from two windows. The
+  last write of a repository removes its line, so the queue holds only
+  repositories with writes. A write must not start another write of the
+  same repository (it would wait for itself). Reads
   do not wait for it and run in parallel with each other and with a
   write. The window keeps its own order too (`GitStore::write`, §9.4).
 - Remote commands: `--progress`; read stderr line by line (split on `\r`

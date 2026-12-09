@@ -866,3 +866,40 @@ fn no_write_for_a_repository_that_is_not_in_the_window(cx: &mut TestAppContext) 
     });
     assert!(task.is_none());
 }
+
+#[gpui::test]
+fn a_write_runs_to_its_end_when_its_repository_leaves_the_window(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let store = flow.store(cx);
+    let (_outside, files) = outside_repos(&flow);
+    let (file, repo) = files[0].clone();
+    store.update(cx, |store, cx| store.set_outside_files(&[file], cx));
+    flow.draw(cx);
+    assert!(cx.read(|cx| store.read(cx).repos().contains(&repo)));
+
+    // The last tab of the outside file closes right after the write was
+    // asked for, before it ran (#154 review).
+    let paths = vec![PathBuf::from("file.md")];
+    let task = store.update(cx, |store, cx| {
+        let op_repo = repo.clone();
+        let task = store
+            .write(&repo, move |git| git.stage(&op_repo, &paths), cx)
+            .unwrap();
+        store.set_outside_files(&[], cx);
+        task
+    });
+    assert!(!cx.read(|cx| store.read(cx).repos().contains(&repo)));
+    let result = Rc::new(RefCell::new(None));
+    let sink = result.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| *sink.borrow_mut() = Some(task.await))
+            .detach();
+    });
+    flow.draw(cx);
+    assert!(matches!(*result.borrow(), Some(Ok(()))));
+    assert!(matches!(
+        &flow.git.write_calls()[..],
+        [WriteCall::Stage { repo: called, .. }] if *called == repo
+    ));
+    assert!(!cx.read(|cx| store.read(cx).is_writing(&repo)));
+}

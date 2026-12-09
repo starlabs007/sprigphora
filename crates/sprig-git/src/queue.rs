@@ -24,17 +24,32 @@ struct Line {
     turn: Condvar,
 }
 
-/// Lets the next write of a line run, also when the write panicked.
-struct Done<'a>(&'a Line);
+/// Lets the next write of a line run, also when the write panicked. The
+/// last write of a line removes it from the queue (#154 review).
+struct Done<'a> {
+    queue: &'a WriteQueue,
+    repo: &'a RepoId,
+    line: &'a Line,
+}
 
 impl Drop for Done<'_> {
     fn drop(&mut self) {
-        lock(&self.0.tickets).serving += 1;
-        self.0.turn.notify_all();
+        // Lock order: `lines`, then `tickets` (as in `run`).
+        let mut lines = lock(&self.queue.lines);
+        let mut tickets = lock(&self.line.tickets);
+        tickets.serving += 1;
+        if tickets.serving == tickets.next {
+            // No write waits: every later write takes a ticket under the
+            // `lines` lock, so it gets a new line.
+            lines.remove(self.repo);
+        }
+        drop(tickets);
+        drop(lines);
+        self.line.turn.notify_all();
     }
 }
 
-/// One line of writes per repository.
+/// One line of writes per repository that has writes.
 #[derive(Default)]
 pub(crate) struct WriteQueue {
     lines: Mutex<HashMap<RepoId, Arc<Line>>>,
@@ -42,12 +57,21 @@ pub(crate) struct WriteQueue {
 
 impl WriteQueue {
     /// Run `write` when the writes of `repo` that came before it have
-    /// ended. Blocks the calling thread until then.
+    /// ended. Blocks the calling thread until then. `write` must not call
+    /// `run` for the same repository: it would wait for itself.
     pub(crate) fn run<T>(&self, repo: &RepoId, write: impl FnOnce() -> T) -> T {
-        let line = lock(&self.lines).entry(repo.clone()).or_default().clone();
+        // The ticket is taken under the `lines` lock, so the last write of
+        // a line cannot remove it between the look-up and the ticket.
+        let (line, ticket) = {
+            let mut lines = lock(&self.lines);
+            let line = lines.entry(repo.clone()).or_default().clone();
+            let mut tickets = lock(&line.tickets);
+            let ticket = tickets.next;
+            tickets.next += 1;
+            drop(tickets);
+            (line, ticket)
+        };
         let mut tickets = lock(&line.tickets);
-        let ticket = tickets.next;
-        tickets.next += 1;
         while tickets.serving != ticket {
             tickets = line
                 .turn
@@ -55,7 +79,11 @@ impl WriteQueue {
                 .unwrap_or_else(|err| err.into_inner());
         }
         drop(tickets);
-        let _done = Done(&line);
+        let _done = Done {
+            queue: self,
+            repo,
+            line: &line,
+        };
         write()
     }
 
@@ -107,6 +135,8 @@ mod tests {
             }
         });
         assert_eq!(most.load(Ordering::SeqCst), 1);
+        // The line went with its last write.
+        assert!(lock(&queue.lines).is_empty());
     }
 
     #[test]
@@ -150,6 +180,7 @@ mod tests {
         });
         assert!(failed.is_err());
         assert_eq!(queue.run(&repo, || 1), 1);
+        assert!(lock(&queue.lines).is_empty());
     }
 
     #[test]
