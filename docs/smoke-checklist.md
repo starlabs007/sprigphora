@@ -281,3 +281,5 @@ repository, VoiceOver and the dark theme.
 | 2026-12-09 | 0.1.0 (PR #156, second check) | 26 | Apple silicon | M4-03: 10.1, 10.3 and 10.7 pass. 10.8 failed first (Stage File stayed enabled for a staged file), passes after the fix in PR #156 | 10.6: same cause as #116 (v1.0, low priority) |
 | 2026-12-09 | 0.1.0 (PR #159) | 26 | Apple silicon | M4-04: 10.9–10.12 pass | None |
 | 2026-12-09 | 0.1.0 (PR #160) | 26 | Apple silicon | M4-05: 10.13–10.17 pass (repo from `samples/make-git-branches-sample.sh`) | None |
+| 2026-12-10 | 0.1.0 (`dev` with M4-06, M4-07) | 26 | Apple silicon | M4-06, M4-07: 10.18 and 10.24 pass. 10.19–10.23 and 10.25 not done (too slow to do by hand as written; the gpui tests in `remote_flow_tests.rs` and `git_gutter_tests.rs` cover the behavior) | None |
+| 2026-12-10 | 0.1.0 (PR #165) | 26 | Apple silicon | M4-08: 10.26, 10.27 and 10.29 pass. 10.26 on `/tmp/p7-repo` (100 files): `git write done` stage 68 ms, Stage All 204 ms, commit 544 ms; `ui_us` 7–27; status after each write 176–191 ms, `ui_us` 6–11 (TDD §9.4) | 10.28: VoiceOver reads no labels, the same cause as #116 (v1.0, low priority) |

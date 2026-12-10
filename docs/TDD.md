@@ -1936,9 +1936,13 @@ Mac and repository as above, 100 changed files:
 
 | Write | `git write done` `ms` | `ui_us` | `git status done` after it: `ms` / `ui_us` |
 | --- | --- | --- | --- |
-| Stage one file | TBD | TBD | TBD |
-| Stage All (100 files) | TBD | TBD | TBD |
-| Commit | TBD | TBD | TBD |
+| Stage one file | 68 | 27 | 176 / 7 |
+| Stage All (100 files) | 204 | 7 | 191 / 11 |
+| Commit | 544 | 14 | 178 / 6 |
+
+Measured 2026-12-10 (smoke 10.26). After each write the log also has a
+second `git status done` line (164–203 ms, `ui_us` 0–1), most likely the
+refresh of the file watcher. No slow frame showed on the counter.
 
 Ignore rules (#132), same repository with a `.gitignore` at the root (8
 rules) and in each of the 100 folders (3 rules): reading the rules takes
