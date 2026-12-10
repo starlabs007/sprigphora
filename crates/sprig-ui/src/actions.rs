@@ -119,6 +119,11 @@ sprig_actions!(
     /// tree changes of the file of the selected row, or of the active tab,
     /// after a confirm. An untracked file goes to the Trash.
     DiscardChanges,
+    /// Edit ▸ Revert Hunk at Cursor (G-14, #152): put the base lines of the
+    /// changed block at the cursor back in the editor, as one undo step.
+    /// The file is not saved (F-11). Enabled in an editor that can change
+    /// and has git marks.
+    RevertHunk,
     /// Git panel (Space): stage the selected row, or unstage it in Staged
     /// Changes (#148 OQ-2).
     ToggleStaged,

@@ -25,6 +25,7 @@ pub mod git_panel;
 pub mod git_remote;
 pub mod git_store;
 pub mod highlighter;
+pub mod hunk_popover;
 pub mod images;
 pub mod layout;
 pub mod preview;

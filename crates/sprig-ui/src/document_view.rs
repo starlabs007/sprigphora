@@ -19,9 +19,9 @@ use futures_channel::oneshot;
 
 use gpui::{
     App, AppContext as _, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ListOffset, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, PromptButton, PromptLevel, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, ListOffset,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, PromptButton, PromptLevel,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div,
     prelude::FluentBuilder as _, px, relative,
 };
 use gpui_base::input::InputHighlighterFactory;
@@ -29,7 +29,10 @@ use gpui_component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Editor, EditorState, InputEvent, Paste, Position},
+    input::{
+        Editor, EditorState, GutterColumn, InputEvent, InputHit, InputHitArea, Paste, Position,
+        RopeExt as _,
+    },
     spinner::Spinner,
     v_flex,
 };
@@ -44,12 +47,15 @@ use sprig_document::{
 use sprig_settings::{DefaultMode, LargeFileSettings};
 
 use crate::{
+    actions::RevertHunk,
     code_highlighter,
     file_kind::FileKind,
     find_bar::{FindBar, FindBarEvent, FindMemory},
-    git_gutter::GitGutter,
+    git_gutter::{GitGutter, GutterHunk},
     git_store::GitStore,
-    highlighter, layout,
+    highlighter,
+    hunk_popover::{self, HunkPopover},
+    layout,
     preview::{Item, LoadedFile, PreviewDoc, PreviewEvent, PreviewView, load_file, parse_preview},
     settings::SettingsStore,
     strings,
@@ -522,6 +528,8 @@ pub struct DocumentView {
     /// The git marks of the editor (G-4). Set when the window gives the
     /// view its git store.
     git_gutter: Option<Entity<GitGutter>>,
+    /// The popover of a clicked gutter mark (G-14), while it shows.
+    hunk_popover: Option<HunkPopover>,
     focus_handle: FocusHandle,
     editor_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -610,6 +618,7 @@ impl DocumentView {
             find_memory: FindMemory::default(),
             find_bar_subscription: None,
             git_gutter: None,
+            hunk_popover: None,
             focus_handle: cx.focus_handle(),
             editor_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
@@ -829,6 +838,7 @@ impl DocumentView {
 
     /// Tell the git marks whether the editor shows (not in Read mode).
     fn sync_gutter_shown(&mut self, cx: &mut Context<Self>) {
+        self.hunk_popover = None;
         let Some(gutter) = self.git_gutter.clone() else {
             return;
         };
@@ -839,11 +849,160 @@ impl DocumentView {
     /// The editor has a new text, or the file a new path: the git marks
     /// start again.
     fn gutter_file_changed(&mut self, cx: &mut Context<Self>) {
+        self.hunk_popover = None;
         let Some(gutter) = self.git_gutter.clone() else {
             return;
         };
         let (path, text) = self.gutter_file(cx);
         gutter.update(cx, |gutter, cx| gutter.set_file(path, text, cx));
+    }
+
+    /// The popover of a clicked git mark, while it shows (G-14).
+    pub fn hunk_popover(&self) -> Option<&HunkPopover> {
+        self.hunk_popover.as_ref()
+    }
+
+    /// Whether a revert can change the text (G-14): the editor shows, the
+    /// document can change, and the file has git marks.
+    fn can_revert_hunk(&self, cx: &App) -> bool {
+        !self.is_read_only()
+            && self.mode.shows_editor()
+            && self
+                .git_gutter
+                .as_ref()
+                .is_some_and(|gutter| gutter.read(cx).has_collections())
+    }
+
+    /// The hunk at editor line `line`.
+    fn hunk_at_line(&self, line: usize, cx: &App) -> Option<GutterHunk> {
+        self.git_gutter.as_ref()?.read(cx).hunk_at_line(line, cx)
+    }
+
+    /// A mouse down in the editor area, before the editor gets it: on a git
+    /// mark, show the popover of its hunk. The editor still gets the event,
+    /// so the cursor goes to that line.
+    fn gutter_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let editor = editor.read(cx);
+        let Some(InputHit {
+            area:
+                InputHitArea::Gutter {
+                    column: Some(GutterColumn::Decorations),
+                    ..
+                },
+            row: Some(line),
+            ..
+        }) = editor.hit_test(event.position)
+        else {
+            return;
+        };
+        let scroll = editor.scroll_offset();
+        let Some(hunk) = self.hunk_at_line(line, cx) else {
+            return;
+        };
+        self.hunk_popover = Some(HunkPopover::new(hunk, line, event.position, scroll));
+        cx.notify();
+    }
+
+    /// Close the popover opened by the click at `at`. A click on another
+    /// mark opens a new popover before the old one sees the click outside
+    /// it: that one stays.
+    fn close_hunk_popover(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self
+            .hunk_popover
+            .as_ref()
+            .is_some_and(|popover| popover.position() == at)
+        {
+            self.hunk_popover = None;
+            cx.notify();
+        }
+    }
+
+    /// Esc closes the popover; other keys go on to the editor.
+    fn hunk_popover_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == hunk_popover::ESCAPE_KEY {
+            self.hunk_popover = None;
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    /// The Revert button of the popover: revert the hunk at the line of
+    /// the click, if it is still the hunk that the popover shows.
+    fn revert_popover_hunk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(popover) = self.hunk_popover.take() else {
+            return;
+        };
+        cx.notify();
+        if let Some(hunk) = self
+            .hunk_at_line(popover.line(), cx)
+            .filter(|hunk| hunk == popover.hunk())
+        {
+            self.revert_hunk(hunk, window, cx);
+        }
+    }
+
+    /// Edit ▸ Revert Hunk at Cursor (G-14).
+    fn revert_hunk_at_cursor(
+        &mut self,
+        _: &RevertHunk,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let editor = editor.read(cx);
+        let line = editor.text().offset_to_point(editor.cursor()).row;
+        if let Some(hunk) = self.hunk_at_line(line, cx) {
+            self.revert_hunk(hunk, window, cx);
+        }
+    }
+
+    /// Put the base lines of `hunk` in place of its lines, as one edit:
+    /// one undo step. The tab becomes dirty; nothing is written (F-11,
+    /// #152 OQ-2). The base and the editor text both have "\n" line
+    /// endings, so a save writes the reverted lines with the line ending
+    /// of the file. The cursor goes to the start of the hunk.
+    fn revert_hunk(&mut self, hunk: GutterHunk, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_revert_hunk(cx) {
+            return;
+        }
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let start = hunk.range.start;
+        editor.update(cx, |editor, cx| {
+            editor.set_selected_range(hunk.range, cx);
+            editor.replace(hunk.old_text, window, cx);
+            editor.set_selected_range(start..start, cx);
+            editor.focus(window, cx);
+        });
+        self.hunk_popover = None;
+        cx.notify();
+    }
+
+    /// The popover of a clicked git mark, over the editor.
+    fn render_hunk_popover(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        let popover = self.hunk_popover.as_ref()?;
+        let at = popover.position();
+        Some(popover.render(
+            self.can_revert_hunk(cx),
+            self.zoom.apply(cx.theme().mono_font_size),
+            cx.listener(|this, _, window, cx| this.revert_popover_hunk(window, cx)),
+            cx.listener(move |this, _, _, cx| this.close_hunk_popover(at, cx)),
+            cx,
+        ))
     }
 
     /// Share the last find query and options with the other tabs of the
@@ -2139,6 +2298,8 @@ impl DocumentView {
         // A rope clone is cheap (C-1).
         let text = editor.read(cx).text().clone();
         document.set_text(text.clone());
+        // The popover shows the hunk of the old text.
+        self.hunk_popover = None;
         if let Some(gutter) = &self.git_gutter {
             gutter.update(cx, |gutter, cx| gutter.text_changed(text, cx));
         }
@@ -2254,6 +2415,15 @@ impl DocumentView {
         let Some(editor) = &self.editor else {
             return;
         };
+        // The popover stands at the place of the click: a scroll closes it.
+        if self
+            .hunk_popover
+            .as_ref()
+            .is_some_and(|popover| popover.scroll() != editor.read(cx).scroll_offset())
+        {
+            self.hunk_popover = None;
+            cx.notify();
+        }
         if self.pending_place.is_some() || self.placing_editor {
             // Draw again: `laid_out` runs after the layout.
             cx.notify();
@@ -2542,20 +2712,33 @@ impl DocumentView {
                         pane.on_action(cx.listener(Self::remove_heading))
                     })
             })
+            // G-14: only where a revert can change the text.
+            .when(self.can_revert_hunk(cx), |pane| {
+                pane.on_action(cx.listener(Self::revert_hunk_at_cursor))
+            })
+            .when(self.hunk_popover.is_some(), |pane| {
+                pane.capture_key_down(cx.listener(Self::hunk_popover_key))
+            })
             .bg(cx.theme().background)
             .children(self.find_bar.clone())
+            .children(self.render_hunk_popover(cx))
             .child(
-                div().flex_1().min_h_0().child(
-                    self.hidden_until_placed(
-                        // No input box look (fill, border, corners): the pane is
-                        // the editor.
-                        Editor::new(editor)
-                            .text_size(self.zoom.apply(cx.theme().mono_font_size))
-                            .h_full()
-                            .appearance(false)
-                            .readonly(self.is_read_only()),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    // Before the editor: a click on a git mark (G-14).
+                    .capture_any_mouse_down(cx.listener(Self::gutter_mouse_down))
+                    .child(
+                        self.hidden_until_placed(
+                            // No input box look (fill, border, corners): the pane is
+                            // the editor.
+                            Editor::new(editor)
+                                .text_size(self.zoom.apply(cx.theme().mono_font_size))
+                                .h_full()
+                                .appearance(false)
+                                .readonly(self.is_read_only()),
+                        ),
                     ),
-                ),
             )
     }
 

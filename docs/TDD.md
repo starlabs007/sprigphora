@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.67 (M4-06: fetch, pull and push in the UI §9.4, abort §10.1, #151) |
+| Status | Draft v0.68 (M4-07: revert a hunk from the gutter §9.6, #152) |
 | Date | 2026-12-09 |
 | Based on | `docs/PRD.md` v0.23 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -2146,8 +2146,27 @@ Drawing:
   many mixed marks make one quad each, each frame (5000 marks: 32 ms per
   frame). Bucket them to about `GUTTER_RULER_BUCKETS` (400) entries
   (strongest kind wins) before `set`: 0.45 ms per keystroke and frame.
-- A click on a mark does nothing in v1.0 (#125 Q3). A hunk popup with
-  revert and stage is v1.1 (G-13).
+- Hunk revert (G-14, #152): a click on a mark (`EditorState::hit_test`
+  gives `GutterColumn::Decorations` and the row, in a capture listener
+  before the editor) opens `HunkPopover` (`sprig-ui/src/hunk_popover.rs`)
+  at the click: the base lines of the hunk, no colors, at most
+  `HUNK_POPOVER_MAX_LINES` (20) then "N more lines", and Revert. Esc, a
+  click outside it, an edit, a scroll, a mode change or a new file close
+  it. Edit ▸ Revert Hunk at Cursor (`RevertHunk`) reverts the hunk at the
+  cursor line; it is enabled in an editor that can change and has the
+  strip. `GitGutter::hunk_at_line` finds the hunk: the hunk whose lines
+  hold the line, else a `Deleted` hunk at that line or the line below it
+  (its pill is on the boundary). It uses the hunks of the last diff when
+  they are for the text of now; in the debounce it diffs on the UI thread,
+  so a revert never uses old byte ranges. Revert is an edit of the buffer
+  (#152 OQ-1): select the byte range of the hunk and `replace` it with
+  the base lines, one undo step; the cursor goes to the start of the
+  hunk. The tab becomes dirty, and nothing is written until the user
+  saves (F-11, #152 OQ-2). The base and the editor text both have `"\n"`
+  line endings (`sprig_document::decode`), so the save writes the
+  reverted lines with the line ending of the file, also for an LF base of
+  a CRLF file. A read-only document shows Revert disabled. Hunk staging
+  (G-13) is v1.1.
 - Not used: `LineDecorationProvider` (per-frame, rows not tracked across
   edits, square icons only).
 

@@ -117,6 +117,19 @@ pub const QUICK_OPEN_PADDING: f32 = 6.;
 /// Quick Open: corner radius of the panel.
 pub const QUICK_OPEN_CORNER_RADIUS: f32 = 8.;
 
+/// Hunk popover (G-14, #152): largest width of the panel. Long base lines
+/// are cut at the edge.
+pub const HUNK_POPOVER_MAX_WIDTH: f32 = 560.;
+
+/// Hunk popover: the panel shows at most this many base lines, then a
+/// "N more lines" note. A large hunk would else make one element per line
+/// in each frame.
+pub const HUNK_POPOVER_MAX_LINES: usize = 20;
+
+/// Hunk popover: space between the click and the panel, so the pointer
+/// does not hide the first line.
+pub const HUNK_POPOVER_OFFSET: f32 = 4.;
+
 /// Search panel (M2-02): height of one result row. The same as a file
 /// tree row, so the two panels look alike.
 pub const SEARCH_ROW_HEIGHT: f32 = TREE_ROW_HEIGHT;

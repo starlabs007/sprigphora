@@ -15,6 +15,9 @@
 //! each edit until the next diff.
 //!
 //! The gutter only reads: the blobs come from `git cat-file` (F-11).
+//! [`GitGutter::hunk_at_line`] gives the base lines of one hunk, so that
+//! the document view can put them back in the editor (G-14, #152): that is
+//! an edit of the buffer, which the user saves.
 
 use std::{
     fs,
@@ -30,8 +33,8 @@ use gpui_base::input::{
     OverviewRulerDecorationCollection, OverviewRulerLane,
 };
 use gpui_component::input::EditorState;
-use ropey::Rope;
-use sprig_diff::{GutterMark, LineDiff, Lines, MarkKind};
+use ropey::{LineType, Rope};
+use sprig_diff::{GutterMark, Hunk, LineDiff, Lines, MarkKind};
 use sprig_git::{BlobRev, EntryKind, GitError, RepoId, RepoStatus};
 use sprig_settings::{BYTES_PER_MB, LargeFileSettings};
 use sprig_theme::GitColor;
@@ -98,9 +101,28 @@ impl Collections {
     }
 }
 
+/// A changed block of the editor text against the base (G-14): what a
+/// click on its gutter mark shows, and what Revert puts back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GutterHunk {
+    /// The kind of its mark.
+    pub kind: MarkKind,
+    /// The editor lines of the hunk. Empty for [`MarkKind::Deleted`]:
+    /// then `lines.start` is the line below the removed lines.
+    pub lines: Range<usize>,
+    /// The byte range of [`Self::lines`] in the editor text.
+    pub range: Range<usize>,
+    /// The base lines of the hunk, with their `"\n"`: the text that
+    /// Revert puts in place of [`Self::range`]. Empty for
+    /// [`MarkKind::Added`].
+    pub old_text: String,
+}
+
 /// The marks of one diff, made on the background executor.
 struct DiffResult {
     marks: Vec<(MarkKind, Range<usize>)>,
+    /// The line hunks of the diff, for [`GitGutter::hunk_at_line`].
+    hunks: Vec<Hunk>,
     gutter: Vec<GutterDecoration>,
     ruler: Vec<OverviewRulerDecoration>,
 }
@@ -142,6 +164,10 @@ pub struct GitGutter {
     collections: Option<Collections>,
     /// The kind and byte range of each mark of the last diff (tests).
     marks: Vec<(MarkKind, Range<usize>)>,
+    /// The line hunks of the last diff, and the text version they are
+    /// for: a hunk lookup for an older text diffs again.
+    hunks: Vec<Hunk>,
+    hunks_version: Option<u64>,
     base_task: Option<Task<()>>,
     diff_task: Option<Task<()>>,
     /// Diffs that ended and were not dropped (tests).
@@ -194,6 +220,8 @@ impl GitGutter {
             base: None,
             collections: None,
             marks: Vec::new(),
+            hunks: Vec::new(),
+            hunks_version: None,
             base_task: None,
             diff_task: None,
             diffs_applied: 0,
@@ -277,6 +305,39 @@ impl GitGutter {
     /// The kind and byte range of each mark of the last diff, as set.
     pub fn marks(&self) -> &[(MarkKind, Range<usize>)] {
         &self.marks
+    }
+
+    /// The hunk at editor line `line` (G-14): the hunk whose lines hold
+    /// it, else a deleted hunk at that line or just below it (the mark of
+    /// removed lines is drawn on the line boundary). `None` with no base,
+    /// a hidden editor, a text over the size limit, or no hunk there.
+    ///
+    /// The hunks of the last diff are used if they are for the text of
+    /// now; else (in the debounce) the text is diffed here, on the UI
+    /// thread, so that a revert never uses old byte ranges.
+    pub fn hunk_at_line(&self, line: usize, cx: &App) -> Option<GutterHunk> {
+        let base = self.base.as_deref().filter(|_| self.shown)?;
+        let fresh;
+        let hunks: &[Hunk] = if self.hunks_version == Some(self.version) {
+            &self.hunks
+        } else {
+            let limits = SettingsStore::global(cx).settings().large_files;
+            if limits.plain_source(self.text.len() as u64) {
+                return None;
+            }
+            fresh = LineDiff::new(base, &self.text.to_string()).hunks().to_vec();
+            &fresh
+        };
+        let hunk = find_hunk(hunks, line)?;
+        let start = line_start(&self.text, hunk.new.start);
+        let end = line_start(&self.text, hunk.new.end);
+        let old = Lines::new(base).byte_range(hunk.old.clone());
+        Some(GutterHunk {
+            kind: mark_kind(hunk),
+            lines: hunk.new.clone(),
+            range: start..end,
+            old_text: base[old].to_owned(),
+        })
     }
 
     /// The byte ranges of the gutter marks as the editor has them now: it
@@ -378,6 +439,8 @@ impl GitGutter {
         self.base = None;
         self.diff_task = None;
         self.marks.clear();
+        self.hunks.clear();
+        self.hunks_version = None;
         if let Some(collections) = self.collections.take() {
             collections.dispose(cx);
         }
@@ -411,6 +474,8 @@ impl GitGutter {
                 collections.gutter.set(result.gutter, cx);
                 collections.ruler.set(result.ruler, cx);
                 this.marks = result.marks;
+                this.hunks = result.hunks;
+                this.hunks_version = Some(version);
                 this.diffs_applied += 1;
             });
         }));
@@ -470,18 +535,59 @@ pub(crate) fn relative_path(root: &Path, path: &Path) -> Option<PathBuf> {
     real.strip_prefix(root).ok().map(Path::to_path_buf)
 }
 
+/// The hunk at editor line `line`: see [`GitGutter::hunk_at_line`]. Hunks
+/// do not touch, so a line is in at most one hunk, and a line next to a
+/// deleted mark is in no other hunk.
+fn find_hunk(hunks: &[Hunk], line: usize) -> Option<&Hunk> {
+    hunks
+        .iter()
+        .find(|hunk| hunk.new.contains(&line))
+        .or_else(|| {
+            let deleted = |at: usize| {
+                hunks
+                    .iter()
+                    .find(move |hunk| hunk.new.is_empty() && hunk.new.start == at)
+            };
+            deleted(line).or_else(|| deleted(line + 1))
+        })
+}
+
+/// The mark kind of `hunk` (as [`LineDiff::gutter_marks`]).
+fn mark_kind(hunk: &Hunk) -> MarkKind {
+    if hunk.old.is_empty() {
+        MarkKind::Added
+    } else if hunk.new.is_empty() {
+        MarkKind::Deleted
+    } else {
+        MarkKind::Modified
+    }
+}
+
+/// The byte offset where line `line` of `text` starts; the text length for
+/// a line past the last one. The editor text has only `"\n"` line endings
+/// (`sprig_document::decode`), as the line split of the diff.
+fn line_start(text: &Rope, line: usize) -> usize {
+    if line >= text.len_lines(LineType::LF) {
+        text.len()
+    } else {
+        text.line_to_byte_idx(line, LineType::LF)
+    }
+}
+
 /// The marks of `text` against `base`, as gutter and scrollbar marks of
 /// the editor. A text over the size limit has no marks.
 fn diff(base: &str, text: &Rope, colors: MarkColors, limits: LargeFileSettings) -> DiffResult {
     if limits.plain_source(text.len() as u64) {
         return DiffResult {
             marks: Vec::new(),
+            hunks: Vec::new(),
             gutter: Vec::new(),
             ruler: Vec::new(),
         };
     }
     let text = text.to_string();
-    let marks = LineDiff::new(base, &text).gutter_marks();
+    let line_diff = LineDiff::new(base, &text);
+    let marks = line_diff.gutter_marks();
     let lines = Lines::new(&text);
     let ruler = ruler_marks(&marks, lines.len())
         .into_iter()
@@ -501,6 +607,7 @@ fn diff(base: &str, text: &Rope, colors: MarkColors, limits: LargeFileSettings) 
         .collect();
     DiffResult {
         marks,
+        hunks: line_diff.hunks().to_vec(),
         gutter,
         ruler,
     }
@@ -584,6 +691,38 @@ mod tests {
         // Each bucket of 250 lines has 13 marks of all kinds.
         assert!(ruler.iter().all(|(kind, _)| *kind == MarkKind::Deleted));
         assert_eq!(ruler[0].1, 0..241);
+    }
+
+    fn hunk(old: Range<usize>, new: Range<usize>) -> Hunk {
+        Hunk { old, new }
+    }
+
+    #[test]
+    fn a_line_finds_its_hunk_or_a_deleted_mark_next_to_it() {
+        let hunks = [
+            hunk(0..0, 0..2),
+            hunk(3..5, 4..4),
+            hunk(6..7, 6..8),
+            hunk(9..10, 10..10),
+        ];
+        assert_eq!(find_hunk(&hunks, 1), Some(&hunks[0]), "in an added hunk");
+        assert_eq!(find_hunk(&hunks, 2), None, "an equal line");
+        // The mark of removed lines is on the boundary above line 4.
+        assert_eq!(find_hunk(&hunks, 3), Some(&hunks[1]), "above the mark");
+        assert_eq!(find_hunk(&hunks, 4), Some(&hunks[1]), "below the mark");
+        assert_eq!(find_hunk(&hunks, 7), Some(&hunks[2]), "in a modified hunk");
+        // Below the last line (the text has 10 lines).
+        assert_eq!(find_hunk(&hunks, 9), Some(&hunks[3]));
+    }
+
+    #[test]
+    fn a_line_start_past_the_end_is_the_text_length() {
+        let text = Rope::from("a\nbc\n");
+        assert_eq!(line_start(&text, 1), 2);
+        assert_eq!(line_start(&text, 2), 5);
+        assert_eq!(line_start(&text, 9), 5);
+        let text = Rope::from("a\nbc");
+        assert_eq!(line_start(&text, 2), 4);
     }
 
     #[test]

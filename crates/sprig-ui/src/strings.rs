@@ -110,6 +110,8 @@ pub const MENU_FIND_NEXT: &str = "Find Next";
 pub const MENU_FIND_PREVIOUS: &str = "Find Previous";
 /// Edit ▸ Find: show the Search panel (⌘⇧F, S-1).
 pub const MENU_SEARCH_WORKSPACE: &str = "Search Workspace…";
+/// Edit menu: Revert Hunk at Cursor (G-14).
+pub const MENU_REVERT_HUNK: &str = "Revert Hunk at Cursor";
 
 /// View menu: Toggle Sidebar.
 pub const MENU_TOGGLE_SIDEBAR: &str = "Toggle Sidebar";
@@ -762,6 +764,18 @@ pub const GIT_MARK_RESOLVED: &str = "Stage (Mark Resolved)";
 pub const GIT_UNSTAGE: &str = "Unstage";
 /// Git panel: the row button that discards the changes of the file.
 pub const GIT_DISCARD: &str = "Discard Changes";
+/// Hunk popover (G-14): the button that puts the base lines back.
+pub const HUNK_REVERT: &str = "Revert";
+/// Hunk popover: an added hunk has no base lines.
+pub const HUNK_NO_BASE_LINES: &str = "No lines in the base. Revert removes the added lines.";
+
+/// Hunk popover: the base lines that do not show.
+pub fn hunk_more_lines(count: usize) -> String {
+    match count {
+        1 => "1 more line".to_owned(),
+        count => format!("{count} more lines"),
+    }
+}
 /// Git panel: the row button that moves an untracked file to the Trash.
 pub const GIT_MOVE_TO_TRASH: &str = "Move to Trash";
 /// Git panel: the group button that stages all files of the group.

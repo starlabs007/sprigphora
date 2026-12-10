@@ -234,6 +234,16 @@ Real remotes, real credentials and the real menu bar only: the rest is in `sprig
 | 10.23 | Make a commit that changes line 1 of `a.md`; have a second clone push a commit that changes the same line. Set `git config pull.rebase false` and use Git ▸ Pull. Click OK, then click Abort in the bar; click Cancel; open the Git menu; click Abort again, then Abort Merge. Then do it again with `pull.rebase true`, and use Git ▸ Abort Merge… in place of the bar button. | An alert "Could not pull." with the conflicts hint. The Git panel shows a bar "Merge in progress" (then "Rebase in progress") with the repository name, "Resolve the conflicts, then finish in Terminal." and Abort; `a.md` is in Merge Conflicts. Cancel changes nothing. Git ▸ Abort Merge… is enabled. Abort Merge (Abort Rebase) ends it: the bar goes, `git status` in Terminal shows no merge (rebase), and `git log -1` shows your commit. |
 | 10.24 | Turn on View ▸ Show Frame Rate. Push a commit from the app, then stop all input and wait 10 s. | The spinner goes when the push ends. The counter shows "0 fps", and Activity Monitor shows about 0 % CPU for the app (P-8). |
 
+### Revert a hunk (G-14, #152)
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 10.25 | In a test repo, open a tracked file in a split mode. Change one line, add a line and remove a line. Wait for the marks. Click the mark of the changed line. | A popover at the click shows the old line (no colors) and Revert. |
+| 10.26 | Click Revert. Then press ⌘Z. | The line has its old text; the tab shows unsaved changes; the file on disk did not change (`git diff` in Terminal still shows the change). ⌘Z gives the changed line back. |
+| 10.27 | Put the cursor on the added line and use Edit ▸ Revert Hunk at Cursor. Then put the cursor on the line below the removed line and do it again. Press ⌘S. | The added line goes; the removed line comes back. After ⌘S, `git diff` shows only the changed line. |
+| 10.28 | Open the popover of a mark, then press Esc. Open it again and click in the text. Open it again and scroll. | Each time the popover closes and the text does not change. |
+| 10.29 | In a file with CRLF line endings (`printf 'a\r\nb\r\n' > crlf.md`, commit it), change line 2, revert it from the popover and press ⌘S. | `git diff crlf.md` shows no change; `file crlf.md` says "with CRLF line terminators". |
+
 ## Before release
 
 | # | Check |
