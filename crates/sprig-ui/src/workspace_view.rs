@@ -2974,14 +2974,7 @@ impl WorkspaceView {
         Some(TabLabel {
             name: doc.name(),
             diff: None,
-            tooltip: doc.path().map(|path| {
-                let path = path.to_string_lossy();
-                if deleted {
-                    format!("{path} ({})", strings::DELETED_ON_DISK).into()
-                } else {
-                    path.into_owned().into()
-                }
-            }),
+            tooltip: doc.tooltip().map(Into::into),
             dirty: doc.is_dirty(),
             loading: doc.shows_spinner(cx),
             deleted,

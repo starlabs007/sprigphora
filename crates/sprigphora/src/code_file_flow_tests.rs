@@ -240,6 +240,11 @@ fn a_binary_file_shows_a_notice_and_no_editor(cx: &mut TestAppContext) {
         Some(flow.root.join("image.png"))
     );
     assert_eq!(cx.read(|cx| document.read(cx).name()), "image.png");
+    // The tab tooltip shows the path, as for a text file (#170).
+    assert_eq!(
+        cx.read(|cx| document.read(cx).tooltip()),
+        Some(flow.root.join("image.png").to_string_lossy().into_owned())
+    );
     assert!(!flow.shows("editor-pane", cx));
     assert_eq!(fs::read(flow.root.join("image.png")).unwrap(), bytes);
 }
