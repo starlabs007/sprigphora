@@ -157,8 +157,8 @@ fn char_column(text: &str, line: usize, byte_column: usize) -> usize {
 mod tests {
     use super::*;
     use crate::{
-        Appearance, BYTES_PER_MB, DEFAULT_EDITOR_FONT_SIZE, DefaultMode, DiffLayout, ModeSwitch,
-        OpenOutsideWorkspace,
+        Appearance, BYTES_PER_MB, DEFAULT_EDITOR_FONT_SIZE, DiffLayout, ModeSwitch, NewFileMode,
+        OpenFileMode, OpenOutsideWorkspace,
     };
 
     fn invalid_at(text: &str) -> (usize, usize, String) {
@@ -299,17 +299,17 @@ mod tests {
     }
 
     #[test]
-    fn default_mode_values() {
+    fn open_file_mode_values() {
         let parse_mode = |value: &str| {
-            parse(&format!(r#"{{ "view": {{ "default_mode": {value} }} }}"#))
-                .map(|loaded| loaded.settings.view.default_mode)
+            parse(&format!(r#"{{ "view": {{ "open_file_mode": {value} }} }}"#))
+                .map(|loaded| loaded.settings.view.open_file_mode)
         };
-        assert_eq!(Settings::default().view.default_mode, DefaultMode::Read);
+        assert_eq!(Settings::default().view.open_file_mode, OpenFileMode::Read);
         for (value, mode) in [
-            (r#""read""#, DefaultMode::Read),
-            (r#""split_vertical""#, DefaultMode::SplitVertical),
-            (r#""split_horizontal""#, DefaultMode::SplitHorizontal),
-            (r#""source""#, DefaultMode::Source),
+            (r#""read""#, OpenFileMode::Read),
+            (r#""split_vertical""#, OpenFileMode::SplitVertical),
+            (r#""split_horizontal""#, OpenFileMode::SplitHorizontal),
+            (r#""source""#, OpenFileMode::Source),
         ] {
             assert_eq!(parse_mode(value).unwrap(), mode, "{value}");
         }
@@ -318,6 +318,40 @@ mod tests {
             matches!(err, SettingsError::Invalid { line: 1, .. }),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn new_file_mode_values() {
+        let parse_mode = |value: &str| {
+            parse(&format!(r#"{{ "view": {{ "new_file_mode": {value} }} }}"#))
+                .map(|loaded| loaded.settings.view.new_file_mode)
+        };
+        assert_eq!(
+            Settings::default().view.new_file_mode,
+            NewFileMode::SplitVertical
+        );
+        for (value, mode) in [
+            (r#""split_vertical""#, NewFileMode::SplitVertical),
+            (r#""split_horizontal""#, NewFileMode::SplitHorizontal),
+            (r#""source""#, NewFileMode::Source),
+        ] {
+            assert_eq!(parse_mode(value).unwrap(), mode, "{value}");
+        }
+        // A new file in Read mode could not be typed in (#172).
+        let err = parse_mode(r#""read""#).unwrap_err();
+        assert!(
+            matches!(err, SettingsError::Invalid { line: 1, .. }),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn old_default_mode_key_is_unknown() {
+        // Renamed to `open_file_mode` in #172, with no alias.
+        let loaded = parse(r#"{ "view": { "default_mode": "source" } }"#).unwrap();
+        assert_eq!(loaded.settings.view.open_file_mode, OpenFileMode::Read);
+        let keys: Vec<_> = loaded.warnings.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(keys, ["view.default_mode"]);
     }
 
     #[test]

@@ -350,6 +350,14 @@ fn mode_cycle_swap_and_divider(cx: &mut TestAppContext) {
     assert!(!flow.layout(cx).editor_first);
 }
 
+/// The debug selectors of the mode switch buttons, left to right (#172).
+const MODE_SWITCH_BUTTONS: [(&str, ViewMode); 4] = [
+    ("mode-read", ViewMode::Read),
+    ("mode-split-vertical", ViewMode::SplitVertical),
+    ("mode-split-horizontal", ViewMode::SplitHorizontal),
+    ("mode-source", ViewMode::Source),
+];
+
 #[gpui::test]
 fn title_bar_switch(cx: &mut TestAppContext) {
     let flow = open("# Hi\n", cx);
@@ -359,25 +367,37 @@ fn title_bar_switch(cx: &mut TestAppContext) {
         visual.simulate_click(button.center(), Modifiers::none());
         flow.draw(cx);
     };
-    click("mode-split", cx);
-    assert_eq!(flow.mode(cx), ViewMode::SplitVertical);
-    // "Split" in a split mode keeps the mode.
-    flow.keys("cmd-e", cx);
-    click("mode-split", cx);
-    assert_eq!(flow.mode(cx), ViewMode::SplitHorizontal);
-    click("mode-read", cx);
-    assert_eq!(flow.mode(cx), ViewMode::Read);
-    // "Split" goes back to the last split mode.
-    click("mode-split", cx);
-    assert_eq!(flow.mode(cx), ViewMode::SplitHorizontal);
-    click("mode-source", cx);
-    assert_eq!(flow.mode(cx), ViewMode::Source);
-    // "Split" from Source goes to the last split mode.
-    click("mode-split", cx);
-    assert_eq!(flow.mode(cx), ViewMode::SplitHorizontal);
-    click("mode-source", cx);
-    click("mode-read", cx);
-    assert_eq!(flow.mode(cx), ViewMode::Read);
+    // Each button sets its mode, from each mode.
+    for (from, from_mode) in MODE_SWITCH_BUTTONS {
+        for (to, to_mode) in MODE_SWITCH_BUTTONS {
+            click(from, cx);
+            assert_eq!(flow.mode(cx), from_mode);
+            click(to, cx);
+            assert_eq!(flow.mode(cx), to_mode, "{from} then {to}");
+        }
+    }
+}
+
+#[gpui::test]
+fn title_bar_switch_has_the_cmd_e_order(cx: &mut TestAppContext) {
+    let flow = open("# Hi\n", cx);
+    let mut visual = flow.visual(cx);
+    let left = MODE_SWITCH_BUTTONS.map(|(selector, _)| {
+        visual
+            .debug_bounds(selector)
+            .expect("the switch shows")
+            .origin
+            .x
+    });
+    assert!(left.is_sorted(), "{left:?}");
+    // ⌘E goes from each button to the button on its right, and from the
+    // last one to the first.
+    assert_eq!(flow.mode(cx), MODE_SWITCH_BUTTONS[0].1);
+    for index in 1..=MODE_SWITCH_BUTTONS.len() {
+        flow.keys("cmd-e", cx);
+        let (selector, mode) = MODE_SWITCH_BUTTONS[index % MODE_SWITCH_BUTTONS.len()];
+        assert_eq!(flow.mode(cx), mode, "{selector}");
+    }
 }
 
 #[gpui::test]
@@ -385,7 +405,7 @@ fn mode_switch_labels_follow_the_setting(cx: &mut TestAppContext) {
     let width = |settings: &str, cx: &mut TestAppContext| {
         let flow = open_with_settings("# Hi\n", settings, cx);
         let mut visual = flow.visual(cx);
-        ["mode-read", "mode-split", "mode-source"].map(|selector| {
+        MODE_SWITCH_BUTTONS.map(|(selector, _)| {
             visual
                 .debug_bounds(selector)
                 .expect("the switch shows")
@@ -395,12 +415,39 @@ fn mode_switch_labels_follow_the_setting(cx: &mut TestAppContext) {
     };
     // Default: icons only, so the buttons are the same small size.
     let icons = width("{}", cx);
-    assert_eq!(icons[0], icons[1]);
-    assert_eq!(icons[1], icons[2]);
+    assert!(icons.iter().all(|width| *width == icons[0]), "{icons:?}");
     let labels = width(r#"{"ui": {"mode_switch": "icons_and_labels"}}"#, cx);
     for (icon, label) in icons.iter().zip(&labels) {
         assert!(label > icon, "{icons:?} {labels:?}");
     }
+}
+
+/// The mode of the tab that ⌘N makes in `flow`.
+fn new_file_mode(flow: &Flow, cx: &mut TestAppContext) -> ViewMode {
+    let before = flow.document(cx);
+    flow.keys("cmd-n", cx);
+    let document = flow.document(cx);
+    assert_ne!(document, before, "⌘N makes a new tab");
+    cx.read(|cx| document.read(cx).mode())
+}
+
+#[gpui::test]
+fn new_file_mode_sets_the_mode_of_new_files(cx: &mut TestAppContext) {
+    // The default, and `open_file_mode` does not apply to ⌘N (#172).
+    let flow = open_with_settings("# Hi\n", r#"{"view": {"open_file_mode": "source"}}"#, cx);
+    assert_eq!(flow.mode(cx), ViewMode::Source);
+    assert_eq!(new_file_mode(&flow, cx), ViewMode::SplitVertical);
+
+    let flow = open_with_settings(
+        "# Hi\n",
+        r#"{"view": {"new_file_mode": "split_horizontal"}}"#,
+        cx,
+    );
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+    assert_eq!(new_file_mode(&flow, cx), ViewMode::SplitHorizontal);
+
+    let flow = open_with_settings("# Hi\n", r#"{"view": {"new_file_mode": "source"}}"#, cx);
+    assert_eq!(new_file_mode(&flow, cx), ViewMode::Source);
 }
 
 #[gpui::test]

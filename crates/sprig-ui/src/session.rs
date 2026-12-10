@@ -87,7 +87,6 @@ pub fn tab_session(path: PathBuf, view: &ViewState) -> TabSession {
     TabSession {
         path,
         mode: view.mode.into(),
-        last_split: view.last_split.into(),
         vertical: Some(view.vertical.into()),
         horizontal: Some(view.horizontal.into()),
         preview_top: PreviewTop {
@@ -108,7 +107,6 @@ pub fn diff_tab_session(path: PathBuf, target: DiffTarget, layout: DiffLayout) -
     TabSession {
         path,
         mode: SessionMode::default(),
-        last_split: SessionMode::SplitVertical,
         vertical: None,
         horizontal: None,
         preview_top: PreviewTop::default(),
@@ -142,15 +140,9 @@ pub fn view_state(tab: &TabSession) -> ViewState {
                 editor_first: split.editor_first,
             })
     };
-    let last_split = ViewMode::from(tab.last_split);
     let offset = tab.preview_top.offset;
     ViewState {
         mode: tab.mode.into(),
-        last_split: if last_split.is_split() {
-            last_split
-        } else {
-            ViewMode::SplitVertical
-        },
         vertical: layout(tab.vertical, SplitLayout::VERTICAL),
         horizontal: layout(tab.horizontal, SplitLayout::HORIZONTAL),
         preview_top: ListOffset {
@@ -176,7 +168,6 @@ mod tests {
     fn view_state_round_trips() {
         let view = ViewState {
             mode: ViewMode::SplitHorizontal,
-            last_split: ViewMode::SplitHorizontal,
             vertical: SplitLayout {
                 editor_fraction: 0.25,
                 editor_first: false,
@@ -201,21 +192,18 @@ mod tests {
             PathBuf::from("/a.md"),
             &ViewState {
                 mode: ViewMode::Read,
-                last_split: ViewMode::SplitVertical,
                 vertical: SplitLayout::VERTICAL,
                 horizontal: SplitLayout::HORIZONTAL,
                 preview_top: ListOffset::default(),
                 editor: None,
             },
         );
-        tab.last_split = SessionMode::Source;
         tab.vertical = Some(SessionSplit {
             editor_fraction: f32::NAN,
             editor_first: true,
         });
         tab.horizontal = None;
         let view = view_state(&tab);
-        assert_eq!(view.last_split, ViewMode::SplitVertical);
         assert_eq!(view.vertical, SplitLayout::VERTICAL);
         assert_eq!(view.horizontal, SplitLayout::HORIZONTAL);
     }

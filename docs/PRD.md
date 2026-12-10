@@ -235,8 +235,10 @@ with the title bar control or shortcuts. The choice is per tab, and a default is
 control, ⌘E, the View menu) changes the mode of an open tab. No other
 feature changes the mode as a side effect. A feature that needs a pane that
 the mode does not show (the editor or the preview) works in the pane that
-shows, or it is disabled. A new tab opens in the default mode (K-2), except
-files that open in Source mode (F-3, P-3). A reopened or restored tab keeps
+shows, or it is disabled. A file opens in a new tab in the default mode of
+opened files, and a new file (⌘N) in the default mode of new files, which
+shows the editor (K-2, settings `view.open_file_mode` and
+`view.new_file_mode`), except files that open in Source mode (F-3, P-3). A reopened or restored tab keeps
 its own mode (T-1, F-9). For example, find (E-8) works in the preview in
 Read mode, and in the editor in a split mode, where the preview marks the
 matches too.
