@@ -7,8 +7,10 @@ use std::{ops::RangeInclusive, path::PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
-/// Font family value that means "the macOS system font" (San Francisco).
-/// The UI crate maps it to the name that the text system knows.
+/// Font family value that means "the macOS system font": San Francisco for
+/// the UI and the preview, the system monospaced font (SF Mono) for the
+/// editor (#173). The UI crate maps it to the name that the text system
+/// knows.
 pub const SYSTEM_FONT: &str = "system";
 
 /// Default appearance (A-2): follow macOS.
@@ -38,8 +40,9 @@ pub const DEFAULT_UI_FONT_FAMILY: &str = SYSTEM_FONT;
 /// Default UI font size in points: the macOS default for app text.
 pub const DEFAULT_UI_FONT_SIZE: f32 = 13.;
 
-/// Default editor font.
-pub const DEFAULT_EDITOR_FONT_FAMILY: &str = "SF Mono";
+/// Default editor font: the system monospaced font (#173). Every Mac has
+/// it; a font named "SF Mono" loads only when the user installed it.
+pub const DEFAULT_EDITOR_FONT_FAMILY: &str = SYSTEM_FONT;
 /// Default editor font size in points.
 pub const DEFAULT_EDITOR_FONT_SIZE: f32 = 14.;
 /// Default: long lines wrap in the editor.
