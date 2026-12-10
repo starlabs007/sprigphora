@@ -70,6 +70,7 @@ Open Recent and Clear Menu, are in
 | # | Step | Expected |
 | --- | --- | --- |
 | 3.3 | Put a window in full screen (⌃⌘F). Quit. Start the app. | The window opens in full screen. |
+| 3.4 | Open two folders, folder B inside folder A. Quit. Start the app. Open the Window menu. Open one more folder. Open the Window menu again (#170). | Both times, all open windows show in the Window menu. |
 
 ### Unsaved changes (F-6)
 
@@ -96,7 +97,7 @@ status bar of a new tab in `crates/sprigphora/src/status_bar_flow_tests.rs`.
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 6.1 | Put the pointer on a tab. | The close button and the tooltip with the path show. |
+| 6.1 | Put the pointer on a tab. Also on the tab of a binary file (#170). | The close button and the tooltip with the path show. |
 | 6.2 | View ▸ Scroll Sync. | The menu checkmark follows the state. |
 | 6.5 | Open a file with remote images (needs the internet). | Placeholders, then the images. |
 

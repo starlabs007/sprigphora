@@ -31,8 +31,27 @@ use sprig_ui::{
 /// the active window ([`MenuChecks`]) or the recent items change.
 pub fn install(cx: &mut App) {
     set_menus(cx);
+    list_open_windows(cx);
     cx.observe_global::<MenuChecks>(set_menus).detach();
     cx.observe_global::<RecentItems>(set_menus).detach();
+}
+
+/// Add the windows that are open now to the Window menu (#170). The start
+/// windows open before the menu bar is set (TDD §11.2), and AppKit does not
+/// add a window that is open to a Window menu that is set later. A title
+/// change adds the window to the menu (`changeWindowsItem`), so set each
+/// title again. A window that opens later is added by AppKit, also after
+/// the menu bar is set again.
+fn list_open_windows(cx: &mut App) {
+    for handle in cx.windows() {
+        let result = handle.update(cx, |_, window, _| {
+            let title = window.window_title();
+            window.set_window_title(&title);
+        });
+        if let Err(err) = result {
+            tracing::warn!("cannot add a window to the Window menu: {err:#}");
+        }
+    }
 }
 
 /// Set the menu bar of the app, with the checkmarks of the active window.

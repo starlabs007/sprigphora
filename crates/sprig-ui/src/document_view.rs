@@ -678,6 +678,17 @@ impl DocumentView {
         self.binary.as_deref()
     }
 
+    /// The tooltip of the tab: the path of the file, text or binary (F-3),
+    /// and a note if the file is gone. `None` for an untitled document.
+    pub fn tooltip(&self) -> Option<String> {
+        let path = self.path().or(self.binary_path())?.to_string_lossy();
+        Some(if self.is_deleted_on_disk() {
+            format!("{path} ({})", strings::DELETED_ON_DISK)
+        } else {
+            path.into_owned()
+        })
+    }
+
     /// The preview.
     pub fn preview(&self) -> &Entity<PreviewView> {
         &self.preview
