@@ -30,6 +30,9 @@ pub const REVERT_SELECTOR: &str = "hunk-revert";
 /// The popover of one hunk, at the place of the click.
 #[derive(Clone, Debug)]
 pub struct HunkPopover {
+    /// Unique in its document view: a mouse down outside closes only this
+    /// popover, not a newer one.
+    id: u64,
     hunk: GutterHunk,
     /// The editor line of the click: Revert looks the hunk up again there.
     line: usize,
@@ -40,20 +43,27 @@ pub struct HunkPopover {
 }
 
 impl HunkPopover {
-    /// The popover of `hunk`, for a click on editor line `line` at
+    /// The popover `id` of `hunk`, for a click on editor line `line` at
     /// `position`, with the editor at scroll offset `scroll`.
     pub fn new(
+        id: u64,
         hunk: GutterHunk,
         line: usize,
         position: Point<Pixels>,
         scroll: Point<Pixels>,
     ) -> Self {
         Self {
+            id,
             hunk,
             line,
             position,
             scroll,
         }
+    }
+
+    /// The id of the popover in its document view.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// The hunk that the popover shows.

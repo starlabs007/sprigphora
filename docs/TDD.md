@@ -2151,14 +2151,17 @@ Drawing:
   before the editor) opens `HunkPopover` (`sprig-ui/src/hunk_popover.rs`)
   at the click: the base lines of the hunk, no colors, at most
   `HUNK_POPOVER_MAX_LINES` (20) then "N more lines", and Revert. Esc, a
-  click outside it, an edit, a scroll, a mode change or a new file close
-  it. Edit ▸ Revert Hunk at Cursor (`RevertHunk`) reverts the hunk at the
+  click outside it, an edit, a scroll, a mode change, a new file, or the
+  editor losing the focus (`InputEvent::Blur`: the find bar, another tab)
+  close it. Each popover has an id, so a click outside the old popover
+  does not close a new one. Edit ▸ Revert Hunk at Cursor (`RevertHunk`) reverts the hunk at the
   cursor line; it is enabled in an editor that can change and has the
   strip. `GitGutter::hunk_at_line` finds the hunk: the hunk whose lines
   hold the line, else a `Deleted` hunk at that line or the line below it
   (its pill is on the boundary). It uses the hunks of the last diff when
-  they are for the text of now; in the debounce it diffs on the UI thread,
-  so a revert never uses old byte ranges. Revert is an edit of the buffer
+  they are for the text and the base of now (a new base drops them); else
+  (in the debounce, or before the diff of a new base) it diffs on the UI
+  thread, so a revert never uses old byte ranges or old base lines. Revert is an edit of the buffer
   (#152 OQ-1): select the byte range of the hunk and `replace` it with
   the base lines, one undo step; the cursor goes to the start of the
   hunk. The tab becomes dirty, and nothing is written until the user

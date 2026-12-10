@@ -20,8 +20,8 @@ use futures_channel::oneshot;
 use gpui::{
     App, AppContext as _, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, ListOffset,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, PromptButton, PromptLevel,
-    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, PromptButton, PromptLevel, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div,
     prelude::FluentBuilder as _, px, relative,
 };
 use gpui_base::input::InputHighlighterFactory;
@@ -530,6 +530,8 @@ pub struct DocumentView {
     git_gutter: Option<Entity<GitGutter>>,
     /// The popover of a clicked gutter mark (G-14), while it shows.
     hunk_popover: Option<HunkPopover>,
+    /// The id of the last popover: +1 for each click on a mark.
+    hunk_popover_id: u64,
     focus_handle: FocusHandle,
     editor_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -619,6 +621,7 @@ impl DocumentView {
             find_bar_subscription: None,
             git_gutter: None,
             hunk_popover: None,
+            hunk_popover_id: 0,
             focus_handle: cx.focus_handle(),
             editor_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
@@ -910,18 +913,25 @@ impl DocumentView {
         let Some(hunk) = self.hunk_at_line(line, cx) else {
             return;
         };
-        self.hunk_popover = Some(HunkPopover::new(hunk, line, event.position, scroll));
+        self.hunk_popover_id += 1;
+        self.hunk_popover = Some(HunkPopover::new(
+            self.hunk_popover_id,
+            hunk,
+            line,
+            event.position,
+            scroll,
+        ));
         cx.notify();
     }
 
-    /// Close the popover opened by the click at `at`. A click on another
-    /// mark opens a new popover before the old one sees the click outside
-    /// it: that one stays.
-    fn close_hunk_popover(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    /// Close the popover with id `id`. A click on another mark (or on the
+    /// same pixel again) opens a new popover before the old one sees the
+    /// click outside it: the new one stays.
+    fn close_hunk_popover(&mut self, id: u64, cx: &mut Context<Self>) {
         if self
             .hunk_popover
             .as_ref()
-            .is_some_and(|popover| popover.position() == at)
+            .is_some_and(|popover| popover.id() == id)
         {
             self.hunk_popover = None;
             cx.notify();
@@ -995,12 +1005,12 @@ impl DocumentView {
     /// The popover of a clicked git mark, over the editor.
     fn render_hunk_popover(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
         let popover = self.hunk_popover.as_ref()?;
-        let at = popover.position();
+        let id = popover.id();
         Some(popover.render(
             self.can_revert_hunk(cx),
             self.zoom.apply(cx.theme().mono_font_size),
             cx.listener(|this, _, window, cx| this.revert_popover_hunk(window, cx)),
-            cx.listener(move |this, _, _, cx| this.close_hunk_popover(at, cx)),
+            cx.listener(move |this, _, _, cx| this.close_hunk_popover(id, cx)),
             cx,
         ))
     }
@@ -2264,10 +2274,12 @@ impl DocumentView {
             editor
         });
         self.editor_subscriptions = vec![
-            cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.text_changed(cx);
-                }
+            cx.subscribe(&editor, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => this.text_changed(cx),
+                // The find bar, another tab or another window took the
+                // focus: the popover is for the editor only (#162 review).
+                InputEvent::Blur if this.hunk_popover.take().is_some() => cx.notify(),
+                _ => {}
             }),
             // Cursor moves (status bar) and scrolls (scroll sync).
             cx.observe(&editor, |this, _, cx| {

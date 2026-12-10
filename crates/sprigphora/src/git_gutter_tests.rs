@@ -492,6 +492,15 @@ fn the_gutter_writes_nothing(cx: &mut TestAppContext) {
 }
 
 impl Flow {
+    /// gpui sends focus events (the editor's Blur) only in an active window.
+    fn activate(&self, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            self.handle
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap()
+        });
+    }
+
     fn visual(&self, cx: &TestAppContext) -> VisualTestContext {
         VisualTestContext::from_window(self.handle, cx)
     }
@@ -584,6 +593,9 @@ impl Flow {
 #[gpui::test]
 fn a_click_on_a_mark_shows_the_base_lines_and_revert_puts_them_back(cx: &mut TestAppContext) {
     let flow = open(true, cx);
+    // Active: a click on Revert must not blur the editor and close the
+    // popover first.
+    flow.activate(cx);
     flow.open_in_editor("doc.md", cx);
     assert!(!flow.popover_shows(cx));
     flow.click_at(flow.mark_point(1, cx), cx);
@@ -750,4 +762,83 @@ fn revert_hunk_is_enabled_only_with_marks(cx: &mut TestAppContext) {
     assert!(available(&flow, cx));
     flow.open_in_editor("new.md", cx);
     assert!(!available(&flow, cx), "untracked: no marks");
+}
+
+#[gpui::test]
+fn a_revert_just_after_a_new_base_uses_the_new_base(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    // Before the base changes: this runs the executor.
+    flow.cursor_to_line(1, cx);
+    let diffs = flow.diffs(cx);
+    // `zero` comes in above `one` in the index: the old hunk (base line 1)
+    // is now line 2 of the base (#162 review).
+    let index = "zero\none\ntwo\nthree\n";
+    flow.set_doc_index(index);
+    flow.watcher
+        .send(vec![FsEvent::Modified(flow.root.join(".git/index"))]);
+    let gutter = flow.gutter(cx);
+    // Step until the new base is set, before its diff ends.
+    while cx.read(|cx| gutter.read(cx).base() != Some(index)) {
+        assert!(cx.executor().tick(), "the base is read");
+    }
+    assert_eq!(
+        flow.diffs(cx),
+        diffs,
+        "the diff of the new base did not end"
+    );
+    flow.revert_at_cursor(cx);
+    assert_eq!(flow.text(cx), DOC_INDEX);
+}
+
+#[gpui::test]
+fn the_find_bar_takes_the_focus_and_closes_the_popover(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.activate(cx);
+    flow.open_in_editor("doc.md", cx);
+    flow.click_at(flow.mark_point(1, cx), cx);
+    assert!(flow.popover_shows(cx));
+    flow.keys("cmd-f", cx);
+    assert!(!flow.popover_shows(cx));
+}
+
+#[gpui::test]
+fn a_second_click_on_the_same_pixel_keeps_the_popover(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    let at = flow.mark_point(1, cx);
+    flow.click_at(at, cx);
+    assert!(flow.popover_shows(cx));
+    flow.click_at(at, cx);
+    assert!(
+        flow.popover_shows(cx),
+        "the new popover stays (#162 review)"
+    );
+}
+
+#[gpui::test]
+fn a_revert_at_the_last_line_gives_the_final_newline_of_the_base(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    // The buffer has no final newline; the base has one more line. A line
+    // with its "\n" and one without are not equal lines, so the last line
+    // is a modified hunk, not a deleted one (#162 review).
+    fs::write(flow.root.join("doc.md"), "one\nTWO").unwrap();
+    flow.open_doc_with_index("one\nTWO\nthree\n", cx);
+    assert_eq!(flow.marks(cx), vec![(MarkKind::Modified, 4..7)]);
+    flow.cursor_to_line(1, cx);
+    flow.revert_at_cursor(cx);
+    assert_eq!(flow.text(cx), "one\nTWO\nthree\n");
+}
+
+#[gpui::test]
+fn a_revert_at_the_last_line_removes_a_final_newline_that_the_base_has_not(
+    cx: &mut TestAppContext,
+) {
+    let flow = open(true, cx);
+    fs::write(flow.root.join("doc.md"), "one\nTWO\n").unwrap();
+    flow.open_doc_with_index("one\nTWO", cx);
+    assert_eq!(flow.marks(cx), vec![(MarkKind::Modified, 4..8)]);
+    flow.cursor_to_line(1, cx);
+    flow.revert_at_cursor(cx);
+    assert_eq!(flow.text(cx), "one\nTWO");
 }

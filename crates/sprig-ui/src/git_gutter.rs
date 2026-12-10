@@ -356,6 +356,11 @@ impl GitGutter {
             .map_or(0, |collections| collections.ruler.get_ranges(cx).len())
     }
 
+    /// The text that the marks compare against (tests).
+    pub fn base(&self) -> Option<&str> {
+        self.base.as_deref()
+    }
+
     /// Diffs that ended and set marks (tests).
     pub fn diffs_applied(&self) -> usize {
         self.diffs_applied
@@ -422,6 +427,9 @@ impl GitGutter {
             return;
         }
         self.base = Some(base);
+        // The hunks of the last diff are for the old base: until the next
+        // diff, a hunk lookup diffs again (#162 review).
+        self.hunks_version = None;
         if self.collections.is_none() {
             let Some(editor) = self.editor.as_ref().and_then(WeakEntity::upgrade) else {
                 return;
