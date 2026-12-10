@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.66 (M4-05: the branch picker §9.4, #150) |
+| Status | Draft v0.67 (M4-06: fetch, pull and push in the UI §9.4, abort §10.1, #151) |
 | Date | 2026-12-09 |
 | Based on | `docs/PRD.md` v0.23 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1803,6 +1803,63 @@ and the status bar read from it.
     unsaved changes keeps its buffer and shows the disk bar (Compare,
     M3-07). Test: `branch_flow_tests` (real git: bytes and modification
     times of the work tree after the switch and after the reload).
+- **Fetch, pull and push (G-17, G-18, #151):** `sprig-ui/src/git_remote.rs`
+  keeps the running remote command of each repository (`RemoteOps`): its
+  `RemoteKind` (Fetch, Pull, Push), its `RemoteProgress` and its
+  `CancelHandle`.
+  - **Commands:** Git ▸ Fetch, Pull, Push act on the repository of the
+    status bar branch; the three buttons of a Git panel section title (on
+    hover and on the selected row, as the row buttons) act on that
+    repository (`GitPanelEvent::Remote`); a click on the sync item of the
+    status bar (↑↓, after the branch) opens a menu with the same three,
+    which opens above the item. No automatic fetch (#151 OQ-3): the app
+    uses the network only when the user asks (PRD §8.2).
+  - **Run:** `GitStore::start_remote(repo, kind)` runs the backend method
+    in the write queue (`GitStore::write`), so the status runs again when
+    it ends (ahead and behind). The progress callback sends each line of
+    git on a channel; a task on the UI thread feeds it to
+    `RemoteOps::progress`, which notifies only when the percent changes
+    (git writes a line for each percent). One remote command per
+    repository at a time: `start_remote` gives `None` while one runs, and
+    the menu items and buttons of that repository are off (OQ-1).
+  - **Progress (OQ-1):** the status bar sync item shows a spinner and
+    "Pulling… 45%" (the percent of git's current phase; none in a phase
+    with no total); the section title shows the spinner in place of its
+    buttons. No progress window. A click on the status bar item or on the
+    title spinner cancels (`CancelHandle`: `SIGTERM`, then `SIGKILL`); the
+    text is "Stopping…" until git stops, and a cancelled command shows no
+    alert. A fetch changes refs only at its end; a pull cancelled after its
+    fetch can leave a merge or rebase in progress, which the bar below
+    shows.
+  - **Errors:** an alert (Warning, OK) "Could not fetch.", "Could not
+    pull." or "Could not push.", with a hint for a known `Refusal` and
+    git's text (`git_actions::error_detail`): `AuthFailed` (SSH agent or
+    credential helper; the app never asks for a password),
+    `HostKeyUnknown` (connect once in Terminal), `RemoteNotFound`,
+    `PushRejected` (pull first; no force push), `Conflicts`, `Diverged`
+    (set `pull.rebase`), `NoUpstream`, `NoPushRemote`, `LocalChanges` and
+    `Locked`. A changed host key has no hint: git's (ssh's) text only.
+  - **Merge or rebase in progress (OQ-2):** the status has
+    `RepoStatus::operation` (`RepoOperation::Merge` or `Rebase`), from the
+    files of the git folder as git finds them: `MERGE_HEAD`,
+    `rebase-merge/`, `rebase-apply/` (not during `git am`). The git folder
+    comes from the discovery cache, so it costs no command (P-7). The Git
+    panel shows a bar above the list for each such repository: "Merge in
+    progress" or "Rebase in progress", the repository, the hint "Resolve
+    the conflicts, then finish in Terminal." and Abort. Continue and Skip
+    are G-20 (P2); the Conflicts group lists the files. Abort (also the
+    `AbortMerge` action, for the status bar repository) asks first
+    ("Abort the merge?" / "Abort the rebase?", Warning; Abort Merge or
+    Abort Rebase, Cancel), then runs `git merge --abort` or `git rebase
+    --abort` (`GitBackend::abort_merge`, `abort_rebase`) in the write
+    queue; a failure shows git's text.
+  - **P-8:** nothing runs on a timer. The spinners animate only while a
+    command runs; when it ends, its state goes and the window is idle
+    again. Tests: `remote_flow_tests` (fake: each command from the menu,
+    the panel and the status bar menu, progress, cancel, one at a time,
+    each error kind, the bar and Abort, no task or job after the end);
+    `sprig-git/tests/remote.rs` (real git: a pull with conflicts gives the
+    operation, and abort ends it).
 - **Git menu (#148 OQ-5):** a top-level menu between View and Window: Git
   Panel (⌃⇧G, was View ▸ Git), Compare with HEAD (was in File, owner
   comment on #148), Stage File, Unstage File, Discard Changes… (⌘⌫ shows
@@ -1811,8 +1868,9 @@ and the status bar read from it.
   box; when the box cannot, the Git panel shows and the summary field gets
   the focus. Amend Last Commit turns amend on or off (a checkmark,
   `MenuChecks::amend`), shows the panel and focuses the summary field; it
-  is enabled when the target has a commit. Later M4 issues add remote
-  items.
+  is enabled when the target has a commit. Then Fetch, Pull and Push
+  (#151), for the repository of the status bar branch; they are off while
+  a remote command of that repository runs.
 - **F-11:** git runs with `GIT_OPTIONAL_LOCKS=0` (§10.3), so a status does
   not write the index, also when a file's time changed but its content did
   not (a plain `git status` writes the index then). Test:
@@ -2146,7 +2204,11 @@ async runtime, no `async_trait`, and the trait stays `dyn`-compatible.
 
 M3 has the read methods only (#121 Q2). M4-01 (#146) adds the local
 write methods above and the write queue (§10.3); M4-02 (#147) adds
-`fetch`, `pull` and `push` (with progress and cancel).
+`fetch`, `pull` and `push` (with progress and cancel); M4-06 (#151) adds
+`abort_merge` and `abort_rebase` (`git merge --abort`, `git rebase
+--abort`, through the write queue) and `RepoStatus::operation`, the merge
+or rebase in progress (from `MERGE_HEAD`, `rebase-merge/` and
+`rebase-apply/` in the git folder, §9.4).
 
 - Remote methods (#147): `fetch` (git chooses the remote; the user's
   `fetch.prune` applies), `pull` (the user's `pull.rebase` and `pull.ff`

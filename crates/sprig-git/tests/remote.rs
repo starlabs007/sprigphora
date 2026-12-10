@@ -15,7 +15,7 @@ use std::{
 use common::{Sandbox, TestRepo};
 use sprig_git::{
     CANCEL_GRACE, CancelHandle, CliGitBackend, EntryKind, GitBackend, GitError, GitProgress,
-    GitVersion, Refusal,
+    GitVersion, Refusal, RepoOperation,
 };
 
 /// The first git that refuses a pull of diverged branches when the config
@@ -220,19 +220,50 @@ fn pull_with_diverged_branches_and_no_config() {
 }
 
 #[test]
-fn pull_stops_with_conflicts() {
+fn pull_stops_with_conflicts_and_abort_ends_the_merge_or_rebase() {
+    for (rebase, operation) in [
+        ("false", RepoOperation::Merge),
+        ("true", RepoOperation::Rebase),
+    ] {
+        let remote = Remote::new();
+        remote.other_user_pushes("a.md", "two\n");
+        remote.b.write("a.md", "three\n").commit_all("from b");
+        let before = head(&remote.b);
+        remote.b.git(["config", "pull.rebase", rebase]);
+        let git = remote.git();
+        let id = remote.b.id();
+        let result = git.pull(&id, &mut ignore, &CancelHandle::new());
+        assert_eq!(refusal(result), Refusal::Conflicts, "pull.rebase={rebase}");
+        let status = git.status(&id).unwrap();
+        assert!(
+            matches!(&status.entries[..], [entry] if matches!(entry.kind, EntryKind::Unmerged { .. })),
+            "{status:?}"
+        );
+        assert_eq!(status.operation, Some(operation));
+
+        match operation {
+            RepoOperation::Merge => git.abort_merge(&id),
+            RepoOperation::Rebase => git.abort_rebase(&id),
+        }
+        .unwrap();
+        let status = git.status(&id).unwrap();
+        assert_eq!(status.operation, None, "pull.rebase={rebase}");
+        assert!(status.entries.is_empty(), "{status:?}");
+        assert_eq!(head(&remote.b), before);
+    }
+}
+
+#[test]
+fn abort_with_no_merge_or_rebase_fails() {
     let remote = Remote::new();
-    remote.other_user_pushes("a.md", "two\n");
-    remote.b.write("a.md", "three\n").commit_all("from b");
-    remote.b.git(["config", "pull.rebase", "false"]);
     let git = remote.git();
-    let result = git.pull(&remote.b.id(), &mut ignore, &CancelHandle::new());
-    assert_eq!(refusal(result), Refusal::Conflicts);
-    let status = git.status(&remote.b.id()).unwrap();
-    assert!(
-        matches!(&status.entries[..], [entry] if matches!(entry.kind, EntryKind::Unmerged { .. })),
-        "{status:?}"
-    );
+    let id = remote.b.id();
+    assert_eq!(git.status(&id).unwrap().operation, None);
+    assert!(matches!(git.abort_merge(&id), Err(GitError::Failed { .. })));
+    assert!(matches!(
+        git.abort_rebase(&id),
+        Err(GitError::Failed { .. })
+    ));
 }
 
 #[test]

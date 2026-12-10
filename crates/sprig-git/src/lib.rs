@@ -39,7 +39,8 @@ pub use find::{
 pub use status::parse_status;
 pub use types::{
     AheadBehind, BlobRev, Branch, BranchKind, BranchStatus, Change, Conflict, EntryKind,
-    GitProgress, Head, RepoId, RepoInfo, RepoStatus, StatusEntry, SubmoduleState, Upstream,
+    GitProgress, Head, RepoId, RepoInfo, RepoOperation, RepoStatus, StatusEntry, SubmoduleState,
+    Upstream,
 };
 
 /// The reason of [`GitError::Path`] for a relative path given to
@@ -57,7 +58,8 @@ pub trait GitBackend: Send + Sync {
     /// repositories of their own (G-1).
     fn discover(&self, path: &Path) -> Result<Option<RepoInfo>, GitError>;
 
-    /// The branch and the changed files of `repo` (G-2, G-3).
+    /// The branch, the changed files of `repo`, and a merge or rebase in
+    /// progress (G-2, G-3, #151).
     fn status(&self, repo: &RepoId) -> Result<RepoStatus, GitError>;
 
     /// The bytes of the file at `path` (relative to the root of `repo`) in
@@ -161,6 +163,16 @@ pub trait GitBackend: Send + Sync {
         progress: &mut dyn FnMut(GitProgress),
         cancel: &CancelHandle,
     ) -> Result<(), GitError>;
+
+    /// Stop the merge in progress ([`RepoOperation::Merge`]): `git merge
+    /// --abort` gives the branch, the index and the work tree their state
+    /// before the merge back. The caller asks the user first (#151).
+    fn abort_merge(&self, repo: &RepoId) -> Result<(), GitError>;
+
+    /// Stop the rebase in progress ([`RepoOperation::Rebase`]): `git
+    /// rebase --abort` gives the branch its commits before the rebase back.
+    /// The caller asks the user first (#151).
+    fn abort_rebase(&self, repo: &RepoId) -> Result<(), GitError>;
 }
 
 /// Why git refused or stopped a write: the cases that the UI explains with

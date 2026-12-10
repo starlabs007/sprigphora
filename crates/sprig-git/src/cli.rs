@@ -15,9 +15,9 @@ use crate::{
     blob::{Answer, CatFile, object_name},
     branches::{BRANCHES, parse_branches},
     command::{
-        ADD, BRANCH, CAT_FILE, COMMIT, CONFIG, FETCH, FOR_EACH_REF, LOG, PULL, PUSH, REMOTE, RESET,
-        RESTORE, REV_PARSE, STATUS, SWITCH, SYMBOLIC_REF, read_command, refused, run, run_optional,
-        run_remote, run_write, with_env, write_command,
+        ADD, BRANCH, CAT_FILE, COMMIT, CONFIG, FETCH, FOR_EACH_REF, LOG, MERGE, PULL, PUSH, REBASE,
+        REMOTE, RESET, RESTORE, REV_PARSE, STATUS, SWITCH, SYMBOLIC_REF, read_command, refused,
+        run, run_optional, run_remote, run_write, with_env, write_command,
     },
     queue::WriteQueue,
     remote::{
@@ -25,11 +25,11 @@ use crate::{
         PUSH_DEFAULT_KEY, PUSH_HEAD, REMOTES, SET_UPSTREAM, push_remote, push_remote_key,
         upstream_key,
     },
-    status::parse_status,
+    status::{operation, parse_status},
     write::{
-        AMEND, COMMIT_ARGS, CREATE_BRANCH, DELETE_BRANCH, DISCARD, FORCE_DELETE_BRANCH, HAS_HEAD,
-        LAST_MESSAGE, STAGE, SWITCH_LOCAL, SWITCH_REMOTE, UNSTAGE, check_branch_name,
-        pathspec_input, with_paths_on_stdin,
+        ABORT_MERGE, ABORT_REBASE, AMEND, COMMIT_ARGS, CREATE_BRANCH, DELETE_BRANCH, DISCARD,
+        FORCE_DELETE_BRANCH, HAS_HEAD, LAST_MESSAGE, STAGE, SWITCH_LOCAL, SWITCH_REMOTE, UNSTAGE,
+        check_branch_name, pathspec_input, with_paths_on_stdin,
     },
 };
 
@@ -300,7 +300,14 @@ impl GitBackend for CliGitBackend {
 
     fn status(&self, repo: &RepoId) -> Result<RepoStatus, GitError> {
         let stdout = run(STATUS, self.read(repo.root(), STATUS_ARGS))?;
-        parse_status(&stdout)
+        let mut status = parse_status(&stdout)?;
+        // The git folder comes from the discovery cache: no command after
+        // the first status (P-7). A linked work tree has its own folder,
+        // with its own merge or rebase.
+        status.operation = self
+            .discover(repo.root())?
+            .and_then(|info| operation(&info.git_dir));
+        Ok(status)
     }
 
     fn blob(
@@ -449,6 +456,14 @@ impl GitBackend for CliGitBackend {
         cancel: &CancelHandle,
     ) -> Result<(), GitError> {
         self.remote(repo, PUSH, || self.push_args(repo), progress, cancel)
+    }
+
+    fn abort_merge(&self, repo: &RepoId) -> Result<(), GitError> {
+        self.write(repo, MERGE, ABORT_MERGE, None)
+    }
+
+    fn abort_rebase(&self, repo: &RepoId) -> Result<(), GitError> {
+        self.write(repo, REBASE, ABORT_REBASE, None)
     }
 }
 

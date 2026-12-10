@@ -17,13 +17,14 @@ use gpui_component::{
     breadcrumb::{Breadcrumb, BreadcrumbItem},
     button::{Button, ButtonVariants as _},
     h_flex,
+    menu::DropdownMenu as _,
     status_bar::StatusBar,
     tooltip::Tooltip,
     v_flex,
 };
 
 use gpui_kit::assets::IconName;
-use sprig_git::{BranchStatus, GitBackend, GitError, Head, Refusal, RepoId};
+use sprig_git::{BranchStatus, GitBackend, GitError, Head, Refusal, RepoId, RepoOperation};
 use sprig_settings::{DiffLayout, ModeSwitch};
 use sprig_workspace::{
     ClosedTabs, DiffTarget, FsEvent, Tab, TabId, TabSession, WindowFrame, WindowSession, Workspace,
@@ -32,12 +33,12 @@ use sprig_workspace::{
 
 use crate::{
     actions::{
-        ActivateTab, AmendLastCommit, CloseTab, Commit, CompareWithHead, CycleViewMode,
-        DiscardChanges, Find, FindAndReplace, FindNext, FindPrevious, NewFile, NextTab, OpenFolder,
-        OpenPaths, OpenSettings, PreviousTab, QuickOpen, RefreshPreview, ReopenClosedTab,
-        ResetZoom, Save, SaveAs, SearchWorkspace, ShowGitPanel, StageFile, SwapSplitSides,
-        SwitchBranch, ToggleDiffLayout, ToggleFrameRate, ToggleScrollSync, ToggleSidebar,
-        UnstageFile, ZoomIn, ZoomOut,
+        AbortMerge, ActivateTab, AmendLastCommit, CloseTab, Commit, CompareWithHead, CycleViewMode,
+        DiscardChanges, Fetch, Find, FindAndReplace, FindNext, FindPrevious, NewFile, NextTab,
+        OpenFolder, OpenPaths, OpenSettings, PreviousTab, Pull, Push, QuickOpen, RefreshPreview,
+        ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace, ShowGitPanel, StageFile,
+        SwapSplitSides, SwitchBranch, ToggleDiffLayout, ToggleFrameRate, ToggleScrollSync,
+        ToggleSidebar, UnstageFile, ZoomIn, ZoomOut,
     },
     assets::icons,
     branch_picker::{BranchPicker, BranchPickerEvent},
@@ -51,6 +52,7 @@ use crate::{
     frame_rate::{self, FrameRate},
     git_actions::{ActionError, FileAction, FileActionKind, error_detail},
     git_panel::{GitPanel, GitPanelEvent},
+    git_remote::RemoteKind,
     git_store::{GitGroup, GitStore, GitStoreEvent, branch_name_text, branch_status_text},
     layout,
     preview::PreviewView,
@@ -562,7 +564,161 @@ impl WorkspaceView {
             GitPanelEvent::Action(action) => self.run_file_action(action.clone(), window, cx),
             // The top row is part of the session.
             GitPanelEvent::SessionChanged => cx.notify(),
+            GitPanelEvent::Remote { repo, kind } => {
+                self.run_remote(repo.clone(), *kind, window, cx)
+            }
+            GitPanelEvent::Abort { repo, operation } => {
+                self.confirm_abort(repo.clone(), *operation, window, cx);
+            }
         }
+    }
+
+    /// Fetch, pull or push `repo` (G-17, #151). The command runs in the
+    /// write queue of the repository; its progress shows in the status bar
+    /// and in the section title of the Git panel. A failure shows an alert
+    /// with a hint and git's text; a command that the user stopped shows
+    /// none. A pull that stops with conflicts leaves the merge or rebase in
+    /// progress: the bar of the Git panel shows it (OQ-2). Nothing happens
+    /// while a remote command of `repo` runs (one at a time).
+    pub fn run_remote(
+        &mut self,
+        repo: RepoId,
+        kind: RemoteKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(task) = self
+            .git
+            .update(cx, |git, cx| git.start_remote(&repo, kind, cx))
+        else {
+            return;
+        };
+        cx.spawn_in(window, async move |_, cx| {
+            let Err(err) = task.await else {
+                return;
+            };
+            tracing::warn!(?kind, "git remote command failed: {err:?}");
+            let _ = cx.update(|window, cx| show_git_error(kind.failed(), &err, window, cx));
+        })
+        .detach();
+    }
+
+    /// The repository of the status bar branch: the target of the Git menu
+    /// items Fetch, Pull, Push and of the sync item (#151).
+    fn status_repo(&self, cx: &App) -> Option<RepoId> {
+        let path = self.status_path(cx);
+        self.git
+            .read(cx)
+            .branch_repo(path.as_deref())
+            .map(|(repo, _)| repo.clone())
+    }
+
+    /// Git ▸ Fetch, Pull, Push: run the command on the repository of the
+    /// status bar branch.
+    fn run_status_remote(&mut self, kind: RemoteKind, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(repo) = self.status_repo(cx) {
+            self.run_remote(repo, kind, window, cx);
+        }
+    }
+
+    fn fetch(&mut self, _: &Fetch, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_status_remote(RemoteKind::Fetch, window, cx);
+    }
+
+    fn pull(&mut self, _: &Pull, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_status_remote(RemoteKind::Pull, window, cx);
+    }
+
+    fn push(&mut self, _: &Push, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_status_remote(RemoteKind::Push, window, cx);
+    }
+
+    /// A click on the sync item of the status bar while a command runs:
+    /// stop it, with no alert (#151 OQ-1).
+    pub fn cancel_status_remote(&mut self, cx: &mut Context<Self>) {
+        if let Some(repo) = self.status_repo(cx) {
+            self.git.update(cx, |git, cx| git.cancel_remote(&repo, cx));
+        }
+    }
+
+    /// The AbortMerge action: abort the merge or rebase of the repository
+    /// of the status bar branch, after a confirm.
+    fn abort_merge(&mut self, _: &AbortMerge, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.status_repo(cx) else {
+            return;
+        };
+        if let Some(operation) = self.git.read(cx).operation(&repo) {
+            self.confirm_abort(repo, operation, window, cx);
+        }
+    }
+
+    /// Ask before an abort of the merge or rebase of `repo` (#151 OQ-2):
+    /// the user's conflict resolutions are lost. Cancel (or Esc) does
+    /// nothing.
+    pub fn confirm_abort(
+        &mut self,
+        repo: RepoId,
+        operation: RepoOperation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (message, detail, button) = match operation {
+            RepoOperation::Merge => (
+                strings::GIT_ABORT_MERGE_CONFIRM,
+                strings::GIT_ABORT_MERGE_DETAIL,
+                strings::GIT_ABORT_MERGE,
+            ),
+            RepoOperation::Rebase => (
+                strings::GIT_ABORT_REBASE_CONFIRM,
+                strings::GIT_ABORT_REBASE_DETAIL,
+                strings::GIT_ABORT_REBASE,
+            ),
+        };
+        let answers = [
+            PromptButton::new(button),
+            PromptButton::cancel(strings::CANCEL),
+        ];
+        let answer = window.prompt(PromptLevel::Warning, message, Some(detail), &answers, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() != Some(0) {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.abort_operation(&repo, operation, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Run `git merge --abort` or `git rebase --abort` in the write queue
+    /// of `repo`; a failure shows an alert with git's text.
+    fn abort_operation(
+        &mut self,
+        repo: &RepoId,
+        operation: RepoOperation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = repo.clone();
+        let failed = match operation {
+            RepoOperation::Merge => strings::GIT_ABORT_MERGE_FAILED,
+            RepoOperation::Rebase => strings::GIT_ABORT_REBASE_FAILED,
+        };
+        let op = move |git: &dyn GitBackend| match operation {
+            RepoOperation::Merge => git.abort_merge(&target),
+            RepoOperation::Rebase => git.abort_rebase(&target),
+        };
+        let Some(task) = self.git.update(cx, |git, cx| git.write(repo, op, cx)) else {
+            log_write_not_started(repo);
+            return;
+        };
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(err) = task.await {
+                tracing::warn!("git abort failed: {err:?}");
+                let _ = cx.update(|window, cx| show_git_error(failed, &err, window, cx));
+            }
+        })
+        .detach();
     }
 
     /// Stage, unstage or discard (#148). A discard or a move to the Trash
@@ -2653,6 +2809,60 @@ impl WorkspaceView {
         )
     }
 
+    /// The text of the sync item of the status bar while a fetch, pull or
+    /// push of its repository runs ("Pulling… 45%"). `None` when none runs
+    /// (tests).
+    pub fn status_remote(&self, cx: &App) -> Option<String> {
+        let repo = self.status_repo(cx)?;
+        Some(self.git.read(cx).remote_progress(&repo)?.text())
+    }
+
+    /// The sync item of the status bar (#151), after the branch: a button
+    /// with a menu of Fetch, Pull and Push; while a command of the
+    /// repository runs, a spinner with its progress, and a click stops it
+    /// (OQ-1). Shown when the status bar shows a branch.
+    fn render_status_sync(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        let repo = self.status_repo(cx)?;
+        if let Some(progress) = self.git.read(cx).remote_progress(&repo) {
+            return Some(
+                h_flex()
+                    .id("git-sync")
+                    .debug_selector(|| "git-sync".into())
+                    .cursor_pointer()
+                    .gap(px(layout::ICON_TEXT_GAP))
+                    .child(loading_spinner().xsmall())
+                    .child(progress.text())
+                    .tooltip(|window, cx| {
+                        Tooltip::new(strings::GIT_SYNC_CANCEL_TOOLTIP).build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_status_remote(cx)))
+                    .into_any_element(),
+            );
+        }
+        let focus = self.focus_handle.clone();
+        Some(
+            div()
+                .debug_selector(|| "git-sync".into())
+                .child(
+                    Button::new("git-sync")
+                        .ghost()
+                        .xsmall()
+                        .icon(icons::GIT_SYNC)
+                        .tooltip(strings::GIT_SYNC_TOOLTIP)
+                        .accessibility_label(strings::GIT_SYNC_TOOLTIP)
+                        // The status bar is at the bottom: the menu opens
+                        // above the button.
+                        .dropdown_menu_with_anchor(gpui::Anchor::BottomLeft, move |menu, _, _| {
+                            menu.action_context(focus.clone())
+                                .menu(strings::MENU_FETCH, Box::new(Fetch))
+                                .menu(strings::MENU_PULL, Box::new(Pull))
+                                .menu(strings::MENU_PUSH, Box::new(Push))
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let switch = h_flex()
@@ -3082,6 +3292,7 @@ impl WorkspaceView {
                 h_flex()
                     .gap(px(layout::STATUS_ITEM_GAP))
                     .children(self.render_status_branch(cx))
+                    .children(self.render_status_sync(cx))
                     .child(div().id("view-mode").child(if diff {
                         strings::STATUS_DIFF
                     } else {
@@ -3249,6 +3460,15 @@ impl Render for WorkspaceView {
         let can_commit = commit_box.target().is_some() && !commit_box.is_committing();
         let can_amend = commit_box.can_toggle_amend();
         let has_branch = self.status_branch_status(cx).is_some();
+        // Fetch, Pull, Push (#151): one remote command per repository at a
+        // time; AbortMerge with a merge or rebase in progress.
+        let status_repo = self.status_repo(cx);
+        let can_remote = status_repo
+            .as_ref()
+            .is_some_and(|repo| self.git.read(cx).remote_progress(repo).is_none());
+        let can_abort = status_repo
+            .as_ref()
+            .is_some_and(|repo| self.git.read(cx).operation(repo).is_some());
         let theme = cx.theme();
         v_flex()
             .id("workspace")
@@ -3305,6 +3525,14 @@ impl Render for WorkspaceView {
             // Git ▸ Switch Branch… (#150): the status bar shows a branch.
             .when(has_branch, |this| {
                 this.on_action(cx.listener(Self::switch_branch))
+            })
+            .when(can_remote, |this| {
+                this.on_action(cx.listener(Self::fetch))
+                    .on_action(cx.listener(Self::pull))
+                    .on_action(cx.listener(Self::push))
+            })
+            .when(can_abort, |this| {
+                this.on_action(cx.listener(Self::abort_merge))
             })
             // Enabled only for a document tab: a diff tab is read-only.
             .when(self.active_document.is_some(), |this| {

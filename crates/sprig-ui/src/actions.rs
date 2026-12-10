@@ -135,6 +135,21 @@ sprig_actions!(
     /// status bar branch, or focus its field if it shows. Enabled when the
     /// status bar shows a branch.
     SwitchBranch,
+    /// Git ▸ Fetch (G-17, #151): fetch from the remote of the repository of
+    /// the status bar branch. Progress shows in the status bar. Enabled
+    /// when the status bar shows a branch and no fetch, pull or push of its
+    /// repository runs.
+    Fetch,
+    /// Git ▸ Pull: pull into the branch of the repository of the status bar
+    /// branch. Enabled as [`Fetch`].
+    Pull,
+    /// Git ▸ Push: push the branch of the repository of the status bar
+    /// branch. Enabled as [`Fetch`].
+    Push,
+    /// Abort the merge or rebase in progress of the repository of the
+    /// status bar branch, after a confirm (#151 OQ-2). The bar in the Git
+    /// panel has the same button. Enabled when that repository has one.
+    AbortMerge,
     /// Close the branch picker and switch to no branch (Esc).
     CloseBranchPicker,
     /// Search panel: move from the result list to the query field (Esc).

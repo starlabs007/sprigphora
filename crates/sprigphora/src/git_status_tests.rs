@@ -131,6 +131,7 @@ fn status(branch: &str, ahead_behind: Option<(u32, u32)>, entries: Vec<StatusEnt
             }),
         },
         entries,
+        operation: None,
     }
 }
 

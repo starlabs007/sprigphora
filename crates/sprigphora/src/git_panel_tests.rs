@@ -75,6 +75,7 @@ fn status(branch: &str, entries: Vec<StatusEntry>) -> RepoStatus {
             upstream: None,
         },
         entries,
+        operation: None,
     }
 }
 

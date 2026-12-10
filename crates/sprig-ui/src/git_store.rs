@@ -36,18 +36,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_channel::oneshot;
+use futures_channel::{mpsc, oneshot};
 use gpui::{App, AppContext as _, Context, EventEmitter, Global, SharedString, Task};
 use sprig_git::{
     BranchStatus, Change, CliGitBackend, EntryKind, FindOptions, GitBackend, GitError, Head,
-    RepoId, RepoInfo, RepoStatus, find_git,
+    RepoId, RepoInfo, RepoOperation, RepoStatus, find_git,
 };
 use sprig_theme::GitColor;
 use sprig_workspace::{
     FsEvent, GIT_DIR_NAME, GIT_INFO_EXCLUDE, RepoIgnore, find_repo_roots, is_gitignore,
 };
 
-use crate::{settings::SettingsStore, strings};
+use crate::{
+    git_remote::{RemoteKind, RemoteOps, RemoteProgress},
+    settings::SettingsStore,
+    strings,
+};
 
 /// The git backend of the app. Not set: git features are off.
 #[derive(Clone)]
@@ -409,6 +413,12 @@ pub struct PanelRepo {
     /// asked for, until the status after it shows them (#148 OQ-1): the
     /// panel dims their rows.
     pub pending: Arc<HashSet<PathBuf>>,
+    /// A merge or rebase in progress (#151 OQ-2): the panel shows a bar
+    /// with Abort.
+    pub operation: Option<RepoOperation>,
+    /// The fetch, pull or push that runs (#151): the section title shows a
+    /// spinner in place of its buttons.
+    pub remote: Option<RemoteProgress>,
 }
 
 /// Why git features are off: the app found no usable git (TDD §10.2). The
@@ -543,6 +553,8 @@ pub struct GitStore {
     pending: HashMap<RepoId, Vec<PendingWrite>>,
     /// The number of the last write of [`GitStore::write_files`].
     last_write: u64,
+    /// The fetch, pull or push that runs, by repository (#151).
+    remote: RemoteOps,
     _git: gpui::Subscription,
 }
 
@@ -564,6 +576,7 @@ impl GitStore {
             writes: HashMap::new(),
             pending: HashMap::new(),
             last_write: 0,
+            remote: RemoteOps::default(),
             _git: git,
         }
     }
@@ -699,6 +712,86 @@ impl GitStore {
         });
         self.writes.insert(id.clone(), WriteLine { tail, pending });
         Some(cx.background_spawn(async move { receiver.await.unwrap_or(Err(GitError::Cancelled)) }))
+    }
+
+    /// Run the fetch, pull or push `kind` on the repository `id` (G-17,
+    /// #151), in its write queue as [`GitStore::write`] does: when it ends,
+    /// the status runs again (ahead and behind). Its progress
+    /// ([`GitStore::remote_progress`]) changes as git writes its lines, on
+    /// the UI thread; [`GitStore::cancel_remote`] stops it.
+    ///
+    /// `None` when git is off, `id` is not a repository of the window, or a
+    /// remote command of `id` runs already (one at a time).
+    pub fn start_remote(
+        &mut self,
+        id: &RepoId,
+        kind: RemoteKind,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<(), GitError>>> {
+        if Git::get(cx).is_none() || !self.repos.contains_key(id) {
+            return None;
+        }
+        let cancel = self.remote.start(id, kind)?;
+        let (sender, receiver) = mpsc::unbounded::<sprig_git::GitProgress>();
+        let op = {
+            let repo = id.clone();
+            move |git: &dyn GitBackend| {
+                // The receiver is gone only when the window is.
+                kind.run(
+                    git,
+                    &repo,
+                    &mut |line| {
+                        let _ = sender.unbounded_send(line);
+                    },
+                    &cancel,
+                )
+            }
+        };
+        let Some(write) = self.write(id, op, cx) else {
+            self.remote.end(id);
+            return None;
+        };
+        cx.notify();
+        let (done, result) = oneshot::channel();
+        let id = id.clone();
+        // Detached: it holds the store weakly, and it ends when the
+        // command does (the sender goes with the op).
+        cx.spawn(async move |this, cx| {
+            let mut receiver = receiver;
+            while let Ok(line) = receiver.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    if this.remote.progress(&id, &line) {
+                        cx.notify();
+                    }
+                });
+            }
+            let ended = write.await;
+            let _ = this.update(cx, |this, cx| {
+                this.remote.end(&id);
+                cx.notify();
+            });
+            let _ = done.send(ended);
+        })
+        .detach();
+        Some(cx.background_spawn(async move { result.await.unwrap_or(Err(GitError::Cancelled)) }))
+    }
+
+    /// The fetch, pull or push of `id` that runs, if any (#151).
+    pub fn remote_progress(&self, id: &RepoId) -> Option<RemoteProgress> {
+        self.remote.get(id)
+    }
+
+    /// Stop the fetch, pull or push of `id` (#151). git stops soon; its
+    /// task then gives [`GitError::Cancelled`], unless it had ended.
+    pub fn cancel_remote(&mut self, id: &RepoId, cx: &mut Context<Self>) {
+        if self.remote.cancel(id) {
+            cx.notify();
+        }
+    }
+
+    /// The merge or rebase in progress of `id`, from its last status.
+    pub fn operation(&self, id: &RepoId) -> Option<RepoOperation> {
+        self.repos.get(id)?.status.as_ref()?.operation
     }
 
     /// Whether writes of `id` were asked for and have not ended.
@@ -920,6 +1013,8 @@ impl GitStore {
                     .as_ref()
                     .is_some_and(|status| status.branch.oid.is_some()),
                 pending: Arc::new(self.pending_files(&repo.info.id)),
+                operation: repo.status.as_ref().and_then(|status| status.operation),
+                remote: self.remote.get(&repo.info.id),
             })
             .collect()
     }
