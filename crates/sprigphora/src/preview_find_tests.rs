@@ -15,7 +15,7 @@ use sprig_ui::{
     DocumentView, FindBar, FindOption, ViewMode, WorkspaceView,
     document_view::PARSE_DEBOUNCE,
     find_bar::FIND_BACKGROUND_BYTES,
-    preview::{MeasureAllLimit, PreviewView},
+    preview::{MeasureAllLimit, Node, PreviewView},
     strings,
 };
 use tempfile::TempDir;
@@ -610,4 +610,175 @@ fn an_edit_updates_the_preview_matches_after_the_parse(cx: &mut TestAppContext) 
     flow.draw(cx);
     assert!(flow.searches_preview(cx), "typing does not move the bar");
     assert_eq!(flow.marks(cx).0.len(), 4);
+}
+
+#[gpui::test]
+fn find_in_a_preview_with_no_text_yet(cx: &mut TestAppContext) {
+    // Review of #167: a new document's preview has an empty model until
+    // its first parse; find from it must not panic.
+    let flow = open(TEXT.as_bytes(), cx);
+    flow.keys("cmd-n", cx);
+    flow.focus_preview(cx);
+    flow.find("foo", cx);
+    assert!(flow.searches_preview(cx));
+    assert_eq!(flow.status(cx).as_deref(), Some(strings::FIND_NO_RESULTS));
+    flow.keys("cmd-g", cx);
+    assert_eq!(flow.status(cx).as_deref(), Some(strings::FIND_NO_RESULTS));
+}
+
+#[gpui::test]
+fn next_goes_to_a_marked_match_that_was_not_shown(cx: &mut TestAppContext) {
+    // Review of #167: a bar that moves to the preview only marks the
+    // first match from the top of the view; ⌘G goes to it, not past it.
+    let flow = open(paragraphs(200, &[150, 160]).as_bytes(), cx);
+    flow.keys("cmd-e", cx);
+    flow.keys("cmd-f", cx);
+    flow.type_text("needle", cx);
+    assert!(!flow.searches_preview(cx));
+    flow.keys("enter", cx);
+    assert_eq!(flow.status(cx).as_deref(), Some("2/2"));
+    // Split H, Source, Read: the bar moves to the preview.
+    flow.keys("cmd-e cmd-e cmd-e", cx);
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+    assert!(flow.searches_preview(cx));
+    assert_eq!(flow.status(cx).as_deref(), Some("1/2"), "marked, not shown");
+    flow.keys("cmd-g", cx);
+    assert_eq!(flow.status(cx).as_deref(), Some("1/2"));
+    assert!(flow.match_in_view(cx));
+    flow.keys("cmd-g", cx);
+    assert_eq!(flow.status(cx).as_deref(), Some("2/2"));
+}
+
+#[gpui::test]
+fn an_edit_keeps_the_current_match(cx: &mut TestAppContext) {
+    // Review of #167: after an edit, the current match is the same text,
+    // and ⌘G goes on after it.
+    let text = "p0 foo\n\np1 foo\n\np2 foo\n";
+    let flow = open(text.as_bytes(), cx);
+    flow.keys("cmd-e", cx);
+    flow.focus_preview(cx);
+    flow.find("foo", cx);
+    flow.keys("cmd-g", cx);
+    assert_eq!(flow.status(cx).as_deref(), Some("2/3"));
+
+    // A new paragraph with a match above all others.
+    flow.focus_editor_at(0, cx);
+    flow.type_text("new foo\n\n", cx);
+    cx.executor().advance_clock(PARSE_DEBOUNCE);
+    flow.draw(cx);
+    assert!(flow.searches_preview(cx));
+    assert_eq!(flow.status(cx).as_deref(), Some("3/4"), "still p1 foo");
+    let (found, current) = flow.marks(cx);
+    assert_eq!(found.len(), 4);
+    let preview = flow.preview(cx);
+    let at = cx.read(|cx| {
+        let preview = preview.read(cx);
+        let marks = preview.find_marks().unwrap();
+        let start = marks.matches[current.unwrap()].start;
+        preview.find_text().text()[..start]
+            .rsplit('\n')
+            .next()
+            .unwrap()
+            .to_owned()
+    });
+    assert_eq!(at, "p1 ");
+
+    flow.focus_preview(cx);
+    flow.keys("cmd-g", cx);
+    assert_eq!(flow.status(cx).as_deref(), Some("4/4"));
+}
+
+#[gpui::test]
+fn the_replace_text_moves_with_the_bar(cx: &mut TestAppContext) {
+    // Review of #167: the bar moves between the panes with its replace
+    // text.
+    let flow = open(TEXT.as_bytes(), cx);
+    flow.keys("cmd-e", cx);
+    flow.keys("alt-cmd-f", cx);
+    assert!(!flow.searches_preview(cx));
+    flow.update_bar(cx, |bar, window, cx| {
+        bar.set_query_text("foo", window, cx);
+        bar.replace_input()
+            .update(cx, |input, cx| input.set_value("X", window, cx));
+    });
+    let replace = |flow: &Flow, cx: &TestAppContext| {
+        let bar = flow.open_bar(cx);
+        cx.read(|cx| {
+            let bar = bar.read(cx);
+            (
+                bar.replace_shown(),
+                bar.replace_input().read(cx).value().to_string(),
+            )
+        })
+    };
+    flow.focus_preview(cx);
+    flow.keys("cmd-g", cx);
+    assert!(flow.searches_preview(cx));
+    assert_eq!(replace(&flow, cx), (true, "X".to_owned()));
+    flow.focus_editor_at(0, cx);
+    flow.keys("cmd-g", cx);
+    assert!(!flow.searches_preview(cx));
+    assert_eq!(replace(&flow, cx), (true, "X".to_owned()));
+}
+
+/// The index of the first item of the preview of `flow` that `is` picks.
+fn item_where(flow: &Flow, is: impl Fn(&Node) -> bool, cx: &TestAppContext) -> usize {
+    let preview = flow.preview(cx);
+    cx.read(|cx| {
+        preview
+            .read(cx)
+            .document()
+            .items
+            .iter()
+            .position(|item| is(&item.node))
+            .expect("the document has the block")
+    })
+}
+
+#[gpui::test]
+fn the_scroll_to_a_match_keeps_the_layout_of_cells_and_list_items(cx: &mut TestAppContext) {
+    // Review of #167 (finding 6): while the preview scrolls to a match, the
+    // piece with the match has a wrapper (`with_reveal`), and the scroll
+    // uses the match position in that layout. The wrapper must not change
+    // how the text wraps, also in a table cell and a list item: the block
+    // has the same height with and without it. Only the visible blocks are
+    // measured, so the scroll also reaches blocks that are not measured.
+    let long = "word ".repeat(120);
+    let mut text = paragraphs(60, &[]);
+    text.push_str(&format!(
+        "| a | b |\n|---|---|\n| short | {long}needle end |\n\n"
+    ));
+    text.push_str(&paragraphs(60, &[]));
+    text.push_str(&format!("- {long}needle end\n- x\n\n"));
+    text.push_str(&paragraphs(60, &[]));
+    let flow = open_with(text.as_bytes(), Some(0), cx);
+    let table = item_where(&flow, |node| matches!(node, Node::Table { .. }), cx);
+    let list = item_where(&flow, |node| matches!(node, Node::List(_)), cx);
+    flow.find("needle", cx);
+    let preview = flow.preview(cx);
+    let height = |item: usize, cx: &TestAppContext| {
+        cx.read(|cx| preview.read(cx).item_height(item))
+            .expect("the block shows")
+    };
+    for (step, item) in [table, list].into_iter().enumerate() {
+        assert_eq!(flow.status(cx), Some(format!("{}/2", step + 1)));
+        assert!(flow.match_in_view(cx), "the match in item {item}");
+        let without = height(item, cx);
+        // The text in the block wraps: it is much higher than the
+        // one-line paragraph after it.
+        assert!(without > height(item + 1, cx) * 3., "item {item} wraps");
+        // In a test, the update draws a frame: the one with the wrapper,
+        // in which the scroll reads the match position.
+        let current = flow.marks(cx).1;
+        preview.update(cx, |preview, cx| {
+            preview.set_find_current(current, true, cx)
+        });
+        assert_eq!(
+            height(item, cx),
+            without,
+            "the wrapper keeps the layout of item {item}"
+        );
+        flow.draw(cx);
+        flow.keys("cmd-g", cx);
+    }
 }

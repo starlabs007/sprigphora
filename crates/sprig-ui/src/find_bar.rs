@@ -175,6 +175,12 @@ pub struct FindBar {
     error: Option<BadPattern>,
     matches: Vec<Range<usize>>,
     current: Option<usize>,
+    /// The preview showed the current match (a step, a new query, open at
+    /// match), so the next step goes one further. A scan that only marks
+    /// the first match from the place (`AfterScan::Keep`) does not show
+    /// it: the next step goes to it (review of #167). The editor uses its
+    /// selection instead.
+    current_shown: bool,
     /// The highlights in the editor. `None` for the preview: it draws the
     /// marks itself.
     highlights: Option<EditorHighlights>,
@@ -258,6 +264,7 @@ impl FindBar {
             error: None,
             matches: Vec::new(),
             current: None,
+            current_shown: false,
             highlights,
             scanned: None,
             scan_task: None,
@@ -524,7 +531,7 @@ impl FindBar {
             FindTarget::Editor(editor) => {
                 current.is_some_and(|range| *range == editor.read(cx).selected_range())
             }
-            FindTarget::Preview(_) => current.is_some(),
+            FindTarget::Preview(_) => current.is_some() && self.current_shown,
         }
     }
 
@@ -535,6 +542,7 @@ impl FindBar {
             return;
         };
         self.current = Some(index);
+        self.current_shown = true;
         let range = self.matches[index].clone();
         match &self.target {
             FindTarget::Editor(editor) => {
@@ -721,6 +729,7 @@ impl FindBar {
         self.scanned = scanned;
         // The preview gets the new matches before a match is selected.
         self.current = None;
+        let was_shown = std::mem::take(&mut self.current_shown);
         self.set_highlights(cx);
         match after {
             AfterScan::Select(offset) => {
@@ -729,6 +738,12 @@ impl FindBar {
             }
             AfterScan::Keep(offset) => {
                 self.current = first_at_or_after(&self.matches, offset);
+                // The place is the start of the match that was shown (a new
+                // text, the same match): it stays shown.
+                self.current_shown = was_shown
+                    && self
+                        .current
+                        .is_some_and(|index| self.matches[index].start == offset);
                 self.set_current_highlight(cx);
             }
             AfterScan::Source(source) => {

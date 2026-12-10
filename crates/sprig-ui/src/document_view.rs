@@ -1241,9 +1241,9 @@ impl DocumentView {
 
     /// The find bar for the pane `side`, made if needed. The mode does not
     /// change (V1.0-06). A bar of the other pane closes, and the new one
-    /// has the same query ([`FindMemory`]) and replace field. A new bar
-    /// selects the first match from the selection start, or with
-    /// `keep_selection` only marks it ([`FindBar::new`]).
+    /// has the same query ([`FindMemory`]), replace text and replace field
+    /// state. A new bar selects the first match from the selection start,
+    /// or with `keep_selection` only marks it ([`FindBar::new`]).
     fn open_find_bar(
         &mut self,
         side: Side,
@@ -1254,14 +1254,16 @@ impl DocumentView {
         self.document.as_ref()?;
         // The editor gets a new file's text before the bar scans it.
         self.prepare_editor(window, cx);
-        let mut replace_shown = false;
+        let mut replace = (false, gpui::SharedString::default());
         if let Some(bar) = &self.find_bar {
             if self.find_bar_side(cx) == Some(side) {
                 return Some(bar.clone());
             }
-            replace_shown = bar.read(cx).replace_shown();
+            let bar = bar.read(cx);
+            replace = (bar.replace_shown(), bar.replace_input().read(cx).value());
             self.drop_find_bar(cx);
         }
+        let (replace_shown, replace_text) = replace;
         let target = match side {
             Side::Editor => FindTarget::Editor(self.editor.clone()?),
             Side::Preview => FindTarget::Preview(self.preview.clone()),
@@ -1271,6 +1273,8 @@ impl DocumentView {
         let bar = cx.new(|cx| {
             let mut bar = FindBar::new(target, memory, read_only, keep_selection, window, cx);
             bar.set_replace_shown(replace_shown, cx);
+            bar.replace_input()
+                .update(cx, |input, cx| input.set_value(replace_text, window, cx));
             bar
         });
         self.find_bar_subscription = Some(cx.subscribe_in(

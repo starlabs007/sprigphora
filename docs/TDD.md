@@ -457,7 +457,16 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
     the preview marks only the blocks that it draws. Next and previous
     scroll the preview to the match (§9.1, "Scroll to a match"). Replace is
     disabled, with the tooltip "Switch to a split mode to replace" (#81
-    OQ-1). Esc focuses the pane that the bar searched.
+    OQ-1). Esc focuses the pane that the bar searched. When the bar moves
+    to the other pane, the new bar keeps the replace text too.
+  - The preview has no selection, so the bar keeps `current_shown`: the
+    preview showed the current match (a step, a new query, open at match),
+    so the next step goes one further. A scan that only marks the first
+    match from a place (a new text, a bar that moved) does not show it,
+    and the next step goes to it. After an edit, the place is the current
+    match moved with its block (`PreviewText::place_in`: the same distance
+    from the start of the text of the block that the list update or the
+    reload gives for it).
 - Zoom (E-12, #53): `sprig_ui::zoom::Zoom`, whole percent, 10 % steps
   from 50 % to 300 % (constants in `zoom.rs`). A multiplier on
   `editor.font_size` (`Editor::text_size`) and `preview.font_size`
@@ -1379,7 +1388,9 @@ Implementation (M0, issue #26), in `sprig-ui/src/preview/`:
   (`window.defer`): no scroll if the match is in view, else the match line
   with 3 lines above it at the top. If the match was not drawn (far away,
   maybe not measured), its block goes to the top first, and the next frame
-  tries again (at most 3 times).
+  tries again (at most 3 times). The wrapper of the piece with the match
+  must not change its layout: a gpui test compares the block height with
+  and without it, in a table cell and a list item.
 
 Images (M-5, M1 issue #59). All image bytes are untrusted: a document and
 an image server can come from anyone. The design follows the security
@@ -3185,6 +3196,11 @@ bytes of each corpus file, not a hash.
   Light and Default Dark (`read-mode-{light,dark}.png`), in a window tall
   enough to show every block. The test sets the appearance after the
   window opens (a new window reports its own appearance).
+- Find goldens (`find-preview-{light,dark}.png`, V1.0-06): the fixture
+  `fixtures/preview/find.md` in Read mode with the find bar, matches in a
+  paragraph (one over a style), a table cell, a list item and a code
+  block, and the current match in the table cell. The fixture is in a
+  workspace of its own, so the file tree of the other goldens stays.
 - Split and Source goldens (`split-mode-*`, `source-mode-*`) show the start
   of the fixture down to its code fence (1300 pt high), so they show code
   colors in the editor and the preview (M-8). A colored fence changes less

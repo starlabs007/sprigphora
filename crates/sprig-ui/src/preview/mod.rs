@@ -108,6 +108,10 @@ pub struct PreviewView {
     reveal: Option<Reveal>,
     /// Where the renderer saw the current match in the last frame.
     reveal_point: RevealCell,
+    /// Where find goes on from in a new text, until the find bar has its
+    /// matches: the place of the current match in the old text, moved with
+    /// its block ([`PreviewText::place_in`], review of #167).
+    find_place: Option<usize>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -166,6 +170,7 @@ impl PreviewView {
             find: None,
             reveal: None,
             reveal_point: Rc::default(),
+            find_place: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -192,6 +197,9 @@ impl PreviewView {
         let anchor = top_item
             .filter(|_| same_file)
             .map(|item| doc.find_item(item));
+        self.find_place = self.find_place_in(&doc, |old, item| {
+            same_file.then(|| doc.find_item(&old.items[item]).0)
+        });
         self.reset_list(&doc, cx);
         // The document comes from disk again: images load again if they
         // failed, and local ones in case they changed (#59).
@@ -331,15 +339,54 @@ impl PreviewView {
             .count();
         let old_range = prefix..old.len() - suffix;
         let new_count = new.len() - suffix - prefix;
+        // An item in the changed range goes to the item at the same place
+        // in the new range (or after it, if the new range is empty).
+        let new_item = |item: usize| {
+            if item < prefix {
+                item
+            } else if item >= old_range.end {
+                item - old_range.end + prefix + new_count
+            } else {
+                prefix + (item - prefix).min(new_count.saturating_sub(1))
+            }
+        };
+        let place = self.find_place_in(&doc, |_, item| Some(new_item(item)));
         if !old_range.is_empty() || new_count > 0 {
             self.list.splice(old_range, new_count);
             // The new items have no hint yet.
             self.hinted_width.set(None);
         }
         self.doc = doc;
+        self.find_place = place;
         self.last_scroll_top = self.list.logical_scroll_top();
         cx.emit(PreviewEvent::TextChanged);
         cx.notify();
+    }
+
+    /// The place that find goes on from ([`Self::find_place`]) in `new`, a
+    /// newer version of the shown document. `new_item` gives the item in
+    /// `new` of an item of the shown document, if there is one.
+    fn find_place_in(
+        &self,
+        new: &PreviewDoc,
+        new_item: impl FnOnce(&PreviewDoc, usize) -> Option<usize>,
+    ) -> Option<usize> {
+        let at = self.current_place()?;
+        let mut mapped = None;
+        let place = self.doc.text.place_in(at, &new.text, |item| {
+            mapped = new_item(&self.doc, item);
+            mapped.unwrap_or(item)
+        })?;
+        mapped.map(|_| place)
+    }
+
+    /// Where find goes on from in the shown text, if the find bar showed a
+    /// place: the start of the current match, or the place kept over a new
+    /// text.
+    fn current_place(&self) -> Option<usize> {
+        self.current_marks()
+            .and_then(|find| Some(find.matches.get(find.current?)?.start))
+            .or(self.find_place)
     }
 
     /// The text that find searches (E-8).
@@ -366,6 +413,9 @@ impl PreviewView {
         current: Option<usize>,
         cx: &mut Context<Self>,
     ) {
+        if Arc::ptr_eq(&text, &self.doc.text) {
+            self.find_place = None;
+        }
         self.find = Some(Rc::new(FindMarks {
             text,
             matches,
@@ -402,6 +452,7 @@ impl PreviewView {
     pub fn clear_find(&mut self, cx: &mut Context<Self>) {
         self.find = None;
         self.reveal = None;
+        self.find_place = None;
         cx.notify();
     }
 
@@ -418,15 +469,12 @@ impl PreviewView {
             .filter(|find| Arc::ptr_eq(&find.text, &self.doc.text))
     }
 
-    /// Where find goes on from (the cursor of the preview): the start of
-    /// the current match, else the text of the block at the top of the
-    /// view.
+    /// Where find goes on from (the cursor of the preview), in bytes of
+    /// [`Self::find_text`]: the start of the current match (after an edit,
+    /// its place in the new text), else the text of the block at the top
+    /// of the view.
     pub fn find_position(&self) -> usize {
-        let current = self.find.as_ref().and_then(|find| {
-            let found = find.matches.get(find.current?)?;
-            Some(found.start)
-        });
-        current.unwrap_or_else(|| {
+        self.current_place().unwrap_or_else(|| {
             self.doc
                 .text
                 .item_offset(self.list.logical_scroll_top().item_ix)

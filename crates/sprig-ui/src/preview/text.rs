@@ -193,13 +193,36 @@ impl PreviewText {
     /// The byte where the text of the item at `item` starts: its first
     /// piece, or for an item with no text (an image, a rule) the next
     /// piece after it.
+    /// A text with no items (`PreviewText::default`, before the first
+    /// parse) gives 0.
     pub fn item_offset(&self, item: usize) -> usize {
-        let Some(&first) = self.first_piece.get(item.min(self.first_piece.len() - 1)) else {
+        let Some(last) = self.first_piece.len().checked_sub(1) else {
+            return 0;
+        };
+        let Some(&first) = self.first_piece.get(item.min(last)) else {
             return 0;
         };
         self.pieces
             .get(first)
             .map_or(self.text.len(), |piece| piece.range.start)
+    }
+
+    /// The place `at` (a byte of this text) in `new`, a newer text of the
+    /// same document: the same distance from the start of the text of its
+    /// item, in the item `new_item` gives for it (clamped to the text of
+    /// that item). Find goes on from there after an edit (review of #167).
+    pub fn place_in(
+        &self,
+        at: usize,
+        new: &PreviewText,
+        new_item: impl FnOnce(usize) -> usize,
+    ) -> Option<usize> {
+        let item = self.pieces[self.piece_at(at)?].item;
+        let offset = at - self.item_offset(item);
+        let item = new_item(item);
+        let start = new.item_offset(item);
+        let end = new.item_offset(item + 1).max(start);
+        Some((start + offset).min(end))
     }
 
     /// The index of the piece that holds byte `offset` (the end of a piece
@@ -399,6 +422,36 @@ mod tests {
         assert_eq!(doc.text.piece_at(3), Some(1));
         assert_eq!(doc.text.piece_range(2, 0), Some(2..4));
         assert_eq!(doc.text.piece_range(1, 0), None);
+    }
+
+    #[test]
+    fn a_place_keeps_its_distance_in_its_item() {
+        let old = preview("# Head\n\nab foo cd foo\n");
+        let new = preview("# Head\n\nNew.\n\nab foo cd foo\n");
+        let second = old.text.text().rfind("foo").unwrap();
+        // Item 1 is item 2 now: the same match.
+        let at = old.text.place_in(second, &new.text, |item| item + 1);
+        assert_eq!(at, new.text.text().rfind("foo"));
+        // Clamped to the text of the item.
+        let short = preview("# Head\n\nab\n");
+        assert_eq!(
+            old.text.place_in(second, &short.text, |item| item),
+            Some(short.text.len())
+        );
+        assert_eq!(
+            old.text.place_in(old.text.len() + 1, &new.text, |i| i),
+            None
+        );
+    }
+
+    #[test]
+    fn an_empty_text_has_offset_zero() {
+        // Review of #167: the preview before its first parse.
+        let text = PreviewText::default();
+        assert_eq!(text.item_offset(0), 0);
+        assert_eq!(text.item_offset(5), 0);
+        assert_eq!(PreviewText::new(&[]).item_offset(3), 0);
+        assert_eq!(PreviewDoc::default().text.item_offset(0), 0);
     }
 
     /// The shown text of the source text `needle` (its first place).

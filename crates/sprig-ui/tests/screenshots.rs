@@ -7,6 +7,7 @@
 //! goldens; review them in the PR. Metal does not work in a macOS sandbox
 //! (for example the Claude Code sandbox): run it in a normal shell.
 
+use anyhow::Context as _;
 use std::{
     path::{Path, PathBuf},
     process::ExitCode,
@@ -92,6 +93,25 @@ const SECOND_TAB_FILE: &str = "other.md";
 
 /// Name of the workspace folder: the title bar shows it.
 const WORKSPACE_NAME: &str = "preview";
+
+/// The fixture of the find goldens (V1.0-06, #81): matches in a paragraph
+/// (one over a style), a table cell, a list item and a code block. It is
+/// in a workspace of its own, so the file tree of the other goldens does
+/// not change.
+const FIND_FIXTURE_FILE: &str = "find.md";
+
+/// Name of the workspace folder of the find goldens.
+const FIND_WORKSPACE_NAME: &str = "find";
+
+/// The query of the find goldens: it is in each block of the fixture.
+const FIND_QUERY: &str = "sprig";
+
+/// ⌘G steps after the query (which makes the first match current): the
+/// current match is the one in the table cell.
+const FIND_NEXT_STEPS: usize = 2;
+
+/// Window height of the find goldens: the whole fixture shows.
+const FIND_WINDOW_HEIGHT: f32 = 700.;
 
 fn repo_path(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -183,6 +203,70 @@ fn capture(
         })?;
         settle(cx, handle)?;
     }
+    let image = cx.capture_screenshot(handle)?;
+    cx.update_window(handle, |_, window, _| window.remove_window())?;
+    Ok(image)
+}
+
+/// The find fixture in Read mode, with the find bar on the preview: all
+/// matches marked and the one in the table cell current (V1.0-06, #81).
+fn capture_find(
+    cx: &mut HeadlessAppContext,
+    temp: &Path,
+    appearance: WindowAppearance,
+) -> anyhow::Result<image::RgbaImage> {
+    let root = temp.join(FIND_WORKSPACE_NAME);
+    std::fs::create_dir_all(&root)?;
+    std::fs::copy(
+        repo_path("fixtures/preview").join(FIND_FIXTURE_FILE),
+        root.join(FIND_FIXTURE_FILE),
+    )?;
+    let root = std::fs::canonicalize(root)?;
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: Default::default(),
+            size: size(px(WINDOW_WIDTH), px(FIND_WINDOW_HEIGHT)),
+        })),
+        focus: false,
+        show: false,
+        ..Default::default()
+    };
+    let (handle, view) = cx.update(|cx| {
+        let root = root.clone();
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| WorkspaceView::new(Some(root), window, cx))
+        })
+    })?;
+    let handle: AnyWindowHandle = handle;
+    cx.run_until_parked();
+    cx.update(|cx| ThemeStore::system_appearance_changed(appearance, cx));
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.open_file(root.join(FIND_FIXTURE_FILE), None, cx)
+        })
+    });
+    settle(cx, handle)?;
+    cx.update_window(handle, |_, window, cx| -> anyhow::Result<()> {
+        let document = view
+            .read(cx)
+            .document()
+            .cloned()
+            .context("the fixture is open")?;
+        document.update(cx, |document, cx| document.show_find(false, window, cx));
+        let bar = document
+            .read(cx)
+            .find_bar()
+            .cloned()
+            .context("the find bar is open")?;
+        bar.update(cx, |bar, cx| {
+            bar.set_query_text(FIND_QUERY, window, cx);
+            for _ in 0..FIND_NEXT_STEPS {
+                bar.find_next(cx);
+            }
+        });
+        Ok(())
+    })??;
+    settle(cx, handle)?;
     let image = cx.capture_screenshot(handle)?;
     cx.update_window(handle, |_, window, _| window.remove_window())?;
     Ok(image)
@@ -620,6 +704,21 @@ fn main() -> ExitCode {
         ),
     ] {
         let result = capture(&mut cx, &root, appearance, mode, height)
+            .map_err(|err| format!("{name}: {err:#}"))
+            .and_then(|image| golden::check(&golden_dir, &out_dir, name, &image));
+        match result {
+            Ok(()) => println!("screenshot {name} ... ok"),
+            Err(err) => {
+                println!("screenshot {name} ... FAILED\n  {err}");
+                failed = true;
+            }
+        }
+    }
+    for (name, appearance) in [
+        ("find-preview-light", WindowAppearance::Light),
+        ("find-preview-dark", WindowAppearance::Dark),
+    ] {
+        let result = capture_find(&mut cx, temp.path(), appearance)
             .map_err(|err| format!("{name}: {err:#}"))
             .and_then(|image| golden::check(&golden_dir, &out_dir, name, &image));
         match result {
