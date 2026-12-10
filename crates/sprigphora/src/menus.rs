@@ -17,12 +17,12 @@ use sprig_ui::{
         CompareWithHead, CycleViewMode, DiscardChanges, Fetch, Find, FindAndReplace, FindNext,
         FindPrevious, Hide, HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFile,
         OpenFolder, OpenRecentFile, OpenRecentWorkspace, OpenSettings, PreviousTab, Pull, Push,
-        QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs,
-        SearchWorkspace, SetHeading, ShowAll, ShowDefaultSettings, ShowGitPanel, ShowHelp,
-        StageFile, SwapSplitSides, SwitchBranch, ToggleBold, ToggleBulletList, ToggleDiffLayout,
-        ToggleFrameRate, ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList,
-        ToggleQuote, ToggleScrollSync, ToggleSidebar, ToggleTaskList, UnstageFile, Zoom, ZoomIn,
-        ZoomOut,
+        QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, RevertHunk,
+        Save, SaveAs, SearchWorkspace, SetHeading, ShowAll, ShowDefaultSettings, ShowGitPanel,
+        ShowHelp, StageFile, SwapSplitSides, SwitchBranch, ToggleBold, ToggleBulletList,
+        ToggleDiffLayout, ToggleFrameRate, ToggleFullScreen, ToggleInlineCode, ToggleItalic,
+        ToggleNumberedList, ToggleQuote, ToggleScrollSync, ToggleSidebar, ToggleTaskList,
+        UnstageFile, Zoom, ZoomIn, ZoomOut,
     },
     strings,
 };
@@ -88,6 +88,9 @@ pub fn set_menus(cx: &mut App) {
                 // S-1: enabled when a folder is open.
                 MenuItem::action(strings::MENU_SEARCH_WORKSPACE, SearchWorkspace),
             ])),
+            MenuItem::separator(),
+            // G-14: enabled in an editor that can change and has git marks.
+            MenuItem::action(strings::MENU_REVERT_CHANGE, RevertHunk),
         ]),
         // The editor pane handles these (E-10): enabled when the editor
         // shows.

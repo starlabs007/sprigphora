@@ -2,12 +2,16 @@
 //! open, after typing and the debounce, a base change (stage, commit),
 //! the base is the index (else `HEAD`), and no marks or strip for an
 //! untracked file, an ignored file, a file in no repository, or Read mode.
+//! Revert of a hunk (issue #152, G-14): from the popover of a mark and from
+//! Edit ▸ Revert Change at Cursor, one undo step, nothing written before ⌘S,
+//! and CRLF kept.
 //! The fake git backend reads nothing and runs nothing; no test writes to
 //! the work tree (F-11).
 
 use std::{fs, ops::Range, path::PathBuf, sync::Arc};
 
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui_base::input::{GutterColumn, InputHit, InputHitArea};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_diff::MarkKind;
@@ -15,7 +19,9 @@ use sprig_git::{BlobRev, Change, EntryKind, RepoId, RepoStatus, StatusEntry};
 use sprig_test_support::{FakeGitBackend, FakeWatcher};
 use sprig_ui::{
     DocumentView, FileWatcher, Git, SettingsStore, WorkspaceView,
+    actions::RevertHunk,
     git_gutter::{GUTTER_DIFF_DEBOUNCE, GitGutter},
+    hunk_popover::{POPOVER_SELECTOR, REVERT_SELECTOR},
 };
 use sprig_workspace::FsEvent;
 use tempfile::TempDir;
@@ -483,4 +489,518 @@ fn the_gutter_writes_nothing(cx: &mut TestAppContext) {
     cx.executor().advance_clock(GUTTER_DIFF_DEBOUNCE);
     flow.index_changed(cx);
     assert_eq!(disk_of(&flow.root, &FILES), before, "F-11");
+}
+
+impl Flow {
+    /// gpui sends focus events (the editor's Blur) only in an active window.
+    fn activate(&self, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            self.handle
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap()
+        });
+    }
+
+    fn visual(&self, cx: &TestAppContext) -> VisualTestContext {
+        VisualTestContext::from_window(self.handle, cx)
+    }
+
+    /// Open `doc.md` in the editor with `index` as its base.
+    fn open_doc_with_index(&self, index: &str, cx: &mut TestAppContext) {
+        self.set_doc_index(index);
+        self.open_in_editor("doc.md", cx);
+    }
+
+    /// A window point on the git mark strip, beside editor line `line`.
+    fn mark_point(&self, line: usize, cx: &TestAppContext) -> gpui::Point<gpui::Pixels> {
+        let document = self.document(cx);
+        cx.read(|cx| {
+            let editor = document
+                .read(cx)
+                .editor()
+                .expect("the editor exists")
+                .read(cx);
+            let row = editor.row_bounds(line).expect("the line shows");
+            let y = row.center().y;
+            // The strip is a few pixels wide, somewhere in the gutter.
+            (0..(row.size.width / px(1.)) as i32)
+                .map(|x| point(row.origin.x + px(x as f32), y))
+                .find(|at| {
+                    matches!(
+                        editor.hit_test(*at),
+                        Some(InputHit {
+                            area: InputHitArea::Gutter {
+                                column: Some(GutterColumn::Decorations),
+                                ..
+                            },
+                            ..
+                        })
+                    )
+                })
+                .expect("the strip shows")
+        })
+    }
+
+    /// A window point in gutter column `column`, beside editor line `line`.
+    fn gutter_point(
+        &self,
+        line: usize,
+        column: GutterColumn,
+        cx: &TestAppContext,
+    ) -> gpui::Point<gpui::Pixels> {
+        let document = self.document(cx);
+        cx.read(|cx| {
+            let editor = document
+                .read(cx)
+                .editor()
+                .expect("the editor exists")
+                .read(cx);
+            let row = editor.row_bounds(line).expect("the line shows");
+            (0..(row.size.width / px(1.)) as i32)
+                .map(|x| point(row.origin.x + px(x as f32), row.center().y))
+                .find(|at| {
+                    matches!(
+                        editor.hit_test(*at),
+                        Some(InputHit {
+                            area: InputHitArea::Gutter { column: Some(found), .. },
+                            ..
+                        }) if found == column
+                    )
+                })
+                .expect("the column shows")
+        })
+    }
+
+    fn click_at(&self, at: gpui::Point<gpui::Pixels>, cx: &mut TestAppContext) {
+        self.visual(cx).simulate_click(at, Modifiers::none());
+        self.draw(cx);
+    }
+
+    fn click(&self, selector: &'static str, cx: &mut TestAppContext) {
+        let bounds = self
+            .visual(cx)
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} shows"));
+        self.click_at(bounds.center(), cx);
+    }
+
+    fn popover_shows(&self, cx: &TestAppContext) -> bool {
+        let document = self.document(cx);
+        let open = cx.read(|cx| document.read(cx).hunk_popover().is_some());
+        assert_eq!(
+            open,
+            self.visual(cx).debug_bounds(POPOVER_SELECTOR).is_some()
+        );
+        open
+    }
+
+    /// Put the cursor at the start of editor line `line`.
+    fn cursor_to_line(&self, line: usize, cx: &mut TestAppContext) {
+        let document = self.document(cx);
+        let editor = cx.read(|cx| document.read(cx).editor().cloned().unwrap());
+        editor.update(cx, |editor, cx| {
+            let offset = editor.text().line_to_byte_idx(line, ropey::LineType::LF);
+            editor.set_selected_range(offset..offset, cx);
+        });
+        self.draw(cx);
+    }
+
+    fn revert_at_cursor(&self, cx: &mut TestAppContext) {
+        cx.dispatch_action(self.handle, RevertHunk);
+        self.draw(cx);
+    }
+
+    fn is_dirty(&self, cx: &TestAppContext) -> bool {
+        let document = self.document(cx);
+        cx.read(|cx| document.read(cx).is_dirty())
+    }
+
+    fn doc_on_disk(&self) -> Vec<u8> {
+        fs::read(self.root.join("doc.md")).unwrap()
+    }
+}
+
+#[gpui::test]
+fn a_click_on_a_mark_shows_the_base_lines_and_revert_puts_them_back(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    // Active: a click on Revert must not blur the editor and close the
+    // popover first.
+    flow.activate(cx);
+    flow.open_in_editor("doc.md", cx);
+    assert!(!flow.popover_shows(cx));
+    flow.click_at(flow.mark_point(1, cx), cx);
+    assert!(flow.popover_shows(cx));
+    let document = flow.document(cx);
+    let hunk = cx.read(|cx| document.read(cx).hunk_popover().unwrap().hunk().clone());
+    assert_eq!(hunk.kind, MarkKind::Modified);
+    assert_eq!(hunk.old_text, "two\n");
+
+    flow.click(REVERT_SELECTOR, cx);
+    assert!(!flow.popover_shows(cx));
+    assert_eq!(flow.text(cx), DOC_INDEX);
+    assert!(flow.is_dirty(cx), "the tab is dirty (#152 OQ-2)");
+    cx.executor().advance_clock(GUTTER_DIFF_DEBOUNCE);
+    flow.draw(cx);
+    assert!(flow.marks(cx).is_empty());
+}
+
+#[gpui::test]
+fn a_click_on_text_or_esc_closes_the_popover(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    flow.click_at(flow.mark_point(1, cx), cx);
+    assert!(flow.popover_shows(cx));
+    flow.keys("escape", cx);
+    assert!(!flow.popover_shows(cx));
+
+    flow.click_at(flow.mark_point(1, cx), cx);
+    assert!(flow.popover_shows(cx));
+    let document = flow.document(cx);
+    let text_point = cx.read(|cx| {
+        let editor = document.read(cx).editor().unwrap().read(cx);
+        editor.text_bounds().unwrap().origin + point(px(1.), px(1.))
+    });
+    flow.click_at(text_point, cx);
+    assert!(!flow.popover_shows(cx));
+    assert_eq!(flow.text(cx), FILES[1].1, "no revert");
+}
+
+#[gpui::test]
+fn a_scroll_closes_the_popover(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    // Long enough to scroll.
+    let tail = "more\n".repeat(200);
+    fs::write(flow.root.join("doc.md"), format!("{}{tail}", FILES[1].1)).unwrap();
+    flow.open_doc_with_index(&format!("{DOC_INDEX}{tail}"), cx);
+    flow.click_at(flow.mark_point(1, cx), cx);
+    assert!(flow.popover_shows(cx));
+    let pane = flow.visual(cx).debug_bounds("editor-pane").unwrap();
+    flow.visual(cx).simulate_event(gpui::ScrollEvent {
+        position: pane.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-200.))),
+        ..gpui::ScrollEvent::default()
+    });
+    flow.draw(cx);
+    assert!(!flow.popover_shows(cx));
+    assert_eq!(flow.text(cx), format!("{}{tail}", FILES[1].1), "no revert");
+}
+
+#[gpui::test]
+fn a_click_on_an_equal_line_shows_no_popover(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    // Line 0 has no mark, but the strip is there.
+    let at = flow.mark_point(0, cx);
+    flow.click_at(at, cx);
+    assert!(!flow.popover_shows(cx));
+}
+
+#[gpui::test]
+fn revert_at_cursor_removes_an_added_hunk(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_doc_with_index("one\nTWO\n", cx);
+    assert_eq!(flow.marks(cx), vec![(MarkKind::Added, 8..14)]);
+    flow.cursor_to_line(2, cx);
+    flow.revert_at_cursor(cx);
+    assert_eq!(flow.text(cx), "one\nTWO\n");
+}
+
+#[gpui::test]
+fn revert_at_cursor_puts_back_deleted_lines(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    // `zero` was removed above `TWO`, `four` below the last line.
+    flow.open_doc_with_index("one\nzero\nTWO\nthree\nfour\n", cx);
+    assert_eq!(
+        flow.marks(cx),
+        vec![(MarkKind::Deleted, 4..4), (MarkKind::Deleted, 14..14)]
+    );
+    flow.cursor_to_line(1, cx);
+    flow.revert_at_cursor(cx);
+    assert_eq!(flow.text(cx), "one\nzero\nTWO\nthree\n");
+    // The line below the last line.
+    flow.cursor_to_line(4, cx);
+    flow.revert_at_cursor(cx);
+    assert_eq!(flow.text(cx), "one\nzero\nTWO\nthree\nfour\n");
+}
+
+#[gpui::test]
+fn revert_at_cursor_off_a_hunk_does_nothing(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    flow.cursor_to_line(0, cx);
+    flow.revert_at_cursor(cx);
+    assert_eq!(flow.text(cx), FILES[1].1);
+    assert!(!flow.is_dirty(cx));
+}
+
+#[gpui::test]
+fn a_revert_in_the_debounce_uses_the_text_of_now(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    let diffs = flow.diffs(cx);
+    flow.type_text("new\n", cx);
+    // `TWO` is now line 2; the last diff had it on line 1.
+    flow.cursor_to_line(2, cx);
+    flow.revert_at_cursor(cx);
+    assert_eq!(flow.diffs(cx), diffs, "in the debounce");
+    assert_eq!(flow.text(cx), "new\none\ntwo\nthree\n");
+}
+
+#[gpui::test]
+fn one_undo_gives_the_old_buffer_back(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_doc_with_index("one\nzero\ntwo\nthree\nfour\n", cx);
+    flow.cursor_to_line(1, cx);
+    flow.revert_at_cursor(cx);
+    assert_eq!(flow.text(cx), "one\nzero\ntwo\nthree\n");
+    flow.keys("cmd-z", cx);
+    assert_eq!(flow.text(cx), FILES[1].1);
+}
+
+#[gpui::test]
+fn nothing_is_written_until_save(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    let before = disk_of(&flow.root, &FILES);
+    flow.open_in_editor("doc.md", cx);
+    flow.cursor_to_line(1, cx);
+    flow.revert_at_cursor(cx);
+    assert_eq!(flow.text(cx), DOC_INDEX);
+    assert_eq!(disk_of(&flow.root, &FILES), before, "F-11");
+    assert!(flow.git.write_calls().is_empty(), "no git write");
+    flow.keys("cmd-s", cx);
+    assert_eq!(flow.doc_on_disk(), DOC_INDEX.as_bytes());
+    assert!(!flow.is_dirty(cx));
+}
+
+#[gpui::test]
+fn a_crlf_file_keeps_crlf_in_the_reverted_lines(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    fs::write(flow.root.join("doc.md"), "one\r\nTWO\r\nthree\r\n").unwrap();
+    flow.open_doc_with_index("one\r\ntwo\r\nthree\r\n", cx);
+    assert_eq!(flow.marks(cx), vec![(MarkKind::Modified, 4..8)]);
+    flow.cursor_to_line(1, cx);
+    flow.revert_at_cursor(cx);
+    flow.keys("cmd-s", cx);
+    assert_eq!(flow.doc_on_disk(), b"one\r\ntwo\r\nthree\r\n");
+}
+
+#[gpui::test]
+fn a_crlf_file_with_an_lf_base_keeps_crlf(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    // `core.autocrlf`: the index has LF, the work tree CRLF.
+    fs::write(flow.root.join("doc.md"), "one\r\nTWO\r\nthree\r\n").unwrap();
+    flow.open_doc_with_index(DOC_INDEX, cx);
+    flow.cursor_to_line(1, cx);
+    flow.revert_at_cursor(cx);
+    flow.keys("cmd-s", cx);
+    assert_eq!(flow.doc_on_disk(), b"one\r\ntwo\r\nthree\r\n");
+}
+
+#[gpui::test]
+fn revert_hunk_is_enabled_only_with_marks(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    let available = |flow: &Flow, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            flow.handle
+                .update(cx, |_, window, cx| {
+                    window.is_action_available(&RevertHunk, cx)
+                })
+                .unwrap()
+        })
+    };
+    flow.open_in_editor("doc.md", cx);
+    assert!(available(&flow, cx));
+    flow.open_in_editor("new.md", cx);
+    assert!(!available(&flow, cx), "untracked: no marks");
+}
+
+#[gpui::test]
+fn a_revert_just_after_a_new_base_uses_the_new_base(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    // Before the base changes: this runs the executor.
+    flow.cursor_to_line(1, cx);
+    let diffs = flow.diffs(cx);
+    // `zero` comes in above `one` in the index: the old hunk (base line 1)
+    // is now line 2 of the base (#162 review).
+    let index = "zero\none\ntwo\nthree\n";
+    flow.set_doc_index(index);
+    flow.watcher
+        .send(vec![FsEvent::Modified(flow.root.join(".git/index"))]);
+    let gutter = flow.gutter(cx);
+    // Step until the new base is set, before its diff ends.
+    while cx.read(|cx| gutter.read(cx).base() != Some(index)) {
+        assert!(cx.executor().tick(), "the base is read");
+    }
+    assert_eq!(
+        flow.diffs(cx),
+        diffs,
+        "the diff of the new base did not end"
+    );
+    flow.revert_at_cursor(cx);
+    assert_eq!(flow.text(cx), DOC_INDEX);
+}
+
+#[gpui::test]
+fn the_find_bar_takes_the_focus_and_closes_the_popover(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.activate(cx);
+    flow.open_in_editor("doc.md", cx);
+    flow.click_at(flow.mark_point(1, cx), cx);
+    assert!(flow.popover_shows(cx));
+    flow.keys("cmd-f", cx);
+    assert!(!flow.popover_shows(cx));
+}
+
+#[gpui::test]
+fn a_second_click_on_the_same_pixel_keeps_the_popover(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    let at = flow.mark_point(1, cx);
+    flow.click_at(at, cx);
+    assert!(flow.popover_shows(cx));
+    flow.click_at(at, cx);
+    assert!(
+        flow.popover_shows(cx),
+        "the new popover stays (#162 review)"
+    );
+}
+
+#[gpui::test]
+fn a_revert_at_the_last_line_gives_the_final_newline_of_the_base(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    // The buffer has no final newline; the base has one more line. A line
+    // with its "\n" and one without are not equal lines, so the last line
+    // is a modified hunk, not a deleted one (#162 review).
+    fs::write(flow.root.join("doc.md"), "one\nTWO").unwrap();
+    flow.open_doc_with_index("one\nTWO\nthree\n", cx);
+    assert_eq!(flow.marks(cx), vec![(MarkKind::Modified, 4..7)]);
+    flow.cursor_to_line(1, cx);
+    flow.revert_at_cursor(cx);
+    assert_eq!(flow.text(cx), "one\nTWO\nthree\n");
+}
+
+#[gpui::test]
+fn a_revert_at_the_last_line_removes_a_final_newline_that_the_base_has_not(
+    cx: &mut TestAppContext,
+) {
+    let flow = open(true, cx);
+    fs::write(flow.root.join("doc.md"), "one\nTWO\n").unwrap();
+    flow.open_doc_with_index("one\nTWO", cx);
+    assert_eq!(flow.marks(cx), vec![(MarkKind::Modified, 4..8)]);
+    flow.cursor_to_line(1, cx);
+    flow.revert_at_cursor(cx);
+    assert_eq!(flow.text(cx), "one\nTWO");
+}
+
+#[gpui::test]
+fn a_click_on_the_line_number_of_a_marked_line_opens_the_popover(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    flow.click_at(flow.gutter_point(1, GutterColumn::LineNumbers, cx), cx);
+    assert!(flow.popover_shows(cx));
+    // A line with no mark: the click only moves the cursor.
+    flow.keys("escape", cx);
+    flow.click_at(flow.gutter_point(0, GutterColumn::LineNumbers, cx), cx);
+    assert!(!flow.popover_shows(cx));
+}
+
+/// Run git in `dir` with `args`; panic with its stderr on a failure.
+fn run_git(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+/// Smoke step 10.29 with the real git CLI: a committed CRLF file, a change
+/// of line 2, a revert and ⌘S give the committed bytes back, and
+/// `git diff` shows no change.
+#[gpui::test]
+fn a_reverted_crlf_file_saves_the_committed_bytes_with_real_git(cx: &mut TestAppContext) {
+    const CRLF: &[u8] = b"a\r\nb\r\n";
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let hooks = root.join("no-hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let work = root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    run_git(&work, &["init", "-q", "-b", "main"]);
+    // The user's own config must not change the test: identity, no
+    // signing, no hooks, no line ending conversion.
+    for (key, value) in [
+        ("user.name", "Test"),
+        ("user.email", "test@example.invalid"),
+        ("commit.gpgsign", "false"),
+        ("core.hooksPath", hooks.to_str().unwrap()),
+        ("core.autocrlf", "false"),
+    ] {
+        run_git(&work, &["config", key, value]);
+    }
+    let file = work.join("crlf.md");
+    fs::write(&file, CRLF).unwrap();
+    run_git(&work, &["add", "crlf.md"]);
+    run_git(&work, &["commit", "-q", "-m", "crlf"]);
+
+    let git_path = sprig_git::find_git(&sprig_git::FindOptions::new(None)).expect("git");
+    let watcher = FakeWatcher::new();
+    cx.update(|cx| {
+        init_with(
+            AppPaths {
+                settings: None,
+                default_settings: None,
+                session: None,
+            },
+            cx,
+        );
+        cx.set_global(FileWatcher(Arc::new(watcher.clone())));
+        cx.set_global(Git(Arc::new(sprig_git::CliGitBackend::new(git_path))));
+    });
+    let (handle, view) = cx
+        .update(|cx| open_workspace_window(None, cx))
+        .expect("the window opens");
+    cx.update(|cx| open_folders(vec![work.clone()], cx));
+    let flow = Flow {
+        _dir: dir,
+        settings: tempfile::tempdir().unwrap(),
+        handle,
+        view,
+        root: work.clone(),
+        watcher,
+        git: Arc::new(FakeGitBackend::new()),
+        repo: None,
+    };
+    flow.draw(cx);
+    flow.open_in_editor("crlf.md", cx);
+
+    // Change line 2 (`b` → `bX`), then save it, so the status and the
+    // marks see the change on disk too.
+    flow.cursor_to_line(1, cx);
+    flow.keys("end", cx);
+    flow.type_text("X", cx);
+    flow.keys("cmd-s", cx);
+    flow.watcher.send(vec![FsEvent::Modified(file.clone())]);
+    cx.executor().advance_clock(GUTTER_DIFF_DEBOUNCE);
+    flow.draw(cx);
+    assert_eq!(fs::read(&file).unwrap(), b"a\r\nbX\r\n", "saved with CRLF");
+    assert_eq!(flow.marks(cx), vec![(MarkKind::Modified, 2..5)]);
+
+    flow.cursor_to_line(1, cx);
+    flow.revert_at_cursor(cx);
+    assert_eq!(flow.text(cx), "a\nb\n");
+    flow.keys("cmd-s", cx);
+    assert_eq!(fs::read(&file).unwrap(), CRLF);
+    let diff = run_git(&work, &["diff", "--stat", "--", "crlf.md"]);
+    assert!(
+        diff.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&diff.stdout)
+    );
 }

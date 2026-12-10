@@ -234,6 +234,19 @@ Real remotes, real credentials and the real menu bar only: the rest is in `sprig
 | 10.23 | Make a commit that changes line 1 of `a.md`; have a second clone push a commit that changes the same line. Set `git config pull.rebase false` and use Git ▸ Pull. Click OK, then click Abort in the bar; click Cancel; open the Git menu; click Abort again, then Abort Merge. Then do it again with `pull.rebase true`, and use Git ▸ Abort Merge… in place of the bar button. | An alert "Could not pull." with the conflicts hint. The Git panel shows a bar "Merge in progress" (then "Rebase in progress") with the repository name, "Resolve the conflicts, then finish in Terminal." and Abort; `a.md` is in Merge Conflicts. Cancel changes nothing. Git ▸ Abort Merge… is enabled. Abort Merge (Abort Rebase) ends it: the bar goes, `git status` in Terminal shows no merge (rebase), and `git log -1` shows your commit. |
 | 10.24 | Turn on View ▸ Show Frame Rate. Push a commit from the app, then stop all input and wait 10 s. | The spinner goes when the push ends. The counter shows "0 fps", and Activity Monitor shows about 0 % CPU for the app (P-8). |
 
+### Revert a hunk (G-14, #152)
+
+The gpui tests in `crates/sprigphora/src/git_gutter_tests.rs` check the
+revert itself: each hunk kind, one undo, nothing written before ⌘S, the
+popover closes (Esc, click, scroll, focus), and a CRLF file with real git.
+These steps check only what the tests cannot see: the look of the popover
+and the real macOS menu.
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 10.25 | In a test repo, open a tracked file in a split mode. Change one line so it is long, and wait for the marks. Click the line number of the changed line. | A popover shows just below and right of the click: the old line in the editor font, no colors, a long line cut at the edge, and a Revert button. It is not cut off by the window edge. |
+| 10.26 | Put the cursor on the changed line and use Edit ▸ Revert Change at Cursor from the menu bar. Then open an untracked file in a split mode and open the Edit menu. | The line has its old text. In the untracked file, Revert Change at Cursor is disabled. |
+
 ## Before release
 
 | # | Check |
