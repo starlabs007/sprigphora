@@ -141,7 +141,7 @@ fn kinds(preview: &PreviewView) -> Vec<&'static str> {
             Node::Quote { alert: None, .. } => "quote",
             Node::Quote { alert: Some(_), .. } => "alert",
             Node::Table { .. } => "table",
-            Node::Html(_) => "html",
+            Node::Html { .. } => "html",
             Node::FootnoteDef { .. } => "footnote",
             Node::Rule => "rule",
         })

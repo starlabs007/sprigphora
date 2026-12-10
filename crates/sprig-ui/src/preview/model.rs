@@ -8,17 +8,20 @@
 //! test can check what the preview shows without pixels.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash as _, Hasher as _},
     ops::Range,
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 use sprig_markdown::{
     AlertKind, Align, Block, BlockKind, FrontMatterKind, Inline, InlineKind, LinkKind, MdDoc,
 };
 use sprig_theme::MdToken;
+
+use super::text::PreviewText;
 
 /// URL schemes that a link may open in another app (M-6). Other schemes
 /// (for example `file:` or `javascript:`) do nothing.
@@ -49,6 +52,13 @@ pub struct PreviewDoc {
     /// Words in the rendered text, for the status bar (PRD §6). Made with
     /// the parse, on the background executor.
     pub word_count: usize,
+    /// The text that the preview shows, for find (E-8). Made with the
+    /// parse, on the background executor.
+    pub text: Arc<PreviewText>,
+    /// A hash of the whole source text ([`source_hash`]). In a split mode
+    /// the find bar of the editor marks its matches in the preview only
+    /// if the editor has this text (not while a parse waits).
+    pub source_hash: u64,
 }
 
 /// One item of the preview list: the front matter or one top-level block.
@@ -56,6 +66,9 @@ pub struct PreviewDoc {
 pub struct Item {
     /// Source lines of the item (`first..last + 1`).
     pub lines: Range<u32>,
+    /// The source byte where the item starts. The [`SourceRun`]s of the
+    /// item count from it.
+    pub start: usize,
     /// Hash of the source text of the item. With `lines`, the scroll anchor
     /// finds the same block in a new version of the document.
     pub source_hash: u64,
@@ -72,6 +85,8 @@ pub enum Node {
         kind: FrontMatterKind,
         /// The text between the delimiter lines.
         text: String,
+        /// Where `text` comes from in the source.
+        source: Vec<SourceRun>,
     },
     /// Heading, level 1 to 6.
     Heading {
@@ -88,6 +103,8 @@ pub enum Node {
         lang: Option<String>,
         /// The code, without the last line break.
         code: String,
+        /// Where `code` comes from in the source.
+        source: Vec<SourceRun>,
     },
     /// Bullet or ordered list.
     List(Vec<ListItem>),
@@ -108,7 +125,12 @@ pub enum Node {
         rows: Vec<Vec<RichText>>,
     },
     /// Raw HTML, shown as dim source text (no HTML rendering in v1.0).
-    Html(String),
+    Html {
+        /// The HTML source, without the last line break.
+        html: String,
+        /// Where `html` comes from in the source.
+        source: Vec<SourceRun>,
+    },
     /// Footnote definition.
     FootnoteDef {
         /// The label, as written.
@@ -189,6 +211,100 @@ pub struct RichText {
     pub spans: Vec<Span>,
     /// Link ranges of `text`, in order, not overlapping.
     pub links: Vec<Link>,
+    /// Where `text` comes from in the source, in order (OQ-5 of #81: open
+    /// at match maps a source match to the preview text).
+    pub source: Vec<SourceRun>,
+}
+
+/// A part of a shown text and the source bytes that it comes from.
+///
+/// `source` counts from [`Item::start`], so a block that moves (an edit
+/// above it) keeps the same runs, and the preview does not measure it
+/// again ([`super::PreviewView::update_document`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceRun {
+    /// Bytes of the shown text.
+    pub text: Range<usize>,
+    /// Bytes of the source, from the item start.
+    pub source: Range<usize>,
+    /// Each byte of `text` is the byte at the same place in `source`.
+    /// Else the run maps only as a whole: for example `\*` shows as `*`,
+    /// and a soft line break shows as a space.
+    pub exact: bool,
+}
+
+impl SourceRun {
+    /// The run for `shown`, a text from the source bytes `source` of
+    /// `text` (the whole document), which start `base` bytes into it. The
+    /// run is exact if the source holds `shown` as it is (plain text, the
+    /// code of a code span), else it maps as a whole.
+    fn new(
+        shown: Range<usize>,
+        shown_text: &str,
+        source: Range<usize>,
+        text: &str,
+        base: usize,
+    ) -> Self {
+        let relative = source.start - base..source.end - base;
+        let found = text
+            .get(source.clone())
+            .and_then(|source_text| source_text.find(shown_text));
+        match found {
+            Some(at) if !shown_text.is_empty() => Self {
+                text: shown,
+                source: relative.start + at..relative.start + at + shown_text.len(),
+                exact: true,
+            },
+            _ => Self {
+                text: shown,
+                source: relative,
+                exact: false,
+            },
+        }
+    }
+
+    /// The source bytes (from the item start) of the shown bytes `text`,
+    /// which must be in this run. The whole run if it is not exact.
+    pub fn source_of(&self, text: Range<usize>) -> Range<usize> {
+        if !self.exact {
+            return self.source.clone();
+        }
+        let start = text.start.clamp(self.text.start, self.text.end) - self.text.start;
+        let end = text.end.clamp(self.text.start, self.text.end) - self.text.start;
+        self.source.start + start..self.source.start + end
+    }
+
+    /// The shown bytes of the source bytes `source` (from the item start),
+    /// if the run has some of them. The whole run if it is not exact.
+    pub fn text_of(&self, source: &Range<usize>) -> Option<Range<usize>> {
+        let overlaps = source.start < self.source.end && self.source.start < source.end
+            || source.is_empty() && self.source.contains(&source.start);
+        if !overlaps {
+            return None;
+        }
+        if !self.exact {
+            return Some(self.text.clone());
+        }
+        let start = source.start.clamp(self.source.start, self.source.end) - self.source.start;
+        let end = source.end.clamp(self.source.start, self.source.end) - self.source.start;
+        Some(self.text.start + start..self.text.start + end)
+    }
+
+    /// The run cut to the shown bytes `keep`, which count from 0 after
+    /// the cut. `None` if nothing of it is left.
+    fn clip(&self, keep: &Range<usize>) -> Option<Self> {
+        let start = self.text.start.clamp(keep.start, keep.end);
+        let end = self.text.end.clamp(keep.start, keep.end);
+        (start < end).then(|| Self {
+            text: start - keep.start..end - keep.start,
+            source: if self.exact {
+                self.source_of(start..end)
+            } else {
+                self.source.clone()
+            },
+            exact: self.exact,
+        })
+    }
 }
 
 /// A styled range of a [`RichText`].
@@ -240,24 +356,40 @@ impl PreviewDoc {
         let builder = Builder {
             dir,
             root,
+            source: text,
+            base: Cell::new(0),
             remote: RefCell::default(),
         };
         let mut items = Vec::with_capacity(doc.blocks.len() + 1);
         if let Some(front) = &doc.front_matter {
+            let content = text[front.content.clone()].to_owned();
+            let source = vec![SourceRun::new(
+                0..content.len(),
+                &content,
+                front.content.clone(),
+                text,
+                front.range.start,
+            )];
             items.push(Item {
                 lines: doc.line_index.lines_of(&front.range),
+                start: front.range.start,
                 source_hash: source_hash(&text[front.range.clone()]),
                 node: Node::FrontMatter {
                     kind: front.kind,
-                    text: text[front.content.clone()].to_owned(),
+                    text: content,
+                    source,
                 },
             });
         }
         let first_block = items.len();
-        items.extend(doc.blocks.iter().map(|block| Item {
-            lines: block.lines.clone(),
-            source_hash: source_hash(&text[block.range.clone()]),
-            node: builder.node(block, 0),
+        items.extend(doc.blocks.iter().map(|block| {
+            builder.base.set(block.range.start);
+            Item {
+                lines: block.lines.clone(),
+                start: block.range.start,
+                source_hash: source_hash(&text[block.range.clone()]),
+                node: builder.node(block, 0),
+            }
         }));
         // An id is in the item of the top-level block whose range has it.
         let item_of = |range: &Range<usize>| {
@@ -280,11 +412,14 @@ impl PreviewDoc {
                 _ => None,
             })
             .collect();
+        let preview_text = Arc::new(PreviewText::new(&items));
         Self {
             items,
             anchors,
             footnotes,
             word_count: doc.word_count(),
+            text: preview_text,
+            source_hash: source_hash(text),
         }
     }
 
@@ -342,7 +477,9 @@ impl PreviewDoc {
     }
 }
 
-fn source_hash(source: &str) -> u64 {
+/// A hash of a source text: of a block (to find it again after an edit),
+/// or of the whole document ([`PreviewDoc::source_hash`]).
+pub(crate) fn source_hash(source: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     source.hash(&mut hasher);
     hasher.finish()
@@ -351,6 +488,10 @@ fn source_hash(source: &str) -> u64 {
 struct Builder<'a> {
     dir: &'a Path,
     root: Option<&'a Path>,
+    /// The source text of the whole document.
+    source: &'a str,
+    /// The source byte where the item that is being made starts.
+    base: Cell<usize>,
     /// The remote image URLs so far, for [`MAX_REMOTE_IMAGES`].
     remote: RefCell<HashSet<String>>,
 }
@@ -365,14 +506,15 @@ impl Builder<'_> {
                 text: self.rich_text(&block.inlines),
             },
             BlockKind::Code { lang, .. } => {
-                let mut code = String::new();
-                block.inlines.iter().for_each(|i| i.plain_text(&mut code));
+                let (mut code, mut source) = self.plain(&block.inlines, Inline::plain_text);
                 if code.ends_with('\n') {
                     code.pop();
+                    clip_runs(&mut source, code.len());
                 }
                 Node::Code {
                     lang: lang.clone(),
                     code,
+                    source,
                 }
             }
             BlockKind::List { start, .. } => Node::List(
@@ -421,13 +563,14 @@ impl Builder<'_> {
                     .collect(),
             ),
             BlockKind::Html => {
-                let mut source = String::new();
-                for inline in &block.inlines {
+                let (mut html, mut source) = self.plain(&block.inlines, |inline, out| {
                     if let InlineKind::Html(html) = &inline.kind {
-                        source.push_str(html);
+                        out.push_str(html);
                     }
-                }
-                Node::Html(source.trim_end_matches('\n').to_owned())
+                });
+                html.truncate(html.trim_end_matches('\n').len());
+                clip_runs(&mut source, html.len());
+                Node::Html { html, source }
             }
             BlockKind::FootnoteDef { label } => Node::FootnoteDef {
                 label: label.clone(),
@@ -435,6 +578,37 @@ impl Builder<'_> {
             },
             BlockKind::Rule => Node::Rule,
         }
+    }
+
+    /// The text of `inlines`, each one as `text_of` writes it, and a
+    /// source run for each one.
+    fn plain(
+        &self,
+        inlines: &[Inline],
+        text_of: impl Fn(&Inline, &mut String),
+    ) -> (String, Vec<SourceRun>) {
+        let mut text = String::new();
+        let mut source = Vec::with_capacity(inlines.len());
+        for inline in inlines {
+            let start = text.len();
+            text_of(inline, &mut text);
+            if start < text.len() {
+                source.push(self.run(start..text.len(), &text[start..], &inline.range));
+            }
+        }
+        (text, source)
+    }
+
+    /// The source run of the shown bytes `shown` (with the text
+    /// `shown_text`) that come from the source bytes `source`.
+    fn run(&self, shown: Range<usize>, shown_text: &str, source: &Range<usize>) -> SourceRun {
+        SourceRun::new(
+            shown,
+            shown_text,
+            source.clone(),
+            self.source,
+            self.base.get(),
+        )
     }
 
     fn children(&self, block: &Block, depth: usize) -> Vec<Node> {
@@ -577,13 +751,17 @@ impl<'a, 'b> TextBuilder<'a, 'b> {
         inlines.iter().for_each(|inline| self.inline(inline));
     }
 
-    fn push_text(&mut self, text: &str) {
+    /// Add `text`, which comes from the source bytes `source`.
+    fn push_text(&mut self, text: &str, source: &Range<usize>) {
         if text.is_empty() {
             return;
         }
         let start = self.current.text.len();
         self.current.text.push_str(text);
         let range = start..self.current.text.len();
+        self.current
+            .source
+            .push(self.builder.run(range.clone(), text, source));
         if self.tokens.is_empty() {
             return;
         }
@@ -607,19 +785,21 @@ impl<'a, 'b> TextBuilder<'a, 'b> {
 
     fn inline(&mut self, inline: &Inline) {
         match &inline.kind {
-            InlineKind::Text(text) => self.push_text(text),
+            InlineKind::Text(text) => self.push_text(text, &inline.range),
             InlineKind::Code(code) => {
                 self.tokens.push(MdToken::CodeInline);
-                self.push_text(code);
+                self.push_text(code, &inline.range);
                 self.tokens.pop();
             }
             InlineKind::Html(html) => {
                 self.tokens.push(MdToken::Html);
-                self.push_text(html);
+                self.push_text(html, &inline.range);
                 self.tokens.pop();
             }
-            InlineKind::SoftBreak => self.push_text(" "),
-            InlineKind::HardBreak => self.push_text("\n"),
+            // A soft break shows as a space: not exact (the source has a
+            // line break).
+            InlineKind::SoftBreak => self.push_text(" ", &inline.range),
+            InlineKind::HardBreak => self.push_text("\n", &inline.range),
             InlineKind::Emphasis => self.styled(MdToken::Emphasis, &inline.children),
             InlineKind::Strong => self.styled(MdToken::Strong, &inline.children),
             InlineKind::Strikethrough => self.styled(MdToken::Strikethrough, &inline.children),
@@ -633,7 +813,7 @@ impl<'a, 'b> TextBuilder<'a, 'b> {
                 let alt = alt_text(inline);
                 if self.images_as_text {
                     self.tokens.push(MdToken::ImageAlt);
-                    self.push_text(&alt);
+                    self.push_text(&alt, &inline.range);
                     self.tokens.pop();
                     return;
                 }
@@ -648,7 +828,7 @@ impl<'a, 'b> TextBuilder<'a, 'b> {
             InlineKind::FootnoteRef(label) => {
                 self.start_link(LinkTarget::Footnote(label.clone()));
                 self.tokens.push(MdToken::Footnote);
-                self.push_text(&format!("[{label}]"));
+                self.push_text(&format!("[{label}]"), &inline.range);
                 self.tokens.pop();
                 self.end_link();
             }
@@ -731,8 +911,18 @@ fn trim_breaks(mut text: RichText) -> Option<RichText> {
             })
         })
         .collect();
+    text.source = text
+        .source
+        .iter()
+        .filter_map(|run| run.clip(&(start..end)))
+        .collect();
     text.text = text.text[start..end].to_owned();
     Some(text)
+}
+
+/// Cut the runs of a text that was cut to its first `len` bytes.
+fn clip_runs(runs: &mut Vec<SourceRun>, len: usize) {
+    *runs = runs.iter().filter_map(|run| run.clip(&(0..len))).collect();
 }
 
 /// The alt text of an image: the plain text of its children.

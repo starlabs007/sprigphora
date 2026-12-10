@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, App, ClipboardItem, ElementId, FontWeight, HighlightStyle, Hsla,
     InteractiveElement as _, InteractiveText, IntoElement, ParentElement as _, Pixels,
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText,
-    WeakEntity, Window, div, img, prelude::FluentBuilder as _, px, relative,
+    WeakEntity, Window, canvas, div, img, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, h_flex, highlighter::HighlightTheme, tooltip::Tooltip, v_flex,
@@ -21,7 +21,9 @@ use sprig_theme::{MdToken, Theme};
 
 use super::{
     PreviewView, ViewImages,
+    marks::{FindMarks, MarkStyles, RevealCell, RevealPoint, merge},
     model::{ImageRef, ImageSource, LinkTarget, ListItem, Marker, Node, RichText, Segment},
+    text::table_columns,
 };
 use crate::{
     assets::icons,
@@ -113,15 +115,35 @@ pub(super) struct Ctx {
     item_ix: usize,
     /// Counts the ids of text elements in one list item.
     next_id: u64,
+    /// The find marks (E-8), if the find bar searches this preview.
+    find: Option<Rc<FindMarks>>,
+    mark_styles: MarkStyles,
+    /// Set while the view waits to scroll to the current match: the
+    /// renderer writes where the match is.
+    reveal: Option<RevealCell>,
+    /// Counts the pieces of one list item, in the order of
+    /// [`super::text::for_each_piece`].
+    next_piece: usize,
+}
+
+/// The text runs of one piece: its own style runs, then the find marks on
+/// top.
+struct PieceRuns {
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    /// The bytes of the current match in the piece, if it is in it.
+    current: Option<Range<usize>>,
 }
 
 impl Ctx {
+    #[allow(clippy::too_many_arguments)] // The values of one frame, from one call site.
     pub(super) fn new(
         view: WeakEntity<PreviewView>,
         front_matter_open: bool,
         zoom: Zoom,
         code_pending: Pending,
         images: Rc<RefCell<ViewImages>>,
+        find: Option<Rc<FindMarks>>,
+        reveal: Option<RevealCell>,
         cx: &App,
     ) -> Self {
         let settings = SettingsStore::global(cx);
@@ -145,7 +167,72 @@ impl Ctx {
             block_remote_images: settings.settings().preview.block_remote_images,
             item_ix: 0,
             next_id: 0,
+            find,
+            mark_styles: MarkStyles::new(ui.warning, ui.background),
+            reveal,
+            next_piece: 0,
         }
+    }
+
+    /// The next piece of the item, with the text `text`: `runs` (in order,
+    /// with no overlap) with the find marks of the piece on top.
+    fn piece(&mut self, text: &str, runs: &[(Range<usize>, HighlightStyle)]) -> PieceRuns {
+        let n = self.next_piece;
+        self.next_piece += 1;
+        let marks = self.find.as_ref().and_then(|find| {
+            let range = find.text.piece_range(self.item_ix, n)?;
+            debug_assert_eq!(
+                range.len(),
+                text.len(),
+                "piece {n} of item {} is not the piece of the text model",
+                self.item_ix
+            );
+            Some(find.for_piece(&range, self.mark_styles))
+        });
+        match marks {
+            Some((marks, current)) => PieceRuns {
+                highlights: merge(runs, &marks),
+                current,
+            },
+            None => PieceRuns {
+                highlights: runs.to_vec(),
+                current: None,
+            },
+        }
+    }
+
+    /// `element`, the text `layout` of a piece. If the view waits to
+    /// scroll to the current match and it is at `current` in the piece,
+    /// an empty element after it writes where the match is: its prepaint
+    /// runs after the text has its place.
+    fn with_reveal(
+        &self,
+        element: AnyElement,
+        layout: gpui::TextLayout,
+        current: Option<Range<usize>>,
+    ) -> AnyElement {
+        let (Some(cell), Some(current)) = (self.reveal.clone(), current) else {
+            return element;
+        };
+        div()
+            .relative()
+            .child(element)
+            .child(
+                canvas(
+                    move |_, _, _| {
+                        if let Some(point) = layout.position_for_index(current.start) {
+                            cell.set(Some(RevealPoint {
+                                y: point.y,
+                                line_height: layout.line_height(),
+                            }));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_0(),
+            )
+            .into_any_element()
     }
 
     fn em(&self, em: f32) -> Pixels {
@@ -187,6 +274,7 @@ impl Ctx {
         cx: &mut App,
     ) -> AnyElement {
         self.next_id = 0;
+        self.next_piece = 0;
         self.item_ix = ix;
         let content = self.node(node, window, cx);
         let pad_y = px(layout::PREVIEW_PADDING_Y);
@@ -219,14 +307,14 @@ impl Ctx {
 
     fn node(&mut self, node: &Node, window: &mut Window, cx: &mut App) -> AnyElement {
         match node {
-            Node::FrontMatter { kind, text } => self.front_matter(*kind, text),
+            Node::FrontMatter { kind, text, .. } => self.front_matter(*kind, text),
             Node::Heading { level, text } => self.heading(*level, text),
             Node::Paragraph(segments) => self.paragraph(segments, cx),
-            Node::Code { lang, code } => self.code(lang.as_deref(), code, cx),
+            Node::Code { lang, code, .. } => self.code(lang.as_deref(), code, cx),
             Node::List(items) => self.list(items, window, cx),
             Node::Quote { alert, children } => self.quote(*alert, children, window, cx),
             Node::Table { align, head, rows } => self.table(align, head, rows),
-            Node::Html(html) => self.html(html),
+            Node::Html { html, .. } => self.html(html),
             Node::FootnoteDef { label, children } => self.footnote(label, children, window, cx),
             Node::Rule => div()
                 .w_full()
@@ -280,22 +368,40 @@ impl Ctx {
         {
             highlights.push((at..text.text.len(), style));
         }
+        let PieceRuns {
+            highlights,
+            current,
+        } = self.piece(&text.text, &highlights);
         let styled = StyledText::new(SharedString::from(text.text.clone()))
             .with_highlights(highlights)
             .with_font_family_overrides(fonts);
+        let layout = styled.layout().clone();
         if text.links.is_empty() {
-            return styled.into_any_element();
+            return self.with_reveal(styled.into_any_element(), layout, current);
         }
         let ranges = text.links.iter().map(|l| l.range.clone()).collect();
         let targets: Vec<LinkTarget> = text.links.iter().map(|l| l.target.clone()).collect();
         let view = self.view.clone();
-        InteractiveText::new(self.id("text"), styled)
+        let element = InteractiveText::new(self.id("text"), styled)
             .on_click(ranges, move |ix, window, cx| {
                 if let Some(target) = targets.get(ix) {
                     follow_on_command_click(&view, target, window, cx);
                 }
             })
-            .into_any_element()
+            .into_any_element();
+        self.with_reveal(element, layout, current)
+    }
+
+    /// Plain text of one piece, with the find marks.
+    fn plain_piece(&mut self, text: &str) -> AnyElement {
+        let PieceRuns {
+            highlights,
+            current,
+        } = self.piece(text, &[]);
+        let styled =
+            StyledText::new(SharedString::from(text.to_owned())).with_highlights(highlights);
+        let layout = styled.layout().clone();
+        self.with_reveal(styled.into_any_element(), layout, current)
     }
 
     fn heading(&mut self, level: u8, text: &RichText) -> AnyElement {
@@ -442,6 +548,7 @@ impl Ctx {
     /// the side, as on GitHub.
     fn source_box(&mut self, text: &str, token: MdToken) -> AnyElement {
         let id = self.id("source");
+        let content = self.plain_piece(text);
         self.code_box()
             .text_color(self.token_fg(token))
             .child(
@@ -450,7 +557,7 @@ impl Ctx {
                     .w_full()
                     .overflow_x_scroll()
                     .whitespace_nowrap()
-                    .child(SharedString::from(text.to_owned())),
+                    .child(content),
             )
             .into_any_element()
     }
@@ -465,11 +572,17 @@ impl Ctx {
         let runs = lang
             .and_then(code::fence_language)
             .and_then(|language| self.code_runs(language, code, cx));
-        let text = SharedString::from(code.to_owned());
-        let styled = match runs {
-            Some(runs) => StyledText::new(text).with_highlights(runs.iter().cloned()),
-            None => StyledText::new(text),
-        };
+        let runs: Vec<(Range<usize>, HighlightStyle)> = runs
+            .map(|runs| runs.iter().cloned().collect())
+            .unwrap_or_default();
+        let PieceRuns {
+            highlights,
+            current,
+        } = self.piece(code, &runs);
+        let styled =
+            StyledText::new(SharedString::from(code.to_owned())).with_highlights(highlights);
+        let layout = styled.layout().clone();
+        let styled = self.with_reveal(styled.into_any_element(), layout, current);
         let copied = code.to_owned();
         let copy = div()
             .id(copy_id)
@@ -561,6 +674,9 @@ impl Ctx {
             FrontMatterKind::Toml => strings::FRONT_MATTER_TOML,
         };
         let color = self.token_fg(MdToken::FrontMatter);
+        // A piece also when it is collapsed: the pieces after it keep
+        // their numbers.
+        let content = self.plain_piece(text.trim_end_matches('\n'));
         let view = self.view.clone();
         let header = h_flex()
             .id("front-matter-header")
@@ -586,11 +702,7 @@ impl Ctx {
             .gap(self.em(LIST_ITEM_GAP_EM))
             .child(header)
             .when(open, |this| {
-                this.child(
-                    div()
-                        .text_color(color)
-                        .child(SharedString::from(text.trim_end_matches('\n').to_owned())),
-                )
+                this.child(div().text_color(color).child(content))
             })
             .into_any_element()
     }
@@ -703,7 +815,7 @@ impl Ctx {
     }
 
     fn table(&mut self, align: &[Align], head: &[RichText], rows: &[Vec<RichText>]) -> AnyElement {
-        let columns = align.len().max(1);
+        let columns = table_columns(align.len());
         let border = px(layout::PREVIEW_BORDER_WIDTH);
         // A grid has at most `u16::MAX` columns; GFM tables have far fewer.
         let mut grid = div()

@@ -1,18 +1,25 @@
 //! Open a search result at its match (issue #107, S-4, TDD §13.2 flow 8):
 //! the tab keeps its mode, the editor selects the match, each pane that
 //! shows scrolls to it, the focus goes to the tab, and the find bar shows
-//! the query with its matches marked (editor only), so ⌘G goes on with the
-//! same query. No test writes to disk (F-11).
+//! the query with its matches marked, so ⌘G goes on with the same query.
+//! In Read mode the bar searches the preview, and the clicked match is
+//! the current one and in view (V1.0-06 #81). No test writes to disk
+//! (F-11).
 
 use std::ops::Range;
 
 use gpui::{Focusable as _, TestAppContext, VisualTestContext};
 use gpui_kit::Entity;
 use sprig_ui::{
-    DocumentView, ViewMode, document_view::MATCH_CONTEXT_LINES, search_panel::ResultRow,
+    DocumentView, ViewMode,
+    document_view::{MATCH_CONTEXT_LINES, PARSE_DEBOUNCE},
+    search_panel::ResultRow,
 };
 
-use crate::search_flow_tests::{Flow, disk_of, open_with};
+use crate::{
+    preview_find_tests::{draw_frames, preview_match_in_view},
+    search_flow_tests::{Flow, disk_of, open_with, open_with_settings},
+};
 
 /// The line of the first "needle" in [`long_text`], from 1.
 const MATCH_LINE: usize = 121;
@@ -188,6 +195,39 @@ fn bar_state(
     })
 }
 
+/// Whether the find bar of `document` searches the preview.
+fn searches_preview(document: &Entity<DocumentView>, cx: &TestAppContext) -> bool {
+    cx.read(|cx| {
+        document
+            .read(cx)
+            .find_bar()
+            .is_some_and(|bar| bar.read(cx).searches_preview())
+    })
+}
+
+/// The "needle" matches in the text that the preview of `document` shows.
+fn preview_needles(document: &Entity<DocumentView>, cx: &TestAppContext) -> Vec<Range<usize>> {
+    cx.read(|cx| {
+        let text = document.read(cx).preview().read(cx).find_text();
+        text.text()
+            .match_indices("needle")
+            .map(|(at, found)| at..at + found.len())
+            .collect()
+    })
+}
+
+/// Whether the block at the top of the preview starts at most a few lines
+/// before `line` (from 1): the view keeps context lines above the match.
+fn near_preview_top(document: &Entity<DocumentView>, line: usize, cx: &TestAppContext) -> bool {
+    cx.read(|cx| {
+        let preview = document.read(cx).preview().read(cx);
+        let top = &preview.document().items[preview.scroll_top().item_ix].lines;
+        let line = u32::try_from(line - 1).unwrap();
+        let context = MATCH_CONTEXT_LINES as u32 * 2;
+        top.start <= line && line <= top.start + context
+    })
+}
+
 /// Both "needle" matches of [`long_text`].
 fn needle_matches(text: &str) -> Vec<Range<usize>> {
     [MATCH_LINE, SECOND_MATCH_LINE]
@@ -220,12 +260,31 @@ fn check_open_in_mode(mode: ViewMode, cx: &mut TestAppContext) {
             bar_state(&document, cx),
             Some(("needle".into(), needle_matches(&long), Some(0)))
         );
+        if mode.shows_preview() {
+            assert!(preview_top_holds(&document, MATCH_LINE, cx));
+            // The preview marks the editor matches; the clicked one is
+            // current (owner, PR #167).
+            draw_frames(flow.handle, cx);
+            let marks = cx.read(|cx| {
+                let preview = document.read(cx).preview().read(cx);
+                preview
+                    .find_marks()
+                    .map(|marks| (marks.matches.to_vec(), marks.current))
+            });
+            assert_eq!(marks, Some((preview_needles(&document, cx), Some(0))));
+        }
     } else {
         assert!(flow.preview_focused(&document, cx), "#107 Q1");
-        assert_eq!(bar_state(&document, cx), None, "editor only");
-    }
-    if mode.shows_preview() {
-        assert!(preview_top_holds(&document, MATCH_LINE, cx));
+        // The preview bar marks the matches of the shown text; the clicked
+        // one is current and in view (V1.0-06).
+        draw_frames(flow.handle, cx);
+        assert!(searches_preview(&document, cx));
+        assert_eq!(
+            bar_state(&document, cx),
+            Some(("needle".into(), preview_needles(&document, cx), Some(0)))
+        );
+        assert!(preview_match_in_view(flow.handle, &document, cx));
+        assert!(near_preview_top(&document, MATCH_LINE, cx));
     }
     assert_eq!(disk_of(&flow.root, &files), before, "F-11");
 }
@@ -250,6 +309,70 @@ fn a_result_opens_at_the_match_in_source_mode(cx: &mut TestAppContext) {
     check_open_in_mode(ViewMode::Source, cx);
 }
 
+/// The item at the top of the preview of `document`.
+fn preview_top_item(document: &Entity<DocumentView>, cx: &TestAppContext) -> usize {
+    cx.read(|cx| document.read(cx).preview().read(cx).scroll_top().item_ix)
+}
+
+#[gpui::test]
+fn with_scroll_sync_off_a_result_keeps_the_preview_place(cx: &mut TestAppContext) {
+    // Owner, PR #167: in a split mode with scroll sync off, a result in a
+    // file that shows moves the editor; the preview only marks the match,
+    // as for find.
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let document = flow.open_tab("long.md", ViewMode::SplitVertical, cx);
+    document.update(cx, |document, cx| document.set_scroll_sync(false, cx));
+    flow.draw(cx);
+    let before = preview_top_item(&document, cx);
+    flow.search("needle", cx);
+    flow.open_result("long.md", cx);
+    draw_frames(flow.handle, cx);
+
+    assert_eq!(selection(&document, cx), match_selection(&long));
+    let top = (MATCH_LINE - 1) as f64 - MATCH_CONTEXT_LINES;
+    assert_eq!(editor_top_row(&document, cx), top as usize);
+    assert_eq!(preview_top_item(&document, cx), before, "the preview stays");
+    let marks = cx.read(|cx| {
+        let preview = document.read(cx).preview().read(cx);
+        preview
+            .find_marks()
+            .map(|marks| (marks.matches.to_vec(), marks.current))
+    });
+    assert_eq!(marks, Some((preview_needles(&document, cx), Some(0))));
+    assert!(
+        !cx.read(|cx| document.read(cx).scroll_sync()),
+        "sync stays off"
+    );
+}
+
+#[gpui::test]
+fn with_scroll_sync_off_a_result_in_a_new_tab_moves_both_panes(cx: &mut TestAppContext) {
+    // A new tab has no preview place to keep: both panes go to the match.
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with_settings(
+        &files,
+        Some(
+            r#"{ "view": { "default_mode": "split_vertical" }, "editor": { "scroll_sync": false } }"#,
+        ),
+        cx,
+    );
+    flow.search("needle", cx);
+    flow.open_result("long.md", cx);
+    draw_frames(flow.handle, cx);
+    let document = flow.active(cx);
+    assert_eq!(
+        cx.read(|cx| document.read(cx).mode()),
+        ViewMode::SplitVertical
+    );
+    assert!(!cx.read(|cx| document.read(cx).scroll_sync()));
+    let top = (MATCH_LINE - 1) as f64 - MATCH_CONTEXT_LINES;
+    assert_eq!(editor_top_row(&document, cx), top as usize);
+    assert!(preview_top_holds(&document, MATCH_LINE, cx));
+}
+
 #[gpui::test]
 fn a_result_opens_a_new_tab_at_the_match(cx: &mut TestAppContext) {
     let long = long_text();
@@ -260,10 +383,10 @@ fn a_result_opens_a_new_tab_at_the_match(cx: &mut TestAppContext) {
     assert_eq!(flow.tab_names(cx), ["long.md"]);
     let document = flow.active(cx);
     assert_eq!(selection(&document, cx), match_selection(&long));
-    let mode = cx.read(|cx| document.read(cx).mode());
-    if mode.shows_preview() {
-        assert!(preview_top_holds(&document, MATCH_LINE, cx));
-    }
+    // A new tab is in Read mode: the preview scrolls to the current match,
+    // with context lines above it.
+    assert_eq!(cx.read(|cx| document.read(cx).mode()), ViewMode::Read);
+    assert!(near_preview_top(&document, MATCH_LINE, cx));
     // The selection shows in the editor when the mode changes.
     document.update_in(
         &mut VisualTestContext::from_window(flow.handle, cx),
@@ -387,4 +510,84 @@ fn an_open_find_bar_gets_the_query_of_the_result(cx: &mut TestAppContext) {
     );
     assert_eq!(selection(&document, cx), match_selection(&long));
     assert!(flow.editor_focused(&document, cx), "not the find field");
+}
+
+#[gpui::test]
+fn an_out_of_date_result_in_read_mode_has_no_current_match(cx: &mut TestAppContext) {
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let before = disk_of(&flow.root, &files);
+    let document = flow.open_tab("long.md", ViewMode::Source, cx);
+    flow.search("needle", cx);
+
+    // Change the first "needle" to "noodle" after the search, then go to
+    // Read mode; the preview gets the new text after the parse.
+    let (start, end) = match_selection(&long);
+    let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+    editor.update_in(
+        &mut VisualTestContext::from_window(flow.handle, cx),
+        |editor, window, cx| {
+            editor.set_selected_range(start..end, cx);
+            editor.focus(window, cx);
+        },
+    );
+    flow.type_text("noodle", cx);
+    cx.executor().advance_clock(PARSE_DEBOUNCE);
+    document.update_in(
+        &mut VisualTestContext::from_window(flow.handle, cx),
+        |document, window, cx| document.set_mode(ViewMode::Read, window, cx),
+    );
+    flow.draw(cx);
+
+    flow.open_result("long.md", cx);
+    draw_frames(flow.handle, cx);
+    assert_eq!(cx.read(|cx| document.read(cx).mode()), ViewMode::Read);
+    assert!(searches_preview(&document, cx));
+    // The match that is left is marked, but it is not current.
+    let left = preview_needles(&document, cx);
+    assert_eq!(left.len(), 1);
+    assert_eq!(
+        bar_state(&document, cx),
+        Some(("needle".into(), left, None))
+    );
+    // The preview is at the block of the line.
+    assert!(preview_top_holds(&document, MATCH_LINE, cx));
+
+    // ⌘G goes to the next match: the second "needle".
+    flow.keys("cmd-g", cx);
+    draw_frames(flow.handle, cx);
+    assert_eq!(bar_state(&document, cx).unwrap().2, Some(0));
+    assert!(preview_match_in_view(flow.handle, &document, cx));
+    assert!(near_preview_top(&document, SECOND_MATCH_LINE, cx));
+    assert_eq!(disk_of(&flow.root, &files), before, "F-11");
+}
+
+#[gpui::test]
+fn a_result_far_into_a_long_block_is_in_view_in_read_mode(cx: &mut TestAppContext) {
+    // One paragraph of 300 lines (hard breaks), "needle" on line 250.
+    let long: String = (0..300)
+        .map(|n| {
+            if n == 250 {
+                format!("Line {n} has a needle.\\\n")
+            } else {
+                format!("Line {n} is plain.\\\n")
+            }
+        })
+        .chain(std::iter::once("End.\n".to_owned()))
+        .collect();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let document = flow.open_tab("long.md", ViewMode::Read, cx);
+    flow.search("needle", cx);
+    flow.open_result("long.md", cx);
+    draw_frames(flow.handle, cx);
+    assert_eq!(bar_state(&document, cx).unwrap().2, Some(0));
+    assert!(preview_match_in_view(flow.handle, &document, cx));
+    let top = cx.read(|cx| document.read(cx).preview().read(cx).scroll_top());
+    assert_eq!(top.item_ix, 0, "one block");
+    assert!(
+        top.offset_in_item > gpui::px(0.),
+        "into the block, not its top"
+    );
 }
