@@ -40,6 +40,9 @@ icon_assets!(
         GitCompare,
         // Move to Trash button of an untracked file in the Git panel (#148).
         Trash,
+        // Branch picker: the Create row and a remote branch (G-16, #150).
+        GitBranchPlus,
+        Cloud,
     ]
 );
 
@@ -126,9 +129,19 @@ pub mod icons {
     pub const GIT_DISCARD: IconName = IconName::Undo2;
     /// Git panel: Move to Trash of an untracked file.
     pub const GIT_TRASH: IconName = IconName::Trash;
+    /// Branch picker: a local branch and a detached `HEAD` (G-16, #150).
+    pub const BRANCH_LOCAL: IconName = IconName::GitBranch;
+    /// Branch picker: a remote-tracking branch.
+    pub const BRANCH_REMOTE: IconName = IconName::Cloud;
+    /// Branch picker: the Create row.
+    pub const BRANCH_CREATE: IconName = IconName::GitBranchPlus;
+    /// Branch picker: the delete button of a row.
+    pub const BRANCH_DELETE: IconName = IconName::Trash;
+    /// Branch picker: the mark of the current branch.
+    pub const BRANCH_CURRENT: IconName = IconName::Check;
 
     /// All of them, for the test.
-    pub const ALL: [IconName; 38] = [
+    pub const ALL: [IconName; 43] = [
         ALERT_NOTE,
         ALERT_TIP,
         ALERT_IMPORTANT,
@@ -167,6 +180,11 @@ pub mod icons {
         GIT_UNSTAGE,
         GIT_DISCARD,
         GIT_TRASH,
+        BRANCH_LOCAL,
+        BRANCH_REMOTE,
+        BRANCH_CREATE,
+        BRANCH_DELETE,
+        BRANCH_CURRENT,
     ];
 }
 

@@ -208,6 +208,18 @@ Real git, hooks, signing, real keys and the real menu bar only: the rest is in `
 | 10.11 | Type a summary and a description in the box (do not commit). Quit the app (⌘Q) and start it again. Open the Git panel. | The fields show the same summary and description. "Amend last commit" is off. |
 | 10.12 | Open the Git menu. Use Git ▸ Amend Last Commit, then open the Git menu again. Use Git ▸ Amend Last Commit again. | Commit and Amend Last Commit are after Discard Changes…, after a separator. The first use shows the Git panel, checks "Amend last commit", puts the last commit's message in the fields and the focus in Summary; the menu item has a checkmark. The second use takes the checkmark away and gives the draft back. |
 
+### Branches (G-16, #150)
+
+Real git, real keys, the real menu bar and remotes only: the rest is in `sprigphora/src/branch_flow_tests.rs`.
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 10.13 | Open the Git menu. Press Esc, then press ⌃⇧B. | Switch Branch… (⌃⇧B) is the last item, after a separator. ⌃⇧B shows the branch picker under the title bar with the focus in its field; the current branch is the first row with "current" and a checkmark. |
+| 10.14 | In a real repo with a second branch `other` whose version of `a.md` is different, open `a.md` and `b.md` in tabs; type some text in `b.md` (do not save). Click the branch in the status bar and choose `other`. Look at the status bar, the Git panel and the two tabs. | The status bar and the Git panel show `other`. The `a.md` tab shows the text of `other`. The `b.md` tab keeps your text and shows the disk bar if `other` changed `b.md`. `git status` in Terminal shows no change that the app made. |
+| 10.15 | Change and save `a.md` (do not commit). Switch to the other branch. | An alert "Could not switch the branch." with "Commit or discard them first." and git's text that names `a.md`. The status bar still shows the old branch. |
+| 10.16 | In the picker, type `try-it` and press ⏎. Make a commit on `try-it`, then switch back to the first branch. In the picker, select `try-it` and click its trash button; click Delete. | ⏎ creates `try-it` and switches to it. The delete shows "Delete the branch “try-it”?", then a second alert "The branch “try-it” is not merged." with git's text; Delete Anyway deletes it, and the picker stays open without `try-it`. `git branch` in Terminal agrees. |
+| 10.17 | In a clone with a remote branch that has no local branch (for example `origin/feature`), open the picker and choose it. Run `git branch -vv` in Terminal. | The remote row has a cloud icon and "remote". After the switch, a local `feature` branch tracks `origin/feature`, and its remote row is no longer in the picker. |
+
 ## Before release
 
 | # | Check |

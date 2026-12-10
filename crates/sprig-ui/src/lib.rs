@@ -6,6 +6,7 @@
 
 pub mod actions;
 pub mod assets;
+pub mod branch_picker;
 pub mod code;
 pub mod code_highlighter;
 #[cfg(test)]
@@ -38,6 +39,7 @@ mod workspace_view;
 pub mod zoom;
 
 pub use assets::SprigAssets;
+pub use branch_picker::{BranchPicker, BranchPickerEvent, BranchRow, BranchRowKind};
 pub use commit_box::{CommitBlock, CommitBox, CommitBoxEvent, CommitDraft, CommitTarget};
 pub use diff_view::{DiffContent, DiffModel, DiffView, DiffViewEvent};
 pub use document_view::{

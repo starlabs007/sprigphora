@@ -852,6 +852,67 @@ pub const GIT_HINT_NOTHING_TO_AMEND: &str = "The repository has no commit to ame
 /// `commit.cleanup = strip`).
 pub const GIT_HINT_EMPTY_MESSAGE: &str = "Git found the commit message empty.";
 
+// Branch picker (G-16, #150).
+
+/// Git menu: show the branch picker (⌃⇧B).
+pub const MENU_SWITCH_BRANCH: &str = "Switch Branch\u{2026}";
+/// Placeholder of the field of the branch picker.
+pub const BRANCH_PICKER_PLACEHOLDER: &str = "Switch to a branch, or type a name to create one";
+/// Branch picker: the list is not loaded yet.
+pub const BRANCH_PICKER_LOADING: &str = "Loading branches\u{2026}";
+/// Branch picker: the repository has no branch (no commit yet).
+pub const BRANCH_PICKER_NO_BRANCHES: &str = "No branches";
+/// Branch picker: no branch name contains the filter text, and it is the
+/// name of a branch already (so there is no Create row either).
+pub const BRANCH_PICKER_NO_MATCHES: &str = "No matching branches";
+/// Branch picker: the list could not be read.
+pub const BRANCH_PICKER_LOAD_FAILED: &str = "Could not read the branches.";
+/// Branch picker: the label after the current branch.
+pub const BRANCH_CURRENT: &str = "current";
+/// Branch picker: the label after a remote-tracking branch.
+pub const BRANCH_REMOTE: &str = "remote";
+/// Branch picker: the label of a detached `HEAD` row (its name is the
+/// short commit id).
+pub const BRANCH_DETACHED: &str = "detached HEAD";
+/// Branch picker: the row that makes a new branch at `HEAD`.
+pub fn branch_create(name: &str) -> String {
+    format!("Create branch \u{201C}{name}\u{201D}")
+}
+/// Branch picker: tooltip and VoiceOver label of the delete button.
+pub const BRANCH_DELETE: &str = "Delete Branch";
+/// Alert: delete a branch (G-16).
+pub fn branch_delete_confirm(name: &str) -> String {
+    format!("Delete the branch \u{201C}{name}\u{201D}?")
+}
+/// Alert detail of a delete.
+pub const BRANCH_DELETE_DETAIL: &str =
+    "Git deletes the branch only if its commits are in the current branch or in its upstream.";
+/// The button that deletes the branch.
+pub const BRANCH_DELETE_BUTTON: &str = "Delete";
+/// Alert: git refused to delete a branch that is not merged.
+pub fn branch_not_merged(name: &str) -> String {
+    format!("The branch \u{201C}{name}\u{201D} is not merged.")
+}
+/// Alert detail of a branch that is not merged: then git's text.
+pub const BRANCH_NOT_MERGED_DETAIL: &str =
+    "If you delete it, the commits that are only on this branch can be lost.";
+/// The button that deletes a branch that is not merged (`git branch -D`).
+pub const BRANCH_DELETE_ANYWAY: &str = "Delete Anyway";
+/// Title of the alert when a switch fails.
+pub const BRANCH_SWITCH_FAILED: &str = "Could not switch the branch.";
+/// Title of the alert when a create fails.
+pub const BRANCH_CREATE_FAILED: &str = "Could not create the branch.";
+/// Title of the alert when a delete fails.
+pub const BRANCH_DELETE_FAILED: &str = "Could not delete the branch.";
+/// Hint: local changes stop the switch. There is no stash in v1.0 (G-20).
+pub const GIT_HINT_LOCAL_CHANGES: &str =
+    "Your changes to some files would be lost. Commit or discard them first.";
+/// Hint: a branch with that name exists.
+pub const GIT_HINT_BRANCH_EXISTS: &str = "A branch with this name exists already.";
+/// Hint: git does not accept the name.
+pub const GIT_HINT_INVALID_NAME: &str =
+    "Git does not accept this branch name. A name cannot have spaces or some other characters.";
+
 // Diff view (G-7, G-8, G-10).
 
 /// Diff view: the file in the `HEAD` commit.
@@ -952,8 +1013,8 @@ pub fn git_behind(count: u32) -> String {
 /// Tooltip of the branch in the status bar.
 pub fn git_branch_tooltip(upstream: Option<&str>) -> String {
     match upstream {
-        Some(upstream) => format!("Git branch (upstream {upstream})"),
-        None => "Git branch (no upstream)".to_owned(),
+        Some(upstream) => format!("Git branch (upstream {upstream}). Click to switch branches."),
+        None => "Git branch (no upstream). Click to switch branches.".to_owned(),
     }
 }
 

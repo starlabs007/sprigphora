@@ -23,6 +23,7 @@ use gpui_component::{
 };
 
 use gpui_kit::assets::IconName;
+use sprig_git::{BranchStatus, GitBackend, GitError, Head, Refusal, RepoId};
 use sprig_settings::{DiffLayout, ModeSwitch};
 use sprig_workspace::{
     ClosedTabs, DiffTarget, FsEvent, Tab, TabId, TabSession, WindowFrame, WindowSession, Workspace,
@@ -35,10 +36,11 @@ use crate::{
         DiscardChanges, Find, FindAndReplace, FindNext, FindPrevious, NewFile, NextTab, OpenFolder,
         OpenPaths, OpenSettings, PreviousTab, QuickOpen, RefreshPreview, ReopenClosedTab,
         ResetZoom, Save, SaveAs, SearchWorkspace, ShowGitPanel, StageFile, SwapSplitSides,
-        ToggleDiffLayout, ToggleFrameRate, ToggleScrollSync, ToggleSidebar, UnstageFile, ZoomIn,
-        ZoomOut,
+        SwitchBranch, ToggleDiffLayout, ToggleFrameRate, ToggleScrollSync, ToggleSidebar,
+        UnstageFile, ZoomIn, ZoomOut,
     },
     assets::icons,
+    branch_picker::{BranchPicker, BranchPickerEvent},
     diff_view::{self, BufferText, DiffView, DiffViewEvent},
     document_view::{
         DocumentEvent, DocumentView, MatchTarget, OtherTabCheck, ViewMode, ViewState,
@@ -47,9 +49,9 @@ use crate::{
     file_tree::{FileTreeEvent, FileTreeView},
     find_bar::FindMemory,
     frame_rate::{self, FrameRate},
-    git_actions::{ActionError, FileAction, FileActionKind},
+    git_actions::{ActionError, FileAction, FileActionKind, error_detail},
     git_panel::{GitPanel, GitPanelEvent},
-    git_store::{GitGroup, GitStore, GitStoreEvent, branch_status_text},
+    git_store::{GitGroup, GitStore, GitStoreEvent, branch_name_text, branch_status_text},
     layout,
     preview::PreviewView,
     quick_open::{FileIndexModel, QuickOpenEvent, QuickOpenView},
@@ -202,6 +204,9 @@ pub struct WorkspaceView {
     file_index: Option<Entity<FileIndexModel>>,
     /// The Quick Open panel, while it shows.
     quick_open: Option<Entity<QuickOpenView>>,
+    /// The branch picker (#150), while it shows. It and Quick Open do not
+    /// show at the same time.
+    branch_picker: Option<Entity<BranchPicker>>,
     /// The Search panel (M2-02), while a folder is open. It lives as long
     /// as the window, so its query and results stay when another panel
     /// shows.
@@ -388,6 +393,7 @@ impl WorkspaceView {
             file_tree: None,
             file_index: None,
             quick_open: None,
+            branch_picker: None,
             search_panel: None,
             git_panel,
             documents: HashMap::new(),
@@ -518,6 +524,11 @@ impl WorkspaceView {
     /// The Quick Open panel, while it shows.
     pub fn quick_open_panel(&self) -> Option<&Entity<QuickOpenView>> {
         self.quick_open.as_ref()
+    }
+
+    /// The branch picker, while it shows (#150).
+    pub fn branch_picker(&self) -> Option<&Entity<BranchPicker>> {
+        self.branch_picker.as_ref()
     }
 
     /// The Search panel, while a folder is open (also when another panel
@@ -788,6 +799,224 @@ impl WorkspaceView {
         let commit_box = self.git_panel.read(cx).commit_box().clone();
         commit_box.update(cx, |commit_box, cx| commit_box.toggle_amend(window, cx));
         self.focus_commit_box(window, cx);
+    }
+
+    /// Git ▸ Switch Branch… (⌃⇧B, G-16, #150): show the branch picker.
+    fn switch_branch(&mut self, _: &SwitchBranch, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_branch_picker(window, cx);
+    }
+
+    /// Show the branch picker of the repository of the status bar branch
+    /// (#150), or focus its field if it shows. Quick Open closes: one
+    /// panel shows at a time.
+    pub fn open_branch_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(picker) = &self.branch_picker {
+            picker.update(cx, |picker, cx| picker.focus(window, cx));
+            return;
+        }
+        let path = self.status_path(cx);
+        let Some((repo, detached)) =
+            self.git
+                .read(cx)
+                .branch_repo(path.as_deref())
+                .map(|(repo, branch)| {
+                    let detached =
+                        (branch.head == Head::Detached).then(|| branch_name_text(branch));
+                    (repo.clone(), detached)
+                })
+        else {
+            return;
+        };
+        self.quick_open = None;
+        let picker = cx.new(|cx| BranchPicker::new(repo, detached, window, cx));
+        cx.subscribe_in(&picker, window, Self::on_branch_picker_event)
+            .detach();
+        self.branch_picker = Some(picker);
+        cx.notify();
+    }
+
+    /// Close the branch picker; the active tab gets the focus again.
+    fn close_branch_picker(&mut self, cx: &mut Context<Self>) {
+        if self.branch_picker.take().is_some() {
+            self.focus_active = true;
+            cx.notify();
+        }
+    }
+
+    /// Switch and create close the picker and run in the write queue of
+    /// the repository. The app changes no buffer and writes no file
+    /// (F-11): git changes the files, then the watcher reloads the clean
+    /// tabs, and a tab with unsaved changes shows the disk bar (F-5, #150
+    /// OQ-2). A delete asks first and keeps the picker open.
+    fn on_branch_picker_event(
+        &mut self,
+        picker: &Entity<BranchPicker>,
+        event: &BranchPickerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = picker.read(cx).repo().clone();
+        match event {
+            BranchPickerEvent::Close => self.close_branch_picker(cx),
+            BranchPickerEvent::Switch { name, kind } => {
+                self.close_branch_picker(cx);
+                let (name, kind) = (name.clone(), *kind);
+                let target = repo.clone();
+                self.run_branch_write(
+                    &repo,
+                    strings::BRANCH_SWITCH_FAILED,
+                    move |git| git.switch_branch(&target, &name, kind),
+                    window,
+                    cx,
+                );
+            }
+            BranchPickerEvent::Create(name) => {
+                self.close_branch_picker(cx);
+                let name = name.clone();
+                let target = repo.clone();
+                self.run_branch_write(
+                    &repo,
+                    strings::BRANCH_CREATE_FAILED,
+                    move |git| git.create_branch(&target, &name),
+                    window,
+                    cx,
+                );
+            }
+            BranchPickerEvent::Delete(name) => {
+                self.confirm_delete_branch(repo, name.clone(), window, cx);
+            }
+        }
+    }
+
+    /// Run a branch write in the write queue of `repo`; a failure shows an
+    /// alert titled `failed`, with a hint (local changes: "commit or
+    /// discard first", #150) and git's text.
+    fn run_branch_write(
+        &mut self,
+        repo: &RepoId,
+        failed: &'static str,
+        op: impl FnOnce(&dyn GitBackend) -> Result<(), GitError> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(task) = self.git.update(cx, |git, cx| git.write(repo, op, cx)) else {
+            return;
+        };
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(err) = task.await {
+                tracing::warn!("git branch write failed: {err:?}");
+                let _ = cx.update(|window, cx| show_git_error(failed, &err, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The confirm alert of a delete (G-16). Cancel (or Esc) does nothing.
+    fn confirm_delete_branch(
+        &mut self,
+        repo: RepoId,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answers = [
+            PromptButton::new(strings::BRANCH_DELETE_BUTTON),
+            PromptButton::cancel(strings::CANCEL),
+        ];
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &strings::branch_delete_confirm(&name),
+            Some(strings::BRANCH_DELETE_DETAIL),
+            &answers,
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() != Some(0) {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.delete_branch(repo, name, false, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Delete the branch (`force`: also when it is not merged). When git
+    /// refuses a branch that is not merged, a second alert asks again
+    /// (Delete Anyway: `force`). The picker of `repo`, if it still shows,
+    /// loads the list again.
+    fn delete_branch(
+        &mut self,
+        repo: RepoId,
+        name: String,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let op = {
+            let (repo, name) = (repo.clone(), name.clone());
+            move |git: &dyn GitBackend| git.delete_branch(&repo, &name, force)
+        };
+        let Some(task) = self.git.update(cx, |git, cx| git.write(&repo, op, cx)) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(picker) = this
+                    .branch_picker
+                    .clone()
+                    .filter(|picker| picker.read(cx).repo() == &repo)
+                {
+                    picker.update(cx, |picker, cx| picker.reload(cx));
+                }
+                match result {
+                    Ok(()) => {}
+                    Err(GitError::Refused {
+                        reason: Refusal::NotMerged,
+                        message,
+                        ..
+                    }) if !force => this.confirm_force_delete(repo, name, &message, window, cx),
+                    Err(err) => {
+                        tracing::warn!("git branch delete failed: {err:?}");
+                        show_git_error(strings::BRANCH_DELETE_FAILED, &err, window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The second alert of a delete: the branch is not merged (#150).
+    fn confirm_force_delete(
+        &mut self,
+        repo: RepoId,
+        name: String,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answers = [
+            PromptButton::new(strings::BRANCH_DELETE_ANYWAY),
+            PromptButton::cancel(strings::CANCEL),
+        ];
+        let detail = format!("{}\n\n{message}", strings::BRANCH_NOT_MERGED_DETAIL);
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &strings::branch_not_merged(&name),
+            Some(&detail),
+            &answers,
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.ok() != Some(0) {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.delete_branch(repo, name, true, window, cx);
+            });
+        })
+        .detach();
     }
 
     /// ⌃⇧G: show the sidebar and the Git panel and focus its list (G-2).
@@ -1410,6 +1639,8 @@ impl WorkspaceView {
             return;
         };
         let recent = RecentItems::files_in(&root, cx);
+        // One panel at a time: the new one has the focus.
+        self.branch_picker = None;
         let panel = cx.new(|cx| QuickOpenView::new(root, index, recent, window, cx));
         cx.subscribe(&panel, Self::on_quick_open_event).detach();
         self.quick_open = Some(panel);
@@ -2366,15 +2597,20 @@ impl WorkspaceView {
         self.status_branch_status(cx).map(branch_status_text)
     }
 
-    fn status_branch_status<'a>(&self, cx: &'a App) -> Option<&'a sprig_git::BranchStatus> {
-        let path = match &self.active_diff {
+    fn status_branch_status<'a>(&self, cx: &'a App) -> Option<&'a BranchStatus> {
+        self.git.read(cx).branch(self.status_path(cx).as_deref())
+    }
+
+    /// The file whose repository the status bar branch shows: the file of
+    /// the active tab. `None` with no file: the workspace repository.
+    fn status_path(&self, cx: &App) -> Option<PathBuf> {
+        match &self.active_diff {
             Some(diff) => Some(diff.read(cx).path().to_path_buf()),
             None => self
                 .active_document
                 .as_ref()
                 .and_then(|document| document.read(cx).path().map(Path::to_path_buf)),
-        };
-        self.git.read(cx).branch(path.as_deref())
+        }
     }
 
     fn render_status_branch(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
@@ -2390,6 +2626,9 @@ impl WorkspaceView {
             h_flex()
                 .id("git-branch")
                 .debug_selector(|| "git-branch".into())
+                .cursor_pointer()
+                // The branch picker of this repository (#150).
+                .on_click(cx.listener(|this, _, window, cx| this.open_branch_picker(window, cx)))
                 .gap(px(layout::ICON_TEXT_GAP))
                 .child(Icon::new(icons::GIT_BRANCH).xsmall())
                 .child(text)
@@ -2663,16 +2902,17 @@ impl WorkspaceView {
             )
     }
 
-    /// The Quick Open panel over the window, at the top of the content
-    /// area. A click outside the panel closes it.
-    fn render_quick_open(
+    /// Quick Open or the branch picker over the window, at the top of the
+    /// content area. A click outside the panel closes it.
+    fn render_overlay(
         &self,
-        panel: Entity<QuickOpenView>,
+        id: &'static str,
+        panel: impl IntoElement,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         deferred(
             div()
-                .id("quick-open-backdrop")
+                .id(id)
                 .absolute()
                 .inset_0()
                 .pt(px(layout::TITLE_BAR_HEIGHT + layout::QUICK_OPEN_TOP))
@@ -2681,7 +2921,10 @@ impl WorkspaceView {
                 .items_start()
                 .on_mouse_down(
                     gpui::MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.close_quick_open(cx)),
+                    cx.listener(|this, _, _, cx| {
+                        this.close_quick_open(cx);
+                        this.close_branch_picker(cx);
+                    }),
                 )
                 .child(panel),
         )
@@ -2941,10 +3184,13 @@ impl Render for WorkspaceView {
         // A hidden sidebar does not draw either (#115): with the focus in
         // it, a second ⌘B would reach no view.
         let sidebar_focus_hidden = !self.sidebar_visible && self.sidebar_contains_focus(window, cx);
-        let quick_open_focused = self
-            .quick_open
-            .as_ref()
-            .is_some_and(|panel| panel.read(cx).input().focus_handle(cx).is_focused(window));
+        let quick_open_focused =
+            self.quick_open
+                .as_ref()
+                .is_some_and(|panel| panel.read(cx).input().focus_handle(cx).is_focused(window))
+                || self.branch_picker.as_ref().is_some_and(|picker| {
+                    picker.read(cx).input().focus_handle(cx).is_focused(window)
+                });
         if (std::mem::take(&mut self.focus_active) || focus_hidden || sidebar_focus_hidden)
             && !quick_open_focused
         {
@@ -2985,6 +3231,7 @@ impl Render for WorkspaceView {
         let commit_box = self.git_panel.read(cx).commit_box().read(cx);
         let can_commit = commit_box.target().is_some() && !commit_box.is_committing();
         let can_amend = commit_box.can_toggle_amend();
+        let has_branch = self.status_branch_status(cx).is_some();
         let theme = cx.theme();
         v_flex()
             .id("workspace")
@@ -3038,6 +3285,10 @@ impl Render for WorkspaceView {
             .when(can_amend, |this| {
                 this.on_action(cx.listener(Self::amend_last_commit))
             })
+            // Git ▸ Switch Branch… (#150): the status bar shows a branch.
+            .when(has_branch, |this| {
+                this.on_action(cx.listener(Self::switch_branch))
+            })
             // Enabled only for a document tab: a diff tab is read-only.
             .when(self.active_document.is_some(), |this| {
                 this.on_action(cx.listener(Self::cycle_view_mode))
@@ -3087,12 +3338,32 @@ impl Render for WorkspaceView {
             )
             .child(self.render_status_bar(status, cx))
             .when_some(self.quick_open.clone(), |this, panel| {
-                this.child(self.render_quick_open(panel, cx))
+                this.child(self.render_overlay("quick-open-backdrop", panel, cx))
+            })
+            .when_some(self.branch_picker.clone(), |this, picker| {
+                this.child(self.render_overlay("branch-picker-backdrop", picker, cx))
             })
             // Last, so it is on top of the panes, which draw their own
             // background over the one of this view.
             .when(drop_over_this_window, |this| this.child(drop_overlay()))
     }
+}
+
+/// An error alert of a git write (Warning, OK): `title`, then a hint for
+/// a known reason and git's text. A write that a closed window stopped
+/// (`Cancelled`) shows nothing.
+fn show_git_error(title: &str, err: &GitError, window: &mut Window, cx: &mut App) {
+    if matches!(err, GitError::Cancelled) {
+        return;
+    }
+    // The answer is not needed: there is only OK.
+    drop(window.prompt(
+        PromptLevel::Warning,
+        title,
+        Some(&error_detail(err)),
+        &[strings::OK],
+        cx,
+    ));
 }
 
 /// The window that files or folders from another app were last dragged

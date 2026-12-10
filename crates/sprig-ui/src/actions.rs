@@ -130,6 +130,13 @@ sprig_actions!(
     /// show the Git panel and focus the summary field. Enabled when the
     /// target repository has a commit.
     AmendLastCommit,
+    /// Git ▸ Switch Branch… (⌃⇧B, G-16, #150), or a click on the branch in
+    /// the status bar: show the branch picker of the repository of the
+    /// status bar branch, or focus its field if it shows. Enabled when the
+    /// status bar shows a branch.
+    SwitchBranch,
+    /// Close the branch picker and switch to no branch (Esc).
+    CloseBranchPicker,
     /// Search panel: move from the result list to the query field (Esc).
     FocusSearchField,
     /// Enter or exit full screen.
