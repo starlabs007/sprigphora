@@ -16,10 +16,14 @@
 //!   scrolls to it.
 //! - Replace one and replace all are each one `replace`, so one undo step.
 //!
-//! In the preview (V1.0-06) it searches the text that the preview shows
+//! In Read mode (V1.0-06) it searches the text that the preview shows
 //! ([`PreviewText`]): the preview draws the marks, and next and previous
 //! scroll it to the current match. The preview cannot be edited, so
 //! replace is disabled there (#81 OQ-1).
+//!
+//! In a split mode the bar searches the editor, and the preview marks the
+//! editor matches whose text it shows ([`FindBar::set_mirror`]). It does
+//! not scroll for them: scroll sync moves it with the editor.
 //!
 //! The bar keeps the last query and options per window ([`FindMemory`]).
 
@@ -50,7 +54,7 @@ use crate::{
     actions::CloseFindBar,
     assets::icons,
     layout,
-    preview::{PreviewEvent, PreviewText, PreviewView},
+    preview::{PreviewDoc, PreviewEvent, PreviewText, PreviewView, match_at, source_hash},
     strings,
     theme::ThemeStore,
 };
@@ -147,10 +151,19 @@ impl ScanText {
         }
     }
 
-    fn find_all(&self, matcher: &Matcher) -> Vec<Range<usize>> {
+    /// All matches, and for the editor a hash of its text
+    /// ([`PreviewDoc::source_hash`]).
+    fn find_all(&self, matcher: Option<&Matcher>) -> (Vec<Range<usize>>, Option<u64>) {
         match self {
-            Self::Editor(rope) => matcher.find_all(&rope.to_string()),
-            Self::Preview { text, hidden } => text.find_all(matcher, hidden.as_ref()),
+            Self::Editor(rope) => {
+                let text = rope.to_string();
+                let matches = matcher.map(|matcher| matcher.find_all(&text));
+                (matches.unwrap_or_default(), Some(source_hash(&text)))
+            }
+            Self::Preview { text, hidden } => {
+                let matches = matcher.map(|matcher| text.find_all(matcher, hidden.as_ref()));
+                (matches.unwrap_or_default(), None)
+            }
         }
     }
 
@@ -160,6 +173,25 @@ impl ScanText {
             Self::Preview { text, .. } => Some(text.clone()),
         }
     }
+}
+
+/// The preview of a split mode, while it marks the matches of an editor
+/// bar ([`FindBar::set_mirror`]).
+struct Mirror {
+    preview: Entity<PreviewView>,
+    /// The matches of the query in the preview text, for one text, hidden
+    /// range and query.
+    found: Option<MirrorFound>,
+    /// The running background scan of the preview text.
+    task: Option<Task<()>>,
+    _subscription: Subscription,
+}
+
+struct MirrorFound {
+    text: Arc<PreviewText>,
+    hidden: Option<Range<usize>>,
+    query_version: u64,
+    matches: Vec<Range<usize>>,
 }
 
 /// The find bar of one document (E-8).
@@ -186,6 +218,12 @@ pub struct FindBar {
     highlights: Option<EditorHighlights>,
     /// The preview text of the last scan: the matches are its bytes.
     scanned: Option<Arc<PreviewText>>,
+    /// A hash of the editor text of the last scan.
+    scanned_hash: Option<u64>,
+    /// +1 for each new query or option.
+    query_version: u64,
+    /// The preview that marks the editor matches (a split mode).
+    mirror: Option<Mirror>,
     /// The running background scan. A new scan drops it.
     scan_task: Option<Task<()>>,
     /// +1 for each scan, to drop the result of an old one.
@@ -267,6 +305,9 @@ impl FindBar {
             current_shown: false,
             highlights,
             scanned: None,
+            scanned_hash: None,
+            query_version: 0,
+            mirror: None,
             scan_task: None,
             scan_generation: 0,
             after_edit: None,
@@ -491,6 +532,11 @@ impl FindBar {
                     highlights.all.dispose(cx);
                     highlights.current.dispose(cx);
                 }
+                if let Some(mirror) = self.mirror.take() {
+                    mirror
+                        .preview
+                        .update(cx, |preview, cx| preview.clear_find(cx));
+                }
             }
             FindTarget::Preview(preview) => {
                 preview.update(cx, |preview, cx| preview.clear_find(cx));
@@ -548,6 +594,7 @@ impl FindBar {
             FindTarget::Editor(editor) => {
                 editor.update(cx, |editor, cx| editor.set_selected_range(range, cx));
                 self.set_current_highlight(cx);
+                self.update_mirror(cx);
             }
             FindTarget::Preview(preview) => {
                 preview.update(cx, |preview, cx| {
@@ -662,6 +709,7 @@ impl FindBar {
 
     /// Compile the query; a bad regex is the error that the bar shows.
     fn compile(&mut self) {
+        self.query_version += 1;
         match Matcher::new(&self.query) {
             Ok(matcher) => {
                 self.matcher = matcher;
@@ -694,25 +742,22 @@ impl FindBar {
         self.scan_task = None;
         let text = self.scan_text(cx);
         let preview_text = text.preview_text();
-        let Some(matcher) = self.matcher.clone() else {
-            self.apply_scan(Vec::new(), preview_text, after, cx);
-            return;
-        };
+        let matcher = self.matcher.clone();
         if text.len() <= FIND_BACKGROUND_BYTES {
-            let matches = text.find_all(&matcher);
-            self.apply_scan(matches, preview_text, after, cx);
+            let (matches, hash) = text.find_all(matcher.as_ref());
+            self.apply_scan(matches, preview_text, hash, after, cx);
             return;
         }
         let generation = self.scan_generation;
         self.scan_task = Some(cx.spawn(async move |this, cx| {
-            let matches = cx
-                .background_spawn(async move { text.find_all(&matcher) })
+            let (matches, hash) = cx
+                .background_spawn(async move { text.find_all(matcher.as_ref()) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 // A result for an old text or query is dropped.
                 if this.scan_generation == generation {
                     this.scan_task = None;
-                    this.apply_scan(matches, preview_text, after, cx);
+                    this.apply_scan(matches, preview_text, hash, after, cx);
                 }
             });
         }));
@@ -722,11 +767,13 @@ impl FindBar {
         &mut self,
         matches: Vec<Range<usize>>,
         scanned: Option<Arc<PreviewText>>,
+        scanned_hash: Option<u64>,
         after: AfterScan,
         cx: &mut Context<Self>,
     ) {
         self.matches = matches;
         self.scanned = scanned;
+        self.scanned_hash = scanned_hash;
         // The preview gets the new matches before a match is selected.
         self.current = None;
         let was_shown = std::mem::take(&mut self.current_shown);
@@ -756,7 +803,125 @@ impl FindBar {
                 self.select(index, cx);
             }
         }
+        self.update_mirror(cx);
         cx.notify();
+    }
+
+    /// In a split mode, the preview (`Some`) marks the editor matches whose
+    /// text it shows; `None` removes its marks. Only for a bar of the
+    /// editor.
+    pub fn set_mirror(&mut self, preview: Option<Entity<PreviewView>>, cx: &mut Context<Self>) {
+        if !matches!(self.target, FindTarget::Editor(_)) {
+            return;
+        }
+        let same = match (&self.mirror, &preview) {
+            (Some(mirror), Some(preview)) => mirror.preview == *preview,
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        if let Some(old) = self.mirror.take() {
+            old.preview.update(cx, |preview, cx| preview.clear_find(cx));
+        }
+        if let Some(preview) = preview {
+            let subscription = cx.subscribe(&preview, |this, _, event: &PreviewEvent, cx| {
+                if matches!(event, PreviewEvent::TextChanged) {
+                    this.update_mirror(cx);
+                }
+            });
+            self.mirror = Some(Mirror {
+                preview,
+                found: None,
+                task: None,
+                _subscription: subscription,
+            });
+            self.update_mirror(cx);
+        }
+    }
+
+    /// Whether the preview marks the editor matches (a split mode).
+    pub fn mirrors(&self) -> bool {
+        self.mirror.is_some()
+    }
+
+    /// Send the editor matches to the mirror preview. It marks the matches
+    /// of the query in its own text that show an editor match: so a link
+    /// URL, or a match over style markers, has no mark. If the preview
+    /// shows another text than the scanned one (a parse waits), its marks
+    /// wait for the next parse or scan.
+    fn update_mirror(&mut self, cx: &mut Context<Self>) {
+        let Some(mirror) = &mut self.mirror else {
+            return;
+        };
+        let preview = mirror.preview.clone();
+        let (text, hidden, hash) = {
+            let preview = preview.read(cx);
+            (
+                preview.find_text(),
+                preview.find_hidden(),
+                preview.document().source_hash,
+            )
+        };
+        let Some(matcher) = self.matcher.clone().filter(|_| !self.matches.is_empty()) else {
+            mirror.task = None;
+            preview.update(cx, |preview, cx| preview.clear_find(cx));
+            return;
+        };
+        if self.scanned_hash != Some(hash) {
+            return;
+        }
+        let query_version = self.query_version;
+        let found = mirror.found.as_ref().filter(|found| {
+            Arc::ptr_eq(&found.text, &text)
+                && found.hidden == hidden
+                && found.query_version == query_version
+        });
+        let Some(found) = found else {
+            if text.len() <= FIND_BACKGROUND_BYTES {
+                let matches = text.find_all(&matcher, hidden.as_ref());
+                mirror.found = Some(MirrorFound {
+                    text,
+                    hidden,
+                    query_version,
+                    matches,
+                });
+                self.update_mirror(cx);
+                return;
+            }
+            mirror.task = Some(cx.spawn(async move |this, cx| {
+                let scan_text = text.clone();
+                let scan_hidden = hidden.clone();
+                let matches = cx
+                    .background_spawn(
+                        async move { scan_text.find_all(&matcher, scan_hidden.as_ref()) },
+                    )
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(mirror) = &mut this.mirror {
+                        mirror.task = None;
+                        mirror.found = Some(MirrorFound {
+                            text,
+                            hidden,
+                            query_version,
+                            matches,
+                        });
+                        this.update_mirror(cx);
+                    }
+                });
+            }));
+            return;
+        };
+        let (marks, current) = mirror_marks(
+            preview.read(cx).document(),
+            &self.matches,
+            self.current,
+            &found.matches,
+        );
+        preview.update(cx, |preview, cx| {
+            preview.set_find_marks(text, marks.into(), current, cx)
+        });
     }
 
     fn match_color(cx: &App) -> Hsla {
@@ -1011,6 +1176,41 @@ impl FindBar {
                 ),
             )
     }
+}
+
+/// The marks of an editor bar in the preview `doc`: the matches in `found`
+/// (the query in the preview text) that show one of the editor matches
+/// `editor`, and the index among them of the one that shows the editor
+/// match `current`. Over [`MAX_HIGHLIGHTED_MATCHES`] editor matches only
+/// the current one is marked, as in the editor.
+fn mirror_marks(
+    doc: &PreviewDoc,
+    editor: &[Range<usize>],
+    current: Option<usize>,
+    found: &[Range<usize>],
+) -> (Vec<Range<usize>>, Option<usize>) {
+    let current = current.and_then(|index| editor.get(index));
+    let marked: Vec<&Range<usize>> = if editor.len() <= MAX_HIGHLIGHTED_MATCHES {
+        editor.iter().collect()
+    } else {
+        current.into_iter().collect()
+    };
+    let mut indices: Vec<usize> = marked
+        .into_iter()
+        .filter_map(|source| doc.text_of_source(source))
+        .flat_map(|shown| {
+            let first = found.partition_point(|found| found.end <= shown.start);
+            (first..found.len())
+                .take_while(move |&ix| found[ix].start < shown.end.max(shown.start + 1))
+        })
+        .collect();
+    indices.sort_unstable();
+    indices.dedup();
+    let marks: Vec<Range<usize>> = indices.into_iter().map(|ix| found[ix].clone()).collect();
+    let current = current
+        .and_then(|source| doc.text_of_source(source))
+        .and_then(|shown| match_at(&marks, &shown));
+    (marks, current)
 }
 
 impl Render for FindBar {

@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.70 (V1.0-06: find in the preview, preview text model, #81) |
+| Status | Draft v0.70 (V1.0-06: find in the preview, preview text model, split-mode marks, #81) |
 | Date | 2026-12-10 |
 | Based on | `docs/PRD.md` v0.25 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -442,12 +442,11 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
     the last query.
   - Find in the preview (V1.0-06, #81): the bar has a `FindTarget`, the
     editor or the preview. In Read mode ⌘F, ⌘G and ⌘⇧G search the preview
-    and the mode does not change. In a split mode the pane that has the
-    focus decides (a click in the preview focuses it); with the focus in
-    the bar, the pane that the bar searches. A bar for the other pane
-    closes, and the new bar keeps the query (`FindMemory`) and the replace
-    field. After a mode change, a bar whose pane does not show moves to
-    the pane that shows and only marks the matches. The matcher runs on the
+    and the mode does not change. In Source mode and the split modes they
+    search the editor (owner, PR #167; this replaces #81 OQ-4). After a
+    mode change the bar moves to the pane of the new mode, keeps the query
+    (`FindMemory`), the replace text and the replace field, and only marks
+    the matches. The matcher runs on the
     preview text model (§9.1) with the same `FIND_BACKGROUND_BYTES` rule; no match
     crosses two pieces, and collapsed front matter is left out. The preview
     draws the marks (`preview/marks.rs`): the light `warning` fill for all
@@ -459,6 +458,23 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
     disabled, with the tooltip "Switch to a split mode to replace" (#81
     OQ-1). Esc focuses the pane that the bar searched. When the bar moves
     to the other pane, the new bar keeps the replace text too.
+  - Split modes (owner, PR #167): the editor keeps the focus. gpui
+    focuses an element that tracks focus on a mouse down; the preview
+    stops that with its own mouse-down listener while
+    `set_focus_on_click(false)` (the document view sets it when it
+    draws, from the mode). The editor bar gives the preview its matches
+    (`FindBar::set_mirror`): the preview searches its own text with the
+    same matcher (cached per text, hidden range and query) and marks the
+    matches that show an editor match (`PreviewDoc::text_of_source`), so
+    a link URL or a match over style markers has no mark and the count
+    stays the editor's. The current mark is the one that shows the
+    current editor match. Over `MAX_HIGHLIGHTED_MATCHES` editor matches
+    only the current one is marked. The marks need the same text in both
+    panes: `PreviewDoc::source_hash` (a hash of the parsed source) must be
+    the hash of the scanned editor text, so while a parse waits (or a
+    large file waits for save, §11.4) the preview keeps the marks of the
+    text that it shows. The preview does not scroll for find: with scroll
+    sync on it follows the editor (§9.2); with it off it only marks.
   - The preview has no selection, so the bar keeps `current_shown`: the
     preview showed the current match (a step, a new query, open at match),
     so the next step goes one further. A scan that only marks the first
@@ -1221,6 +1237,8 @@ started, not a newer one in the field). `WorkspaceView::open_at_match`:
   match in text that does not show (a link URL), has no current match:
   the preview shows the block of the line, and ⌘G goes to the next match
   from there.
+- Split modes (owner, PR #167): the editor bar opens as above, and the
+  preview marks its matches (§7.1); the clicked match is the current mark.
 - Focus: the tab, as a tab that becomes active: the editor if it shows,
   else the preview (#107 Q1). ↑ ↓ in the list do not open files.
 - Find memory: the query and options go to the window's `FindMemory`

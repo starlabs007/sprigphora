@@ -55,6 +55,10 @@ pub struct PreviewDoc {
     /// The text that the preview shows, for find (E-8). Made with the
     /// parse, on the background executor.
     pub text: Arc<PreviewText>,
+    /// A hash of the whole source text ([`source_hash`]). In a split mode
+    /// the find bar of the editor marks its matches in the preview only
+    /// if the editor has this text (not while a parse waits).
+    pub source_hash: u64,
 }
 
 /// One item of the preview list: the front matter or one top-level block.
@@ -415,6 +419,7 @@ impl PreviewDoc {
             footnotes,
             word_count: doc.word_count(),
             text: preview_text,
+            source_hash: source_hash(text),
         }
     }
 
@@ -472,7 +477,9 @@ impl PreviewDoc {
     }
 }
 
-fn source_hash(source: &str) -> u64 {
+/// A hash of a source text: of a block (to find it again after an edit),
+/// or of the whole document ([`PreviewDoc::source_hash`]).
+pub(crate) fn source_hash(source: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     source.hash(&mut hasher);
     hasher.finish()

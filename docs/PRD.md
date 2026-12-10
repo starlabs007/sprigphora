@@ -238,7 +238,8 @@ the mode does not show (the editor or the preview) works in the pane that
 shows, or it is disabled. A new tab opens in the default mode (K-2), except
 files that open in Source mode (F-3, P-3). A reopened or restored tab keeps
 its own mode (T-1, F-9). For example, find (E-8) works in the preview in
-Read mode, and in the pane that has the focus in a split mode.
+Read mode, and in the editor in a split mode, where the preview marks the
+matches too.
 
 | ID | Requirement | P |
 | --- | --- | --- |
@@ -254,7 +255,7 @@ Read mode, and in the pane that has the focus in a split mode.
 | E-5 | **Live mode** (WYSIWYG-like, as in Typora/Moeka): one editable surface. Blocks show rendered; the block (or inline span) under the cursor shows its Markdown source. | v1.1 |
 | E-6 | Live mode: tables, task lists, code blocks and Mermaid render in place. Click a task box to toggle it. | v1.1 |
 | E-7 | Source editor: line numbers, soft wrap, current line highlight, auto indent, bracket pairs. Enter keeps the indent of the line and adds no level (4 spaces make a code block). Bracket pairs: `()`, `[]`, `{}` only; not `*` and `_` (list markers; emphasis is a command), not quotes, not `` ` `` (a typed fence would get a fourth backtick). | P0 |
-| E-8 | Undo/redo, find and replace in file (⌘F / ⌥⌘F) with case, whole word and regex options. In Read mode, find searches the text that the preview shows (link labels, code, table cells; not link URLs, image alt text in paragraphs or collapsed front matter) and the mode stays Read; replace is disabled there (the preview cannot be edited). In a split mode, find searches the pane that has the focus. ⌘F and ⌥⌘F put the selected text (one line) in the find field; with no selection, the find field keeps the last query. There is no separate Use Selection for Find command (macOS uses ⌘E for it, which is Cycle view mode). The find bar keeps the last query and options per window. | P0 |
+| E-8 | Undo/redo, find and replace in file (⌘F / ⌥⌘F) with case, whole word and regex options. In Read mode, find searches the text that the preview shows (link labels, code, table cells; not link URLs, image alt text in paragraphs or collapsed front matter) and the mode stays Read; replace is disabled there (the preview cannot be edited). In a split mode, find searches the editor (the editor keeps the focus; a click in the preview does not take it), and the preview marks the editor matches whose text it shows; it scrolls with the editor only if scroll sync is on. ⌘F and ⌥⌘F put the selected text (one line) in the find field; with no selection, the find field keeps the last query. There is no separate Use Selection for Find command (macOS uses ⌘E for it, which is Cycle view mode). The find bar keeps the last query and options per window. | P0 |
 | E-9 | Multiple cursors (⌥-click, ⌘D add next match). | v1.1 |
 | E-10 | Markdown commands: bold, italic, code, link, heading level, list, task, quote. List continuation on Enter. Markers: `**` and `*`. A command with a selection wraps or toggles it; with no selection, it inserts the markers with the cursor between them. List and quote commands toggle all selected lines. Enter after a list item inserts the next marker (same bullet; next number, other lines are not renumbered; `[ ] ` after a task); Enter on an empty item removes its marker. Tab / ⇧Tab indent / outdent a list item with its child lines. Format menu. Heading 1–6 set the level; Remove Heading makes heading lines paragraphs, and is enabled only when a selected line is a heading. | P0 |
 | E-11 | Folding of headings and code blocks. | P2 |

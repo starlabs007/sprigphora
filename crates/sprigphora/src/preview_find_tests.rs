@@ -224,18 +224,6 @@ impl Flow {
         })
     }
 
-    fn focus_preview(&self, cx: &mut TestAppContext) {
-        let preview = self.preview(cx);
-        cx.update(|cx| {
-            self.handle
-                .update(cx, |_, window, cx| {
-                    window.focus(&preview.focus_handle(cx), cx)
-                })
-                .unwrap()
-        });
-        self.draw(cx);
-    }
-
     fn focus_editor_at(&self, offset: usize, cx: &mut TestAppContext) {
         let document = self.document(cx);
         let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
@@ -258,6 +246,18 @@ impl Flow {
             self.handle
                 .update(cx, |_, window, cx| {
                     preview.focus_handle(cx).contains_focused(window, cx)
+                })
+                .unwrap()
+        })
+    }
+
+    fn editor_focused(&self, cx: &mut TestAppContext) -> bool {
+        let document = self.document(cx);
+        let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+        cx.update(|cx| {
+            self.handle
+                .update(cx, |_, window, cx| {
+                    editor.focus_handle(cx).is_focused(window)
                 })
                 .unwrap()
         })
@@ -298,6 +298,15 @@ fn find_in_read_mode_stays_in_read_mode(cx: &mut TestAppContext) {
     flow.type_text("x", cx);
     assert_eq!(flow.status(cx).as_deref(), Some(strings::FIND_NO_RESULTS));
     assert_eq!(flow.marks(cx), (Vec::new(), None));
+    // In Read mode a click gives the preview the focus.
+    let list = flow
+        .visual(cx)
+        .debug_bounds("preview-list")
+        .expect("the preview shows");
+    flow.visual(cx)
+        .simulate_click(list.center(), Modifiers::none());
+    flow.draw(cx);
+    assert!(flow.preview_focused(cx));
 }
 
 #[gpui::test]
@@ -534,12 +543,14 @@ fn collapsed_front_matter_is_not_searched(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn in_a_split_mode_the_focused_pane_decides(cx: &mut TestAppContext) {
+fn in_a_split_mode_find_is_in_the_editor_and_the_preview_marks(cx: &mut TestAppContext) {
+    // Owner, PR #167: in a split mode the editor keeps the focus and the
+    // find bar; the preview marks the editor matches.
     let flow = open(TEXT.as_bytes(), cx);
     flow.keys("cmd-e", cx);
     assert_eq!(flow.mode(cx), ViewMode::SplitVertical);
 
-    // A click in the preview gives it the focus (#81 OQ-4).
+    // A click in the preview does not give it the focus.
     let list = flow
         .visual(cx)
         .debug_bounds("preview-list")
@@ -547,48 +558,62 @@ fn in_a_split_mode_the_focused_pane_decides(cx: &mut TestAppContext) {
     flow.visual(cx)
         .simulate_click(list.center(), Modifiers::none());
     flow.draw(cx);
-    assert!(flow.preview_focused(cx));
+    assert!(!flow.preview_focused(cx));
+    assert!(flow.editor_focused(cx), "the editor keeps the focus");
+
     flow.find("foo", cx);
-    assert!(flow.searches_preview(cx));
-    assert_eq!(flow.status(cx).as_deref(), Some("1/3"));
-    assert_eq!(flow.mode(cx), ViewMode::SplitVertical);
-
-    // ⌘G with the focus in the editor: the bar moves to the editor and
-    // keeps the query.
-    flow.focus_editor_at(5, cx);
-    flow.keys("cmd-g", cx);
     assert!(!flow.searches_preview(cx));
-    assert_eq!(flow.query(cx).text, "foo");
-    assert_eq!(
-        flow.marks(cx),
-        (Vec::new(), None),
-        "the preview marks are gone"
-    );
-
-    // Back to the preview.
-    flow.focus_preview(cx);
-    flow.keys("cmd-g", cx);
-    assert!(flow.searches_preview(cx));
-    assert_eq!(flow.marks(cx).0.len(), 3);
+    assert_eq!(flow.status(cx).as_deref(), Some("1/3"));
+    assert_eq!(flow.marks(cx), (vec!["foo".into(); 3], Some(0)));
+    flow.keys("enter", cx);
+    assert_eq!(flow.status(cx).as_deref(), Some("2/3"));
+    assert_eq!(flow.marks(cx).1, Some(1), "the current match follows");
+    flow.keys("escape", cx);
+    assert_eq!(flow.marks(cx), (Vec::new(), None), "Esc removes the marks");
+    assert_eq!(flow.mode(cx), ViewMode::SplitVertical);
 }
 
 #[gpui::test]
-fn a_mode_change_moves_the_bar_to_a_pane_that_shows(cx: &mut TestAppContext) {
+fn the_preview_marks_only_editor_matches_that_show(cx: &mut TestAppContext) {
+    // The editor finds "foo" in the text and in the link URL, not over
+    // the style markers of `**fo**o`; the preview shows "foo" over the
+    // style but not the URL. Only the plain "foo" shows an editor match.
+    let text = "A foo, [link](https://foo.example), **fo**o.\n";
+    let flow = open(text.as_bytes(), cx);
+    flow.keys("cmd-e", cx);
+    flow.find("foo", cx);
+    assert_eq!(flow.status(cx).as_deref(), Some("1/2"));
+    let (found, current) = flow.marks(cx);
+    assert_eq!(found, vec!["foo".to_owned()]);
+    assert_eq!(current, Some(0));
+    // The URL match: no current mark in the preview.
+    flow.keys("cmd-g", cx);
+    assert_eq!(flow.status(cx).as_deref(), Some("2/2"));
+    assert_eq!(flow.marks(cx), (vec!["foo".to_owned()], None));
+}
+
+#[gpui::test]
+fn a_mode_change_moves_the_bar_and_the_marks(cx: &mut TestAppContext) {
     let flow = open(TEXT.as_bytes(), cx);
     flow.find("foo", cx);
     assert!(flow.searches_preview(cx));
-    // Split V and Split H show the preview: the bar stays on it.
-    flow.keys("cmd-e", cx);
-    assert!(flow.searches_preview(cx));
-    flow.keys("cmd-e", cx);
-    assert!(flow.searches_preview(cx));
-    // Source mode has no preview: the bar goes to the editor.
+    // Split V and Split H: the bar moves to the editor, and the preview
+    // marks its matches.
+    for mode in [ViewMode::SplitVertical, ViewMode::SplitHorizontal] {
+        flow.keys("cmd-e", cx);
+        assert_eq!(flow.mode(cx), mode);
+        assert!(!flow.searches_preview(cx));
+        assert_eq!(flow.query(cx).text, "foo");
+        assert_eq!(flow.marks(cx).0.len(), 3);
+    }
+    // Source mode has no preview: no marks there.
     flow.keys("cmd-e", cx);
     assert_eq!(flow.mode(cx), ViewMode::Source);
     assert!(!flow.searches_preview(cx));
-    assert_eq!(flow.query(cx).text, "foo");
     let bar = flow.open_bar(cx);
     assert_eq!(cx.read(|cx| bar.read(cx).matches().len()), 3);
+    assert!(!cx.read(|cx| bar.read(cx).mirrors()));
+    assert_eq!(flow.marks(cx), (Vec::new(), None));
     // Read mode has no editor: back to the preview.
     flow.keys("cmd-e", cx);
     assert_eq!(flow.mode(cx), ViewMode::Read);
@@ -597,19 +622,62 @@ fn a_mode_change_moves_the_bar_to_a_pane_that_shows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_edit_updates_the_preview_matches_after_the_parse(cx: &mut TestAppContext) {
+fn an_edit_updates_the_preview_marks_after_the_parse(cx: &mut TestAppContext) {
     let flow = open(TEXT.as_bytes(), cx);
     flow.keys("cmd-e", cx);
-    flow.focus_preview(cx);
     flow.find("foo", cx);
     assert_eq!(flow.marks(cx).0.len(), 3);
 
-    flow.focus_editor_at(TEXT.len() - 1, cx);
-    flow.type_text(" foo", cx);
+    flow.focus_editor_at(0, cx);
+    flow.type_text("foo ", cx);
+    // The editor has 4 matches at once. Until the parse, the preview
+    // shows the old text, and its marks are those of the old text.
+    assert_eq!(flow.status(cx).as_deref(), Some("2/4"));
+    assert_eq!(flow.marks(cx).0, vec!["foo".to_owned(); 3]);
     cx.executor().advance_clock(PARSE_DEBOUNCE);
     flow.draw(cx);
-    assert!(flow.searches_preview(cx), "typing does not move the bar");
-    assert_eq!(flow.marks(cx).0.len(), 4);
+    assert_eq!(flow.marks(cx).0, vec!["foo".to_owned(); 4]);
+    assert_eq!(flow.marks(cx).1, Some(1));
+}
+
+#[gpui::test]
+fn a_crlf_file_gets_preview_marks(cx: &mut TestAppContext) {
+    // The preview marks need the editor and the preview to have the same
+    // text; a file with CRLF line ends must not break that.
+    let flow = open(b"p0 foo\r\n\r\np1 foo\r\n", cx);
+    flow.keys("cmd-e", cx);
+    flow.find("foo", cx);
+    assert_eq!(flow.status(cx).as_deref(), Some("1/2"));
+    assert_eq!(flow.marks(cx), (vec!["foo".to_owned(); 2], Some(0)));
+}
+
+#[gpui::test]
+fn with_scroll_sync_off_the_preview_only_marks(cx: &mut TestAppContext) {
+    // Owner, PR #167: with scroll sync on, the preview follows the editor;
+    // with it off, the preview marks the matches but does not scroll.
+    let flow = open(paragraphs(200, &[150, 190]).as_bytes(), cx);
+    flow.keys("cmd-e", cx);
+    let document = flow.document(cx);
+    document.update(cx, |document, cx| document.set_scroll_sync(false, cx));
+    flow.draw(cx);
+    let top = |flow: &Flow, cx: &TestAppContext| flow.top_lines(cx).start;
+    assert_eq!(top(&flow, cx), 0);
+    flow.find("needle", cx);
+    flow.keys("cmd-g", cx);
+    assert_eq!(flow.status(cx).as_deref(), Some("2/2"));
+    assert_eq!(flow.marks(cx).1, Some(1));
+    assert_eq!(top(&flow, cx), 0, "the preview did not scroll");
+
+    // Sync on: the preview follows the editor to the match.
+    document.update(cx, |document, cx| document.set_scroll_sync(true, cx));
+    flow.keys("cmd-g", cx);
+    assert_eq!(flow.status(cx).as_deref(), Some("1/2"));
+    let line = 2 * 150;
+    assert!(
+        (line - 20..=line).contains(&top(&flow, cx)),
+        "the preview is near paragraph 150, at line {}",
+        top(&flow, cx)
+    );
 }
 
 #[gpui::test]
@@ -618,7 +686,11 @@ fn find_in_a_preview_with_no_text_yet(cx: &mut TestAppContext) {
     // its first parse; find from it must not panic.
     let flow = open(TEXT.as_bytes(), cx);
     flow.keys("cmd-n", cx);
-    flow.focus_preview(cx);
+    let document = flow.document(cx);
+    document.update_in(&mut flow.visual(cx), |document, window, cx| {
+        document.set_mode(ViewMode::Read, window, cx)
+    });
+    flow.draw(cx);
     flow.find("foo", cx);
     assert!(flow.searches_preview(cx));
     assert_eq!(flow.status(cx).as_deref(), Some(strings::FIND_NO_RESULTS));
@@ -650,21 +722,18 @@ fn next_goes_to_a_marked_match_that_was_not_shown(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_edit_keeps_the_current_match(cx: &mut TestAppContext) {
-    // Review of #167: after an edit, the current match is the same text,
-    // and ⌘G goes on after it.
-    let text = "p0 foo\n\np1 foo\n\np2 foo\n";
-    let flow = open(text.as_bytes(), cx);
-    flow.keys("cmd-e", cx);
-    flow.focus_preview(cx);
+fn a_reload_keeps_the_current_match(cx: &mut TestAppContext) {
+    // Review of #167: when the file changes on disk, the current match in
+    // Read mode is the same text, and ⌘G goes on after it.
+    let flow = open(b"p0 foo\n\np1 foo\n\np2 foo\n", cx);
     flow.find("foo", cx);
     flow.keys("cmd-g", cx);
     assert_eq!(flow.status(cx).as_deref(), Some("2/3"));
 
     // A new paragraph with a match above all others.
-    flow.focus_editor_at(0, cx);
-    flow.type_text("new foo\n\n", cx);
-    cx.executor().advance_clock(PARSE_DEBOUNCE);
+    fs::write(&flow.path, b"new foo\n\np0 foo\n\np1 foo\n\np2 foo\n").unwrap();
+    let document = flow.document(cx);
+    document.update(cx, |document, cx| document.check_disk(cx));
     flow.draw(cx);
     assert!(flow.searches_preview(cx));
     assert_eq!(flow.status(cx).as_deref(), Some("3/4"), "still p1 foo");
@@ -682,8 +751,6 @@ fn an_edit_keeps_the_current_match(cx: &mut TestAppContext) {
             .to_owned()
     });
     assert_eq!(at, "p1 ");
-
-    flow.focus_preview(cx);
     flow.keys("cmd-g", cx);
     assert_eq!(flow.status(cx).as_deref(), Some("4/4"));
 }
@@ -711,12 +778,12 @@ fn the_replace_text_moves_with_the_bar(cx: &mut TestAppContext) {
             )
         })
     };
-    flow.focus_preview(cx);
-    flow.keys("cmd-g", cx);
+    // Split H, Source, Read: the bar moves to the preview.
+    flow.keys("cmd-e cmd-e cmd-e", cx);
     assert!(flow.searches_preview(cx));
     assert_eq!(replace(&flow, cx), (true, "X".to_owned()));
-    flow.focus_editor_at(0, cx);
-    flow.keys("cmd-g", cx);
+    // Split V: back to the editor.
+    flow.keys("cmd-e", cx);
     assert!(!flow.searches_preview(cx));
     assert_eq!(replace(&flow, cx), (true, "X".to_owned()));
 }

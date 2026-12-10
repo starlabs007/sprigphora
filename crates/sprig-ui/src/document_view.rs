@@ -1095,7 +1095,7 @@ impl DocumentView {
     /// [`Self::find_side`]; the mode does not change (V1.0-06). Nothing
     /// happens before the file is loaded.
     pub fn show_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let side = self.find_side(window, cx);
+        let side = self.find_side();
         let selection = self.selection_for_find(window, cx);
         let Some(bar) = self.open_find_bar(side, false, window, cx) else {
             return;
@@ -1115,28 +1115,25 @@ impl DocumentView {
         });
     }
 
-    /// The pane that ⌘F, ⌘G and ⌘⇧G search: the preview in Read mode and
-    /// the editor in Source mode. In a split mode, the pane that has the
-    /// focus (#81 OQ-4); with the focus elsewhere (the find bar), the pane
-    /// that the open bar searches, else the editor.
-    fn find_side(&self, window: &Window, cx: &App) -> Side {
-        match self.mode {
-            ViewMode::Read => Side::Preview,
-            ViewMode::Source => Side::Editor,
-            ViewMode::SplitVertical | ViewMode::SplitHorizontal => {
-                let editor_focused = self
-                    .editor
-                    .as_ref()
-                    .is_some_and(|editor| editor.focus_handle(cx).is_focused(window));
-                let preview_focused = self.preview.focus_handle(cx).contains_focused(window, cx);
-                let bar_on_preview = self.find_bar_side(cx) == Some(Side::Preview);
-                if preview_focused || (!editor_focused && bar_on_preview) {
-                    Side::Preview
-                } else {
-                    Side::Editor
-                }
-            }
+    /// The pane that ⌘F, ⌘G and ⌘⇧G search in this mode: the editor if it
+    /// shows, else (Read mode) the preview. In a split mode the preview
+    /// marks the editor matches (owner, PR #167).
+    fn find_side(&self) -> Side {
+        if self.mode.shows_editor() {
+            Side::Editor
+        } else {
+            Side::Preview
         }
+    }
+
+    /// In a split mode, the preview marks the matches of the editor find
+    /// bar ([`FindBar::set_mirror`]); in Source mode it does not.
+    fn sync_find_mirror(&self, cx: &mut Context<Self>) {
+        let Some(bar) = &self.find_bar else {
+            return;
+        };
+        let preview = self.mode.shows_preview().then(|| self.preview.clone());
+        bar.update(cx, |bar, cx| bar.set_mirror(preview, cx));
     }
 
     /// The pane that the open find bar searches.
@@ -1162,7 +1159,7 @@ impl DocumentView {
     }
 
     fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let side = self.find_side(window, cx);
+        let side = self.find_side();
         if let Some(bar) = self
             .find_bar
             .clone()
@@ -1285,6 +1282,7 @@ impl DocumentView {
             },
         ));
         self.find_bar = Some(bar.clone());
+        self.sync_find_mirror(cx);
         cx.notify();
         Some(bar)
     }
@@ -2146,16 +2144,18 @@ impl DocumentView {
         cx.notify();
     }
 
-    /// After a mode change: if the pane that the find bar searches does
-    /// not show, the bar moves to the pane that shows, with its query. It
-    /// only marks the matches (no selection, no scroll).
+    /// After a mode change: the find bar moves to the pane that find
+    /// searches in the new mode ([`Self::find_side`]), with its query. It
+    /// only marks the matches (no selection, no scroll). The preview marks
+    /// the editor matches if it shows.
     fn move_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let side = match self.find_bar_side(cx) {
-            Some(Side::Preview) if !self.mode.shows_preview() => Side::Editor,
-            Some(Side::Editor) if !self.mode.shows_editor() => Side::Preview,
-            _ => return,
+        let Some(side) = self.find_bar_side(cx) else {
+            return;
         };
-        self.open_find_bar(side, true, window, cx);
+        if side != self.find_side() {
+            self.open_find_bar(self.find_side(), true, window, cx);
+        }
+        self.sync_find_mirror(cx);
     }
 
     /// Go to the next mode (⌘E).
@@ -2990,6 +2990,12 @@ impl DocumentView {
     /// The preview pane, with the find bar above it when the bar searches
     /// the preview (V1.0-06).
     fn render_preview(&self, cx: &Context<Self>) -> impl IntoElement {
+        // In a split mode the editor keeps the focus: a click in the
+        // preview does not take it. Set here, so that each mode change,
+        // also one at load or restore, sets it.
+        self.preview
+            .read(cx)
+            .set_focus_on_click(!self.mode.shows_editor());
         let bar = self
             .find_bar
             .clone()

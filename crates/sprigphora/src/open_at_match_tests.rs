@@ -262,6 +262,16 @@ fn check_open_in_mode(mode: ViewMode, cx: &mut TestAppContext) {
         );
         if mode.shows_preview() {
             assert!(preview_top_holds(&document, MATCH_LINE, cx));
+            // The preview marks the editor matches; the clicked one is
+            // current (owner, PR #167).
+            draw_frames(flow.handle, cx);
+            let marks = cx.read(|cx| {
+                let preview = document.read(cx).preview().read(cx);
+                preview
+                    .find_marks()
+                    .map(|marks| (marks.matches.to_vec(), marks.current))
+            });
+            assert_eq!(marks, Some((preview_needles(&document, cx), Some(0))));
         }
     } else {
         assert!(flow.preview_focused(&document, cx), "#107 Q1");

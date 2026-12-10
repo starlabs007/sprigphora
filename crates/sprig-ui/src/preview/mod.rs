@@ -30,6 +30,7 @@ use gpui_component::{ActiveTheme as _, scroll::ScrollableElement as _, v_flex};
 
 pub use load::{LoadedFile, load_file, parse_preview, read_only_notice};
 pub use marks::FindMarks;
+pub(crate) use model::source_hash;
 pub use model::{
     ImageRef, ImageSource, Item, Link, LinkTarget, ListItem, MARKDOWN_EXTENSIONS,
     MAX_REMOTE_IMAGES, Marker, Node, PreviewDoc, RichText, Segment, SourceRun, Span,
@@ -108,6 +109,10 @@ pub struct PreviewView {
     reveal: Option<Reveal>,
     /// Where the renderer saw the current match in the last frame.
     reveal_point: RevealCell,
+    /// Whether a click gives the preview the focus. Off in a split mode:
+    /// the editor keeps the focus (owner, PR #167). The document view sets
+    /// it when it draws.
+    focus_on_click: Rc<Cell<bool>>,
     /// Where find goes on from in a new text, until the find bar has its
     /// matches: the place of the current match in the old text, moved with
     /// its block ([`PreviewText::place_in`], review of #167).
@@ -170,6 +175,7 @@ impl PreviewView {
             find: None,
             reveal: None,
             reveal_point: Rc::default(),
+            focus_on_click: Rc::new(Cell::new(true)),
             find_place: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -563,6 +569,11 @@ impl PreviewView {
         cx.notify();
     }
 
+    /// Whether a click gives the preview the focus (on by default).
+    pub fn set_focus_on_click(&self, on: bool) {
+        self.focus_on_click.set(on);
+    }
+
     /// The file that the preview shows.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
@@ -820,12 +831,16 @@ impl Render for PreviewView {
         v_flex()
             .id("preview")
             .track_focus(&self.focus_handle)
-            // A click gives the preview the focus: in a split mode, find
-            // then searches the preview (#81 OQ-4).
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| window.focus(&this.focus_handle, cx)),
-            )
+            // gpui focuses an element that tracks focus on a mouse down,
+            // unless a listener prevents it; this one runs first.
+            .on_mouse_down(MouseButton::Left, {
+                let focus_on_click = self.focus_on_click.clone();
+                move |_, window, _| {
+                    if !focus_on_click.get() {
+                        window.prevent_default();
+                    }
+                }
+            })
             .size_full()
             .bg(theme.background)
             .when_some(self.notice.clone(), |this, notice| {
