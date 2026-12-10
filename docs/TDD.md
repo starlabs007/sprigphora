@@ -2847,7 +2847,7 @@ pub struct TokenStyle {
   | `ui.mode_switch` | `"icons"` (`"icons"`: the mode name is in the tooltip; `"icons_and_labels"`). Title bar mode switch, §9.3. |
   | `ui.show_fps` | `false`. The frame rate counter in the status bar (§11.3, #140). The start value of each window; View ▸ Show Frame Rate turns it on or off in one window, and a change of the setting applies to all windows. |
   | `view.default_mode` | `"read"` (`"split_vertical"`, `"split_horizontal"`, `"source"`). Mode of a new Markdown tab (PRD §7.4, #58 Q2). F-3 files and large files open in Source mode. |
-  | `editor.font_family`, `editor.font_size` | `"SF Mono"`, 14 |
+  | `editor.font_family`, `editor.font_size` | `"system"` (the macOS system monospaced font, SF Mono; #173), 14 |
   | `editor.soft_wrap`, `editor.line_numbers` | `true`, `true` |
   | `editor.scroll_sync` | `true` (E-3: split mode scroll sync) |
   | `editor.markdown_highlighting` | `true` (M-7). `false`: plain text in one color, in all modes. |
@@ -2867,9 +2867,15 @@ pub struct TokenStyle {
   before the first frame), then checks each family. Until then gpui uses
   its own fallback for a missing family. A missing family falls back: editor to Menlo (on every
   Mac), UI and preview to the system font. A missing family that the
-  user chose gives a warning. Reason: `"SF Mono"` is in macOS only as a
-  hidden system font, so it loads by name only when the user installed
-  it (from Apple's developer site).
+  user chose gives a warning.
+- `"system"` (#173): the UI and the preview get the system font
+  (`.SystemUIFont`, SF Pro); the editor gets the system monospaced font
+  (`.AppleSystemUIFontMonospaced`, SF Mono), so editor columns align. Code
+  in the preview and the diff view use the editor font, so they get it too. Both
+  are on every Mac but not in the list of installed families, so the
+  check counts them as installed. The editor default was `"SF Mono"`: that
+  name loads only when the user installed the font (from Apple's
+  developer site), so most Macs showed Menlo.
 - K-1 (M1-13, #58): `settings.json` is a normal file in a normal tab, with
   no special case in the view. ⌘, opens it through the normal open path
   (`app::open_paths`): in the front window, as a loose tab when no

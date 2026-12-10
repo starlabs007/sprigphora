@@ -30,6 +30,12 @@ use crate::{strings, watch::FileWatcher};
 /// Name of the macOS system font in the gpui text system.
 pub const GPUI_SYSTEM_FONT: &str = ".SystemUIFont";
 
+/// Name of the macOS system monospaced font (SF Mono, the font of
+/// `NSFont.monospacedSystemFont`) in the macOS text system. The editor
+/// gets it for [`SYSTEM_FONT`] (#173). Every Mac since macOS 10.15 has it,
+/// but it is hidden: the list of installed families does not show it.
+pub const GPUI_SYSTEM_MONO_FONT: &str = ".AppleSystemUIFontMonospaced";
+
 /// Editor font when the editor font of the settings is not installed.
 /// Menlo is part of every macOS install (and is the macOS default
 /// monospaced font for apps).
@@ -61,8 +67,9 @@ impl Fonts {
         installed: impl Fn(&SharedString) -> bool,
     ) -> (Self, Vec<String>) {
         let mut warnings = Vec::new();
-        let mut pick = |setting: &str, default: &str, fallback: &str| {
-            let family = font_family(setting);
+        // `system`: the gpui family that `SYSTEM_FONT` gives for this view.
+        let mut pick = |setting: &str, default: &str, fallback: &str, system: &'static str| {
+            let family = font_family(setting, system);
             if installed(&family) {
                 return family;
             }
@@ -70,23 +77,26 @@ impl Fonts {
             if setting != default {
                 warnings.push(strings::font_not_installed(setting, fallback));
             }
-            font_family(fallback)
+            font_family(fallback, system)
         };
         let fonts = Fonts {
             ui: pick(
                 &settings.ui.font_family,
                 DEFAULT_UI_FONT_FAMILY,
                 SYSTEM_FONT,
+                GPUI_SYSTEM_FONT,
             ),
             editor: pick(
                 &settings.editor.font_family,
                 DEFAULT_EDITOR_FONT_FAMILY,
                 FALLBACK_MONO_FONT,
+                GPUI_SYSTEM_MONO_FONT,
             ),
             preview: pick(
                 &settings.preview.font_family,
                 DEFAULT_PREVIEW_FONT_FAMILY,
                 SYSTEM_FONT,
+                GPUI_SYSTEM_FONT,
             ),
         };
         (fonts, warnings)
@@ -98,22 +108,24 @@ impl Fonts {
 /// per process (fonts installed while the app runs are rare).
 static FONT_NAMES: OnceLock<Vec<String>> = OnceLock::new();
 
-/// Whether `family` is installed. The system font always is. Before the
+/// Whether `family` is installed. The system fonts always are. Before the
 /// list is ready, and with an empty list (the gpui test platform), the
 /// answer is not known: then the family is used as it is, and gpui uses its
 /// own fallback font if the family is missing.
 fn is_installed(family: &SharedString) -> bool {
     family == GPUI_SYSTEM_FONT
+        || family == GPUI_SYSTEM_MONO_FONT
         || FONT_NAMES
             .get()
             .is_none_or(|names| names.is_empty() || names.iter().any(|name| name == family))
 }
 
-/// The gpui font family for a font family setting ([`SYSTEM_FONT`] is the
-/// system font).
-pub fn font_family(setting: &str) -> SharedString {
+/// The gpui font family for a font family setting. [`SYSTEM_FONT`] gives
+/// `system`: [`GPUI_SYSTEM_FONT`] for the UI and the preview,
+/// [`GPUI_SYSTEM_MONO_FONT`] for the editor.
+fn font_family(setting: &str, system: &'static str) -> SharedString {
     if setting == SYSTEM_FONT {
-        GPUI_SYSTEM_FONT.into()
+        system.into()
     } else {
         SharedString::from(setting.to_owned())
     }
@@ -430,16 +442,37 @@ mod tests {
     fn installed_fonts_are_used() {
         let (fonts, warnings) = resolve(&Settings::default(), &[]);
         assert_eq!(fonts.ui, GPUI_SYSTEM_FONT);
-        assert_eq!(fonts.editor, DEFAULT_EDITOR_FONT_FAMILY);
+        // The default editor font is "system": the system monospaced font
+        // (#173).
+        assert_eq!(fonts.editor, GPUI_SYSTEM_MONO_FONT);
+        assert_eq!(fonts.preview, GPUI_SYSTEM_FONT);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn system_font_is_monospaced_in_the_editor_only() {
+        let mut settings = Settings::default();
+        settings.ui.font_family = SYSTEM_FONT.into();
+        settings.editor.font_family = SYSTEM_FONT.into();
+        settings.preview.font_family = SYSTEM_FONT.into();
+        let (fonts, warnings) = resolve(&settings, &[]);
+        assert_eq!(fonts.ui, GPUI_SYSTEM_FONT);
+        assert_eq!(fonts.editor, GPUI_SYSTEM_MONO_FONT);
         assert_eq!(fonts.preview, GPUI_SYSTEM_FONT);
         assert!(warnings.is_empty());
     }
 
     #[test]
     fn missing_default_editor_font_falls_back_without_warning() {
-        let (fonts, warnings) = resolve(&Settings::default(), &[DEFAULT_EDITOR_FONT_FAMILY]);
+        let (fonts, warnings) = resolve(&Settings::default(), &[GPUI_SYSTEM_MONO_FONT]);
         assert_eq!(fonts.editor, FALLBACK_MONO_FONT);
         assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn system_fonts_count_as_installed() {
+        assert!(is_installed(&GPUI_SYSTEM_FONT.into()));
+        assert!(is_installed(&GPUI_SYSTEM_MONO_FONT.into()));
     }
 
     #[test]

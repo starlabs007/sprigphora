@@ -50,8 +50,8 @@ pub fn default_settings_text() -> String {
 //   {{ "editor": {{ "font_size": 16 }} }}
 //
 // Font family: the name of an installed font, or "{SYSTEM_FONT}" for the
-// macOS system font. Sizes and widths are in points. Font sizes: {font_min}
-// to {font_max}.
+// macOS system font (in the editor: the system monospaced font). Sizes and
+// widths are in points. Font sizes: {font_min} to {font_max}.
 {{
   // "light", "dark", or "system" (follow macOS).
   "appearance": {appearance},

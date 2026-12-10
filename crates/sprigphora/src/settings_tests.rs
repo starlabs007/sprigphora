@@ -13,7 +13,7 @@ use sprig_ui::{
     DocumentView, FileWatcher, SettingsStore, ViewMode, WorkspaceView,
     actions::ShowDefaultSettings,
     file_kind::FileKind,
-    settings::{GPUI_SYSTEM_FONT, SettingsProblem},
+    settings::{GPUI_SYSTEM_FONT, GPUI_SYSTEM_MONO_FONT, SettingsProblem},
 };
 use sprig_workspace::FsEvent;
 use tempfile::TempDir;
@@ -161,7 +161,7 @@ fn no_file_gives_defaults(cx: &mut TestAppContext) {
     );
     assert_eq!(
         cx.read(|cx| Theme::global(cx).mono_font_family.clone()),
-        defaults.editor.font_family.as_str()
+        GPUI_SYSTEM_MONO_FONT
     );
     assert_eq!(setup.status(cx), None);
     // The app does not make the file by itself (F-11).
