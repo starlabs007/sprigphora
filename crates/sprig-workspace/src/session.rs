@@ -154,6 +154,43 @@ pub struct GitSession {
     /// The top row. `None`: the top of the list.
     #[serde(deserialize_with = "or_default")]
     pub top: Option<GitRowSession>,
+    /// The commit messages that the user started and did not commit, one
+    /// per repository (#149 OQ-4). An entry that is not valid is skipped;
+    /// the other entries stay.
+    #[serde(deserialize_with = "lenient_drafts")]
+    pub drafts: Vec<CommitDraftSession>,
+}
+
+/// The commit message draft of a repository, as the user typed it.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct CommitDraftSession {
+    /// The root of the repository.
+    pub repo: PathBuf,
+    /// The summary (the first line of the message).
+    #[serde(default)]
+    pub summary: String,
+    /// The description (the lines after the blank line).
+    #[serde(default)]
+    pub description: String,
+}
+
+/// A list of commit drafts in which an entry that is not valid (not an
+/// object, no absolute repository root, a field of the wrong type) is
+/// skipped. Not a list: no drafts.
+fn lenient_drafts<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<CommitDraftSession>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value
+        .as_array()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|v| serde_json::from_value::<CommitDraftSession>(v.clone()).ok())
+                .filter(|draft| draft.repo.is_absolute())
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 /// A row of the Git panel.
@@ -673,6 +710,11 @@ mod tests {
                         group: Some(SessionGitGroup::Staged),
                         path: None,
                     }),
+                    drafts: vec![CommitDraftSession {
+                        repo: PathBuf::from("/tmp/work"),
+                        summary: "Draft".into(),
+                        description: "Body".into(),
+                    }],
                 },
             }],
             active_window: Some(0),
@@ -940,6 +982,42 @@ mod tests {
         assert_eq!(
             parse_session(text).unwrap().windows[0].git,
             GitSession::default()
+        );
+    }
+
+    #[test]
+    fn commit_drafts_round_trip_and_bad_entries_are_skipped() {
+        // `r##`: the description has `"#`.
+        let text = r##"{"version": 1, "windows": [{"root": "/w", "git": {"drafts": [
+            {"repo": "/w", "summary": "Fix ü", "description": "# kept\nline"},
+            {"repo": "relative", "summary": "x"},
+            {"repo": "/w/sub", "summary": 3},
+            "text",
+            {"repo": "/w/other"}]}}]}"##;
+        let git = &parse_session(text).unwrap().windows[0].git;
+        assert_eq!(
+            git.drafts,
+            vec![
+                CommitDraftSession {
+                    repo: PathBuf::from("/w"),
+                    summary: "Fix ü".into(),
+                    description: "# kept\nline".into(),
+                },
+                CommitDraftSession {
+                    repo: PathBuf::from("/w/other"),
+                    summary: String::new(),
+                    description: String::new(),
+                },
+            ]
+        );
+        let again = parse_session(&session_text(&parse_session(text).unwrap())).unwrap();
+        assert_eq!(&again.windows[0].git, git);
+        let text = r#"{"version": 1, "windows": [{"root": "/w", "git": {"drafts": 3}}]}"#;
+        assert!(
+            parse_session(text).unwrap().windows[0]
+                .git
+                .drafts
+                .is_empty()
         );
     }
 

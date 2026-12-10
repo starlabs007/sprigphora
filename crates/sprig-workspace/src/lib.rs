@@ -30,11 +30,12 @@ pub use index::{FileIndex, IGNORE_FILE_NAMES, changed_targets};
 pub use notify_watcher::NotifyWatcher;
 pub use repo_ignore::{GIT_INFO_EXCLUDE, GITIGNORE_FILE_NAME, RepoIgnore, is_gitignore};
 pub use session::{
-    ClosedWorkspaces, DiffSession, EditorSession, FrameState, GitRowSession, GitSession,
-    MAX_RECENT_FILES, MAX_RECENT_WORKSPACES, MAX_RESTORED_FOLDERS, PreviewTop, RecentLists,
-    SESSION_VERSION, SearchSession, Session, SessionDiffLayout, SessionError, SessionGitGroup,
-    SessionMode, SessionPanel, SessionSplit, TabSession, TreeSession, WindowFrame, WindowSession,
-    is_tree_path, load_session, parse_session, read_session, session_text, write_session_text,
+    ClosedWorkspaces, CommitDraftSession, DiffSession, EditorSession, FrameState, GitRowSession,
+    GitSession, MAX_RECENT_FILES, MAX_RECENT_WORKSPACES, MAX_RESTORED_FOLDERS, PreviewTop,
+    RecentLists, SESSION_VERSION, SearchSession, Session, SessionDiffLayout, SessionError,
+    SessionGitGroup, SessionMode, SessionPanel, SessionSplit, TabSession, TreeSession, WindowFrame,
+    WindowSession, is_tree_path, load_session, parse_session, read_session, session_text,
+    write_session_text,
 };
 pub use sort::{compare_entries, natural_cmp};
 pub use tabs::{

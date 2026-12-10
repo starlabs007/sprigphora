@@ -644,7 +644,7 @@ fn a_status_that_fails_ends_the_restore(cx: &mut TestAppContext) {
     let last = cx.read(|cx| panel.read(cx).rows().len()) - 1;
     panel.update(cx, |panel, cx| panel.select(last, cx));
     draw_all(cx);
-    assert!(cx.read(|cx| panel.read(cx).session()).top.is_some());
+    assert!(cx.read(|cx| panel.read(cx).session(cx)).top.is_some());
     cx.quit();
 
     let mut cx = cx.new_app();
@@ -661,7 +661,7 @@ fn a_status_that_fails_ends_the_restore(cx: &mut TestAppContext) {
         [GitRow::Repo(0)]
     );
     assert!(!cx.read(|cx| panel.read(cx).is_restoring()));
-    assert_eq!(cx.read(|cx| panel.read(cx).session()).top, None);
+    assert_eq!(cx.read(|cx| panel.read(cx).session(cx)).top, None);
 }
 
 /// A workspace whose root repository has [`LONG_UNTRACKED`] untracked
@@ -709,7 +709,7 @@ fn quit_and_start_restore_the_panel_and_its_scroll_place(cx: &mut TestAppContext
     let last = cx.read(|cx| panel.read(cx).rows().len()) - 1;
     panel.update(cx, |panel, cx| panel.select(last, cx));
     draw_all(cx);
-    let state = cx.read(|cx| panel.read(cx).session());
+    let state = cx.read(|cx| panel.read(cx).session(cx));
     let top = state.top.clone().expect("the list scrolled");
     assert_eq!(top.repo, root);
     cx.quit();
@@ -729,5 +729,5 @@ fn quit_and_start_restore_the_panel_and_its_scroll_place(cx: &mut TestAppContext
     // The status came and the list scrolled: the place is read from the
     // list, not from the session.
     assert!(!cx.read(|cx| panel.read(cx).is_restoring()));
-    assert_eq!(cx.read(|cx| panel.read(cx).session()), state);
+    assert_eq!(cx.read(|cx| panel.read(cx).session(cx)), state);
 }

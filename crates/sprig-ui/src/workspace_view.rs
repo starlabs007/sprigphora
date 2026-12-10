@@ -31,11 +31,12 @@ use sprig_workspace::{
 
 use crate::{
     actions::{
-        ActivateTab, CloseTab, CompareWithHead, CycleViewMode, DiscardChanges, Find,
-        FindAndReplace, FindNext, FindPrevious, NewFile, NextTab, OpenFolder, OpenPaths,
-        OpenSettings, PreviousTab, QuickOpen, RefreshPreview, ReopenClosedTab, ResetZoom, Save,
-        SaveAs, SearchWorkspace, ShowGitPanel, StageFile, SwapSplitSides, ToggleDiffLayout,
-        ToggleFrameRate, ToggleScrollSync, ToggleSidebar, UnstageFile, ZoomIn, ZoomOut,
+        ActivateTab, AmendLastCommit, CloseTab, Commit, CompareWithHead, CycleViewMode,
+        DiscardChanges, Find, FindAndReplace, FindNext, FindPrevious, NewFile, NextTab, OpenFolder,
+        OpenPaths, OpenSettings, PreviousTab, QuickOpen, RefreshPreview, ReopenClosedTab,
+        ResetZoom, Save, SaveAs, SearchWorkspace, ShowGitPanel, StageFile, SwapSplitSides,
+        ToggleDiffLayout, ToggleFrameRate, ToggleScrollSync, ToggleSidebar, UnstageFile, ZoomIn,
+        ZoomOut,
     },
     assets::icons,
     diff_view::{self, BufferText, DiffView, DiffViewEvent},
@@ -71,6 +72,8 @@ pub struct MenuChecks {
     pub scroll_sync: bool,
     /// View ▸ Show Frame Rate (#140).
     pub show_fps: bool,
+    /// Git ▸ Amend Last Commit (#149): amend is on in the commit box.
+    pub amend: bool,
 }
 
 impl gpui::Global for MenuChecks {}
@@ -325,9 +328,16 @@ impl WorkspaceView {
         let git_events = cx.subscribe(&git, Self::on_git_event);
         // Branch and ahead/behind show in the status bar.
         let git_changed = cx.observe(&git, |_, _, cx| cx.notify());
-        let git_panel = cx.new(|cx| GitPanel::new(git.clone(), cx));
+        let git_panel = cx.new(|cx| GitPanel::new(git.clone(), window, cx));
         // In the window: a discard asks the user first (#148).
         let git_panel_events = cx.subscribe_in(&git_panel, window, Self::on_git_panel_event);
+        // Git ▸ Amend Last Commit has the checkmark of the commit box (#149).
+        let commit_box = git_panel.read(cx).commit_box().clone();
+        let commit_box_changed = cx.observe_in(&commit_box, window, |this, _, window, cx| {
+            if window.is_window_active() {
+                this.publish_menu_checks(cx);
+            }
+        });
         // The focused element is gone (it does not draw any more, or it is
         // an element of another window): keys and menu checks would go to
         // the window root, which has none of our actions (#118). Take the
@@ -418,6 +428,7 @@ impl WorkspaceView {
                 git_events,
                 git_changed,
                 git_panel_events,
+                commit_box_changed,
             ],
         };
         if show_fps {
@@ -745,6 +756,38 @@ impl WorkspaceView {
         if let Some(action) = self.active_file_action(FileActionKind::Discard, cx) {
             self.run_file_action(action, window, cx);
         }
+    }
+
+    /// Show the sidebar and the Git panel, and focus the summary field of
+    /// the commit box (#149).
+    fn focus_commit_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_visible = true;
+        self.show_sidebar_panel(SidebarPanel::Git, cx);
+        let commit_box = self.git_panel.read(cx).commit_box().clone();
+        commit_box.update(cx, |commit_box, cx| commit_box.focus_summary(window, cx));
+    }
+
+    /// Git ▸ Commit (G-15, #149): commit with the message of the commit
+    /// box. When the box cannot commit (no summary, nothing staged), show
+    /// it and focus the summary field.
+    fn commit(&mut self, _: &Commit, window: &mut Window, cx: &mut Context<Self>) {
+        let commit_box = self.git_panel.read(cx).commit_box().clone();
+        if !commit_box.update(cx, |commit_box, cx| commit_box.commit(window, cx)) {
+            self.focus_commit_box(window, cx);
+        }
+    }
+
+    /// Git ▸ Amend Last Commit (#149): turn amend on or off, show the commit
+    /// box and focus the summary field.
+    fn amend_last_commit(
+        &mut self,
+        _: &AmendLastCommit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let commit_box = self.git_panel.read(cx).commit_box().clone();
+        commit_box.update(cx, |commit_box, cx| commit_box.toggle_amend(window, cx));
+        self.focus_commit_box(window, cx);
     }
 
     /// ⌃⇧G: show the sidebar and the Git panel and focus its list (G-2).
@@ -1800,6 +1843,7 @@ impl WorkspaceView {
         let checks = MenuChecks {
             scroll_sync: self.scroll_sync,
             show_fps: self.show_fps(),
+            amend: self.git_panel.read(cx).commit_box().read(cx).is_amend(),
         };
         if cx.try_global::<MenuChecks>() != Some(&checks) {
             cx.set_global(checks);
@@ -1903,7 +1947,7 @@ impl WorkspaceView {
                 .as_ref()
                 .map(|panel| panel.read(cx).session())
                 .unwrap_or_default(),
-            git: self.git_panel.read(cx).session(),
+            git: self.git_panel.read(cx).session(cx),
         }
     }
 
@@ -2938,6 +2982,9 @@ impl Render for WorkspaceView {
             FileActionKind::Discard,
         ]
         .map(|kind| !list_focused && self.active_file_action(kind, cx).is_some());
+        let commit_box = self.git_panel.read(cx).commit_box().read(cx);
+        let can_commit = commit_box.target().is_some() && !commit_box.is_committing();
+        let can_amend = commit_box.can_toggle_amend();
         let theme = cx.theme();
         v_flex()
             .id("workspace")
@@ -2984,6 +3031,12 @@ impl Render for WorkspaceView {
             })
             .when(can_discard, |this| {
                 this.on_action(cx.listener(Self::discard_active_file))
+            })
+            // Git ▸ Commit and Amend Last Commit (#149): the commit box has
+            // a target repository; amend needs its commit.
+            .when(can_commit, |this| this.on_action(cx.listener(Self::commit)))
+            .when(can_amend, |this| {
+                this.on_action(cx.listener(Self::amend_last_commit))
             })
             // Enabled only for a document tab: a diff tab is read-only.
             .when(self.active_document.is_some(), |this| {

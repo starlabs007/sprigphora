@@ -13,15 +13,15 @@ use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType};
 use sprig_ui::{
     MAX_HEADING_LEVEL, MenuChecks, RecentItems,
     actions::{
-        About, ClearRecentItems, CloseTab, CloseWindow, CompareWithHead, CycleViewMode,
-        DiscardChanges, Find, FindAndReplace, FindNext, FindPrevious, Hide, HideOthers, InsertLink,
-        Minimize, NewFile, NextTab, OpenFile, OpenFolder, OpenRecentFile, OpenRecentWorkspace,
-        OpenSettings, PreviousTab, QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab,
-        ResetZoom, Save, SaveAs, SearchWorkspace, SetHeading, ShowAll, ShowDefaultSettings,
-        ShowGitPanel, ShowHelp, StageFile, SwapSplitSides, ToggleBold, ToggleBulletList,
-        ToggleDiffLayout, ToggleFrameRate, ToggleFullScreen, ToggleInlineCode, ToggleItalic,
-        ToggleNumberedList, ToggleQuote, ToggleScrollSync, ToggleSidebar, ToggleTaskList,
-        UnstageFile, Zoom, ZoomIn, ZoomOut,
+        About, AmendLastCommit, ClearRecentItems, CloseTab, CloseWindow, Commit, CompareWithHead,
+        CycleViewMode, DiscardChanges, Find, FindAndReplace, FindNext, FindPrevious, Hide,
+        HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFile, OpenFolder, OpenRecentFile,
+        OpenRecentWorkspace, OpenSettings, PreviousTab, QuickOpen, Quit, RefreshPreview,
+        RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace, SetHeading,
+        ShowAll, ShowDefaultSettings, ShowGitPanel, ShowHelp, StageFile, SwapSplitSides,
+        ToggleBold, ToggleBulletList, ToggleDiffLayout, ToggleFrameRate, ToggleFullScreen,
+        ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote, ToggleScrollSync,
+        ToggleSidebar, ToggleTaskList, UnstageFile, Zoom, ZoomIn, ZoomOut,
     },
     strings,
 };
@@ -120,7 +120,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action(strings::MENU_TOGGLE_FULL_SCREEN, ToggleFullScreen),
         ]),
-        git_menu(),
+        git_menu(checks),
         Menu::new(strings::MENU_WINDOW).items([
             MenuItem::action(strings::MENU_MINIMIZE, Minimize),
             MenuItem::action(strings::MENU_ZOOM, Zoom),
@@ -138,8 +138,10 @@ pub fn set_menus(cx: &mut App) {
 /// or a row of the file, has its action and no write is pending for it
 /// (#156 smoke 10.8). The file's rows come from a map of the status by
 /// path, made with the groups, so the check on each frame is cheap (P-7).
-/// Later M4 issues add commit, branch and remote items.
-pub fn git_menu() -> Menu {
+/// Commit and Amend Last Commit (#149) act on the commit box of the Git
+/// panel; Amend Last Commit has a checkmark while amend is on. Later M4
+/// issues add branch and remote items.
+pub fn git_menu(checks: MenuChecks) -> Menu {
     Menu::new(strings::MENU_GIT).items([
         MenuItem::action(strings::MENU_SHOW_GIT_PANEL, ShowGitPanel),
         MenuItem::action(strings::MENU_COMPARE_WITH_HEAD, CompareWithHead),
@@ -147,6 +149,9 @@ pub fn git_menu() -> Menu {
         MenuItem::action(strings::MENU_STAGE_FILE, StageFile),
         MenuItem::action(strings::MENU_UNSTAGE_FILE, UnstageFile),
         MenuItem::action(strings::MENU_DISCARD_CHANGES, DiscardChanges),
+        MenuItem::separator(),
+        MenuItem::action(strings::MENU_COMMIT, Commit),
+        MenuItem::action(strings::MENU_AMEND_LAST_COMMIT, AmendLastCommit).checked(checks.amend),
     ])
 }
 

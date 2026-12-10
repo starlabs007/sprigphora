@@ -229,24 +229,37 @@ impl ActionError {
     pub fn alert(&self, kind: FileActionKind) -> (&'static str, String) {
         let detail = match self {
             Self::Trash(reason) => reason.clone(),
-            Self::Git(GitError::Refused {
-                reason, message, ..
-            }) => match hint(*reason) {
-                Some(hint) => format!("{hint}\n\n{message}"),
-                None => message.clone(),
-            },
-            Self::Git(GitError::Failed { stderr, .. }) => stderr.clone(),
-            Self::Git(err) => err.to_string(),
+            Self::Git(err) => error_detail(err),
         };
         (kind.failed(), detail)
     }
 }
 
-/// The hint for a known reason of a refused stage, unstage or discard.
-/// Later writes (commit, branches, remotes) add theirs.
+/// The detail of an error alert of a git write: a hint for a known reason,
+/// then git's text.
+pub fn error_detail(err: &GitError) -> String {
+    match err {
+        GitError::Refused {
+            reason, message, ..
+        } => match hint(*reason) {
+            Some(hint) => format!("{hint}\n\n{message}"),
+            None => message.clone(),
+        },
+        GitError::Failed { stderr, .. } => stderr.clone(),
+        err => err.to_string(),
+    }
+}
+
+/// The hint for a known reason of a refused write: stage, unstage,
+/// discard, commit (#149). Later writes (branches, remotes) add theirs.
 fn hint(reason: Refusal) -> Option<&'static str> {
     match reason {
         Refusal::Locked => Some(strings::GIT_HINT_LOCKED),
+        Refusal::NoIdentity => Some(strings::GIT_HINT_NO_IDENTITY),
+        Refusal::HookFailed => Some(strings::GIT_HINT_HOOK_FAILED),
+        Refusal::NothingToCommit => Some(strings::GIT_HINT_NOTHING_TO_COMMIT),
+        Refusal::NothingToAmend => Some(strings::GIT_HINT_NOTHING_TO_AMEND),
+        Refusal::EmptyMessage => Some(strings::GIT_HINT_EMPTY_MESSAGE),
         _ => None,
     }
 }
