@@ -3,7 +3,7 @@
 //! the base is the index (else `HEAD`), and no marks or strip for an
 //! untracked file, an ignored file, a file in no repository, or Read mode.
 //! Revert of a hunk (issue #152, G-14): from the popover of a mark and from
-//! Edit ▸ Revert Hunk at Cursor, one undo step, nothing written before ⌘S,
+//! Edit ▸ Revert Change at Cursor, one undo step, nothing written before ⌘S,
 //! and CRLF kept.
 //! The fake git backend reads nothing and runs nothing; no test writes to
 //! the work tree (F-11).

@@ -245,7 +245,7 @@ and the real macOS menu.
 | # | Step | Expected |
 | --- | --- | --- |
 | 10.25 | In a test repo, open a tracked file in a split mode. Change one line so it is long, and wait for the marks. Click the line number of the changed line. | A popover shows just below and right of the click: the old line in the editor font, no colors, a long line cut at the edge, and a Revert button. It is not cut off by the window edge. |
-| 10.26 | Put the cursor on the changed line and use Edit ▸ Revert Hunk at Cursor from the menu bar. Then open an untracked file in a split mode and open the Edit menu. | The line has its old text. In the untracked file, Revert Hunk at Cursor is disabled. |
+| 10.26 | Put the cursor on the changed line and use Edit ▸ Revert Change at Cursor from the menu bar. Then open an untracked file in a split mode and open the Edit menu. | The line has its old text. In the untracked file, Revert Change at Cursor is disabled. |
 
 ## Before release
 

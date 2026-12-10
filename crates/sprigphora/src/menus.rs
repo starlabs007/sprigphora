@@ -90,7 +90,7 @@ pub fn set_menus(cx: &mut App) {
             ])),
             MenuItem::separator(),
             // G-14: enabled in an editor that can change and has git marks.
-            MenuItem::action(strings::MENU_REVERT_HUNK, RevertHunk),
+            MenuItem::action(strings::MENU_REVERT_CHANGE, RevertHunk),
         ]),
         // The editor pane handles these (E-10): enabled when the editor
         // shows.

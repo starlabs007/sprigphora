@@ -953,7 +953,7 @@ impl DocumentView {
         }
     }
 
-    /// Edit ▸ Revert Hunk at Cursor (G-14).
+    /// Edit ▸ Revert Change at Cursor (G-14).
     fn revert_hunk_at_cursor(
         &mut self,
         _: &RevertHunk,

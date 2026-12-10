@@ -2157,7 +2157,7 @@ Drawing:
   click outside it, an edit, a scroll, a mode change, a new file, or the
   editor losing the focus (`InputEvent::Blur`: the find bar, another tab)
   close it. Each popover has an id, so a click outside the old popover
-  does not close a new one. Edit ▸ Revert Hunk at Cursor (`RevertHunk`) reverts the hunk at the
+  does not close a new one. Edit ▸ Revert Change at Cursor (`RevertHunk`) reverts the hunk at the
   cursor line; it is enabled in an editor that can change and has the
   strip. `GitGutter::hunk_at_line` finds the hunk: the hunk whose lines
   hold the line, else a `Deleted` hunk at that line or the line below it

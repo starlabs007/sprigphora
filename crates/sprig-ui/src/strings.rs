@@ -110,8 +110,8 @@ pub const MENU_FIND_NEXT: &str = "Find Next";
 pub const MENU_FIND_PREVIOUS: &str = "Find Previous";
 /// Edit ▸ Find: show the Search panel (⌘⇧F, S-1).
 pub const MENU_SEARCH_WORKSPACE: &str = "Search Workspace…";
-/// Edit menu: Revert Hunk at Cursor (G-14).
-pub const MENU_REVERT_HUNK: &str = "Revert Hunk at Cursor";
+/// Edit menu: Revert Change at Cursor (G-14).
+pub const MENU_REVERT_CHANGE: &str = "Revert Change at Cursor";
 
 /// View menu: Toggle Sidebar.
 pub const MENU_TOGGLE_SIDEBAR: &str = "Toggle Sidebar";
