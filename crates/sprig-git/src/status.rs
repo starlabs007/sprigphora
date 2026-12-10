@@ -4,12 +4,27 @@
 //! With `-z` each record ends with a NUL, paths are raw bytes, and the
 //! old path of a rename is the record after it.
 
-use std::{ffi::OsString, os::unix::ffi::OsStringExt, path::PathBuf};
+use std::{
+    ffi::OsString,
+    os::unix::ffi::OsStringExt,
+    path::{Path, PathBuf},
+};
 
 use crate::{
-    AheadBehind, BranchStatus, Change, Conflict, EntryKind, GitError, Head, RepoStatus,
-    StatusEntry, SubmoduleState, Upstream, command::STATUS,
+    AheadBehind, BranchStatus, Change, Conflict, EntryKind, GitError, Head, RepoOperation,
+    RepoStatus, StatusEntry, SubmoduleState, Upstream, command::STATUS,
 };
+
+/// In the git folder during a merge: the commit that is merged.
+const MERGE_HEAD: &str = "MERGE_HEAD";
+/// In the git folder during a rebase (the merge backend, git's default).
+const REBASE_MERGE_DIR: &str = "rebase-merge";
+/// In the git folder during a rebase with the apply backend, and during
+/// `git am`.
+const REBASE_APPLY_DIR: &str = "rebase-apply";
+/// In [`REBASE_APPLY_DIR`] during `git am`, not a rebase: `git rebase
+/// --abort` cannot stop it, so the panel shows no bar for it.
+const AM_MARKER: &str = "applying";
 
 /// The subcommand name in errors.
 const COMMAND: &str = STATUS;
@@ -32,6 +47,22 @@ const NOT_SUBMODULE: &[u8] = b"N...";
 /// The `X` letter of the score field of a rename, and of a copy.
 const RENAME_LETTER: u8 = b'R';
 const COPY_LETTER: u8 = b'C';
+
+/// The merge or rebase in progress in the git folder `git_dir`, as git
+/// itself finds it (`wt-status.c`). A rebase that stopped at a merge
+/// conflict is a rebase.
+pub(crate) fn operation(git_dir: &Path) -> Option<RepoOperation> {
+    let apply = git_dir.join(REBASE_APPLY_DIR);
+    if git_dir.join(REBASE_MERGE_DIR).is_dir()
+        || (apply.is_dir() && !apply.join(AM_MARKER).exists())
+    {
+        Some(RepoOperation::Rebase)
+    } else if git_dir.join(MERGE_HEAD).is_file() {
+        Some(RepoOperation::Merge)
+    } else {
+        None
+    }
+}
 
 /// Parse the stdout of `git status --porcelain=v2 --branch -z`. Header
 /// lines that this parser does not know (for example `# stash`) are
@@ -261,6 +292,25 @@ fn error(record: &[u8], reason: &str) -> GitError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_operation_comes_from_the_files_of_the_git_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let git_dir = dir.path();
+        assert_eq!(operation(git_dir), None);
+        std::fs::write(git_dir.join(MERGE_HEAD), "0123\n").unwrap();
+        assert_eq!(operation(git_dir), Some(RepoOperation::Merge));
+        std::fs::create_dir(git_dir.join(REBASE_MERGE_DIR)).unwrap();
+        assert_eq!(operation(git_dir), Some(RepoOperation::Rebase));
+        std::fs::remove_dir(git_dir.join(REBASE_MERGE_DIR)).unwrap();
+        std::fs::remove_file(git_dir.join(MERGE_HEAD)).unwrap();
+        let apply = git_dir.join(REBASE_APPLY_DIR);
+        std::fs::create_dir(&apply).unwrap();
+        assert_eq!(operation(git_dir), Some(RepoOperation::Rebase));
+        // `git am`: no rebase to abort.
+        std::fs::write(apply.join(AM_MARKER), "").unwrap();
+        assert_eq!(operation(git_dir), None);
+    }
 
     /// Hash and modes that the parser skips.
     const HASH: &str = "0123456789abcdef0123456789abcdef01234567";

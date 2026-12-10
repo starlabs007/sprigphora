@@ -25,6 +25,13 @@
 //!   status does not show yet is dimmed (OQ-1).
 //! - The commit box at the top (#149, [`CommitBox`]) commits to the
 //!   repository of the selected row, else to the first repository.
+//! - Fetch, pull and push (#151, G-17): buttons in each section title (on
+//!   hover and on the selected row) ask the workspace view to run them
+//!   ([`GitPanelEvent::Remote`]). While one runs, the title shows a
+//!   spinner in place of the buttons; a click on it stops the command.
+//! - A merge or rebase in progress (#151 OQ-2) shows a bar above the list,
+//!   with its state, a hint to finish in Terminal and an Abort button
+//!   ([`GitPanelEvent::Abort`]; the workspace view asks first).
 
 use std::{collections::HashSet, ops::Range, path::PathBuf};
 
@@ -40,7 +47,7 @@ use gpui_component::{
     h_flex, v_flex,
 };
 use gpui_kit::assets::IconName;
-use sprig_git::RepoId;
+use sprig_git::{RepoId, RepoOperation};
 use sprig_workspace::{GitRowSession, GitSession, SessionGitGroup};
 
 use crate::{
@@ -50,7 +57,9 @@ use crate::{
     },
     assets::icons,
     commit_box::{CommitBox, CommitBoxEvent, CommitTarget},
+    document_view::loading_spinner,
     git_actions::{FileAction, FileActionKind},
+    git_remote::RemoteKind,
     git_store::{Badge, Git, GitGroup, GitOff, GitStore, PanelEntry, PanelRepo, RepoGroups},
     layout, strings,
     theme::{ThemeStore, hsla},
@@ -86,6 +95,22 @@ pub enum GitPanelEvent {
     Action(FileAction),
     /// The top row or a commit draft changed: the session must be saved.
     SessionChanged,
+    /// Fetch, pull or push the repository (a button of its section title,
+    /// #151).
+    Remote {
+        /// The repository.
+        repo: RepoId,
+        /// The command.
+        kind: RemoteKind,
+    },
+    /// Abort the merge or rebase of the repository (the Abort button of
+    /// its bar, #151 OQ-2). The workspace view asks the user first.
+    Abort {
+        /// The repository.
+        repo: RepoId,
+        /// What to abort.
+        operation: RepoOperation,
+    },
 }
 
 /// A row of the list.
@@ -780,6 +805,175 @@ impl GitPanel {
         }
     }
 
+    /// Fetch, pull or push the repository of the section at `repo` (a
+    /// button of its title, #151). Nothing while one of its commands runs.
+    pub fn run_remote(&mut self, repo: usize, kind: RemoteKind, cx: &mut Context<Self>) {
+        let Some(repo) = self.repos.get(repo).filter(|repo| repo.remote.is_none()) else {
+            return;
+        };
+        cx.emit(GitPanelEvent::Remote {
+            repo: repo.id.clone(),
+            kind,
+        });
+    }
+
+    /// Stop the fetch, pull or push of the section at `repo` (a click on
+    /// the spinner of its title).
+    pub fn cancel_remote(&mut self, repo: usize, cx: &mut Context<Self>) {
+        let Some(id) = self.repos.get(repo).map(|repo| repo.id.clone()) else {
+            return;
+        };
+        self.git.update(cx, |git, cx| git.cancel_remote(&id, cx));
+    }
+
+    /// The Abort button of the bar of the repository at `repo` (#151 OQ-2).
+    pub fn abort(&mut self, repo: usize, cx: &mut Context<Self>) {
+        let Some((id, operation)) = self
+            .repos
+            .get(repo)
+            .and_then(|repo| Some((repo.id.clone(), repo.operation?)))
+        else {
+            return;
+        };
+        cx.emit(GitPanelEvent::Abort {
+            repo: id,
+            operation,
+        });
+    }
+
+    /// The fetch, pull and push buttons of the section title at `ix` (of
+    /// the repository at `repo`), or the spinner of the command that runs.
+    /// The buttons show on hover and on the selected row, as the row
+    /// buttons; their debug selectors are set only on the selected row.
+    fn remote_buttons(
+        &self,
+        ix: usize,
+        repo: usize,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let Some(panel_repo) = self.repos.get(repo) else {
+            return Vec::new();
+        };
+        if let Some(progress) = panel_repo.remote {
+            let text = progress.text();
+            return vec![
+                div()
+                    .id(("git-remote-spinner", ix))
+                    .debug_selector(|| "git-remote-spinner".into())
+                    .flex_none()
+                    .cursor_pointer()
+                    .child(loading_spinner().xsmall())
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(format!(
+                            "{text} {}",
+                            strings::GIT_SYNC_CANCEL_TOOLTIP
+                        ))
+                        .build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.cancel_remote(repo, cx);
+                    }))
+                    .into_any_element(),
+            ];
+        }
+        RemoteKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let (selector, icon) = match kind {
+                    RemoteKind::Fetch => ("git-fetch", icons::GIT_FETCH),
+                    RemoteKind::Pull => ("git-pull", icons::GIT_PULL),
+                    RemoteKind::Push => ("git-push", icons::GIT_PUSH),
+                };
+                let label = kind.label();
+                div()
+                    .flex_none()
+                    .when(selected, |this| {
+                        this.debug_selector(move || selector.into())
+                    })
+                    .when(!selected, |this| {
+                        this.invisible()
+                            .group_hover(GIT_REPO_ROW_GROUP, |style| style.visible())
+                    })
+                    .child(
+                        Button::new((selector, ix))
+                            .ghost()
+                            .xsmall()
+                            .icon(icon)
+                            .tooltip(label)
+                            .accessibility_label(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.run_remote(repo, kind, cx);
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// The bars of the repositories with a merge or rebase in progress
+    /// (#151 OQ-2): the state and the repository, the hint, and Abort.
+    fn render_operation_bars(&self, cx: &Context<Self>) -> Vec<gpui::AnyElement> {
+        let theme = cx.theme();
+        self.repos
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, repo)| {
+                let state = match repo.operation? {
+                    RepoOperation::Merge => strings::GIT_MERGE_IN_PROGRESS,
+                    RepoOperation::Rebase => strings::GIT_REBASE_IN_PROGRESS,
+                };
+                Some(
+                    v_flex()
+                        .id(("git-operation-bar", ix))
+                        .debug_selector(|| "git-operation-bar".into())
+                        .w_full()
+                        .flex_none()
+                        .gap(px(layout::BAR_GAP))
+                        .px(px(layout::BAR_PADDING_X))
+                        .py(px(layout::FIND_BAR_PADDING_Y))
+                        .bg(theme.tab_bar)
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .child(
+                            h_flex()
+                                .gap(px(layout::BAR_GAP))
+                                // A warning, as the disk bar (F-5).
+                                .child(div().text_color(theme.warning).child(state))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(theme.muted_foreground)
+                                        .child(repo_name(&repo.id)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child(strings::GIT_OPERATION_HINT),
+                        )
+                        .child(
+                            div().child(
+                                Button::new(("git-abort", ix))
+                                    .debug_selector(|| "git-abort".into())
+                                    .small()
+                                    .label(strings::GIT_ABORT)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.abort(ix, cx);
+                                    })),
+                            ),
+                        )
+                        .into_any_element(),
+                )
+            })
+            .collect()
+    }
+
     /// One button of [`GitPanel::action_buttons`]. Its debug selector is
     /// set only on the selected row (tests click it). The click acts on the
     /// row that the button showed ([`GitPanel::press_button`]).
@@ -847,7 +1041,12 @@ impl GitPanel {
                         } else {
                             icons::EXPANDED
                         };
+                        let repo_ix = match row {
+                            GitRow::Repo(repo_ix) => repo_ix,
+                            _ => return None,
+                        };
                         h_flex()
+                            .group(SharedString::from(GIT_REPO_ROW_GROUP))
                             .gap(px(layout::BAR_GAP))
                             .child(Icon::new(chevron).xsmall().text_color(muted))
                             .child(
@@ -860,7 +1059,6 @@ impl GitPanel {
                                 this.child(Icon::new(icons::GIT_BRANCH).xsmall().text_color(muted))
                                     .child(
                                         div()
-                                            .flex_1()
                                             .min_w_0()
                                             .truncate()
                                             .text_xs()
@@ -868,6 +1066,9 @@ impl GitPanel {
                                             .child(branch),
                                     )
                             })
+                            // The buttons go to the right edge.
+                            .child(div().flex_1())
+                            .children(self.remote_buttons(ix, repo_ix, selected, cx))
                     }
                     GitRow::Group(repo, group) => {
                         let (group, files) = self.group(repo, group)?;
@@ -1086,6 +1287,10 @@ const GIT_ROW_GROUP: &str = "git-row";
 /// The hover group of a group title row.
 const GIT_GROUP_ROW_GROUP: &str = "git-group-row";
 
+/// The hover group of a section title row: its fetch, pull and push
+/// buttons show on hover (#151).
+const GIT_REPO_ROW_GROUP: &str = "git-repo-row";
+
 /// The name of a repository: the name of its root folder.
 fn repo_name(id: &RepoId) -> String {
     id.root()
@@ -1132,6 +1337,7 @@ impl Render for GitPanel {
             // The commit box (#149) shows with a repository.
             .when(message.is_none() && !self.repos.is_empty(), |this| {
                 this.child(self.commit_box.clone())
+                    .children(self.render_operation_bars(cx))
             })
             .child(
                 div()

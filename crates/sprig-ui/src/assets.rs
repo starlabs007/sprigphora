@@ -43,6 +43,11 @@ icon_assets!(
         // Branch picker: the Create row and a remote branch (G-16, #150).
         GitBranchPlus,
         Cloud,
+        // Fetch, pull and push (G-17, #151).
+        RefreshCw,
+        ArrowDownToLine,
+        ArrowUpFromLine,
+        ArrowUpDown,
     ]
 );
 
@@ -139,9 +144,17 @@ pub mod icons {
     pub const BRANCH_DELETE: IconName = IconName::Trash;
     /// Branch picker: the mark of the current branch.
     pub const BRANCH_CURRENT: IconName = IconName::Check;
+    /// Fetch (G-17, #151): the Git panel section title.
+    pub const GIT_FETCH: IconName = IconName::RefreshCw;
+    /// Pull: the Git panel section title.
+    pub const GIT_PULL: IconName = IconName::ArrowDownToLine;
+    /// Push: the Git panel section title.
+    pub const GIT_PUSH: IconName = IconName::ArrowUpFromLine;
+    /// The sync item of the status bar: Fetch, Pull and Push.
+    pub const GIT_SYNC: IconName = IconName::ArrowUpDown;
 
     /// All of them, for the test.
-    pub const ALL: [IconName; 43] = [
+    pub const ALL: [IconName; 47] = [
         ALERT_NOTE,
         ALERT_TIP,
         ALERT_IMPORTANT,
@@ -185,6 +198,10 @@ pub mod icons {
         BRANCH_CREATE,
         BRANCH_DELETE,
         BRANCH_CURRENT,
+        GIT_FETCH,
+        GIT_PULL,
+        GIT_PUSH,
+        GIT_SYNC,
     ];
 }
 

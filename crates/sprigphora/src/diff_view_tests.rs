@@ -71,6 +71,7 @@ fn setup(dir: &TempDir) -> (PathBuf, Arc<FakeGitBackend>, RepoId) {
                     submodule: None,
                 },
             }],
+            operation: None,
         },
     );
     git.set_blob(&repo, BlobRev::Head, FILE, Some(HEAD_TEXT.as_bytes()));

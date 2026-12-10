@@ -108,6 +108,7 @@ fn root_status() -> RepoStatus {
             entry("staged.md", ordinary(Change::Modified, Change::Unmodified)),
             entry("new.md", EntryKind::Untracked),
         ],
+        operation: None,
     }
 }
 

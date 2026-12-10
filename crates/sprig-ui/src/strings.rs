@@ -130,6 +130,16 @@ pub const MENU_DISCARD_CHANGES: &str = "Discard Changes\u{2026}";
 pub const MENU_COMMIT: &str = "Commit";
 /// Git menu: turn amend on or off in the commit box (a checkmark).
 pub const MENU_AMEND_LAST_COMMIT: &str = "Amend Last Commit";
+/// Git menu, Git panel section title and status bar menu: fetch from the
+/// remote (G-17, #151).
+pub const MENU_FETCH: &str = "Fetch";
+/// Git menu, section title and status bar menu: pull into the branch.
+pub const MENU_PULL: &str = "Pull";
+/// Git menu, section title and status bar menu: push the branch.
+pub const MENU_PUSH: &str = "Push";
+/// Git menu: abort the merge or rebase in progress, after a confirm
+/// (#151 OQ-2, #161 review).
+pub const MENU_ABORT_MERGE: &str = "Abort Merge\u{2026}";
 /// View menu: Cycle View Mode.
 pub const MENU_CYCLE_VIEW_MODE: &str = "Cycle View Mode";
 /// View menu: side by side ↔ inline in the active diff tab.
@@ -913,6 +923,76 @@ pub const GIT_HINT_BRANCH_EXISTS: &str = "A branch with this name exists already
 pub const GIT_HINT_INVALID_NAME: &str =
     "Git does not accept this branch name. A name cannot have spaces or some other characters.";
 
+// Fetch, pull and push (G-17, G-18, #151).
+
+/// The status bar while a fetch runs; a percent can follow.
+pub const GIT_FETCHING: &str = "Fetching\u{2026}";
+/// The status bar while a pull runs.
+pub const GIT_PULLING: &str = "Pulling\u{2026}";
+/// The status bar while a push runs.
+pub const GIT_PUSHING: &str = "Pushing\u{2026}";
+/// The status bar after a click on a running fetch, pull or push, until
+/// git stops.
+pub const GIT_CANCELLING: &str = "Stopping\u{2026}";
+/// Tooltip of the sync item of the status bar when no remote command runs.
+pub const GIT_SYNC_TOOLTIP: &str = "Fetch, pull or push";
+/// Tooltip of the sync item and of the section title spinner while a remote
+/// command runs.
+pub const GIT_SYNC_CANCEL_TOOLTIP: &str = "Click to stop";
+/// Title of the alert when a fetch fails.
+pub const GIT_FETCH_FAILED: &str = "Could not fetch.";
+/// Title of the alert when a pull fails.
+pub const GIT_PULL_FAILED: &str = "Could not pull.";
+/// Title of the alert when a push fails.
+pub const GIT_PUSH_FAILED: &str = "Could not push.";
+/// Hint: the remote refused the credentials, or git needed some.
+pub const GIT_HINT_AUTH_FAILED: &str = "The remote did not accept your credentials. For SSH, add your key to the SSH agent (\u{201C}ssh-add\u{201D}). For HTTPS, store your credentials with a credential helper (for example the macOS Keychain). The app never asks for a password.";
+/// Hint: ssh does not know the host key of the remote.
+pub const GIT_HINT_HOST_KEY_UNKNOWN: &str = "SSH does not know this server yet. Connect to it once in Terminal (for example with \u{201C}git fetch\u{201D}), check its fingerprint and accept it. Then try again.";
+/// Hint: the remote repository is not there, or the user may not see it.
+pub const GIT_HINT_REMOTE_NOT_FOUND: &str = "The remote repository was not found, or you do not have access to it. Check the remote URL (\u{201C}git remote -v\u{201D}).";
+/// Hint: the remote has commits that the branch does not have. No force
+/// push in v1.0 (#147 OQ-3).
+pub const GIT_HINT_PUSH_REJECTED: &str =
+    "The remote has commits that your branch does not have. Pull first, then push again.";
+/// Hint: the pull stopped with conflicts.
+pub const GIT_HINT_CONFLICTS: &str = "The pull stopped with conflicts. The files are in Merge Conflicts in the Git panel. Resolve them and finish in Terminal, or abort.";
+/// Hint: the branches diverged and the config does not say how to pull.
+pub const GIT_HINT_DIVERGED: &str = "Your branch and its upstream both have new commits, and your git config does not say how to combine them. Set \u{201C}pull.rebase\u{201D} in Terminal (true to rebase, false to merge), then pull again.";
+/// Hint: the branch has no upstream to pull from.
+pub const GIT_HINT_NO_UPSTREAM: &str = "The branch has no upstream branch to pull from. Push it first, or set its upstream in Terminal.";
+/// Hint: the branch has no upstream and no remote could be chosen for it.
+pub const GIT_HINT_NO_PUSH_REMOTE: &str =
+    "Git cannot choose a remote for this branch. Set one in Terminal.";
+
+// Merge or rebase in progress (#151 OQ-2).
+
+/// The bar of a repository with a merge in progress.
+pub const GIT_MERGE_IN_PROGRESS: &str = "Merge in progress";
+/// The bar of a repository with a rebase in progress.
+pub const GIT_REBASE_IN_PROGRESS: &str = "Rebase in progress";
+/// The hint of the bar: there is no Continue button in v1.0 (G-20).
+pub const GIT_OPERATION_HINT: &str = "Resolve the conflicts, then finish in Terminal.";
+/// The Abort button of the bar.
+pub const GIT_ABORT: &str = "Abort";
+/// The confirm alert of an abort of a merge.
+pub const GIT_ABORT_MERGE_CONFIRM: &str = "Abort the merge?";
+/// The confirm alert of an abort of a rebase.
+pub const GIT_ABORT_REBASE_CONFIRM: &str = "Abort the rebase?";
+/// The detail of the confirm alert of an abort of a merge.
+pub const GIT_ABORT_MERGE_DETAIL: &str = "The branch, the staged changes and the files get their state from before the merge back. Your conflict resolutions are lost.";
+/// The detail of the confirm alert of an abort of a rebase.
+pub const GIT_ABORT_REBASE_DETAIL: &str =
+    "The branch gets its commits from before the rebase back. Your conflict resolutions are lost.";
+/// The button of the confirm alert of an abort of a merge.
+pub const GIT_ABORT_MERGE: &str = "Abort Merge";
+/// The button of the confirm alert of an abort of a rebase.
+pub const GIT_ABORT_REBASE: &str = "Abort Rebase";
+/// Title of the alert when an abort of a merge fails.
+pub const GIT_ABORT_MERGE_FAILED: &str = "Could not abort the merge.";
+/// Title of the alert when an abort of a rebase fails.
+pub const GIT_ABORT_REBASE_FAILED: &str = "Could not abort the rebase.";
+
 // Diff view (G-7, G-8, G-10).
 
 /// Diff view: the file in the `HEAD` commit.
@@ -1008,6 +1088,16 @@ pub fn git_ahead(count: u32) -> String {
 /// Commits behind the upstream, in the status bar (G-3).
 pub fn git_behind(count: u32) -> String {
     format!("↓{count}")
+}
+
+/// The status bar text of a running fetch, pull or push: its label
+/// ([`GIT_PULLING`]), then the percent of git's current phase, if git
+/// knows it.
+pub fn git_remote_progress(label: &str, percent: Option<u8>) -> String {
+    match percent {
+        Some(percent) => format!("{label} {percent}%"),
+        None => label.to_owned(),
+    }
 }
 
 /// Tooltip of the branch in the status bar.

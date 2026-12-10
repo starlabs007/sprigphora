@@ -8,7 +8,9 @@ use std::{
 
 use crate::{
     GitError, Refusal,
-    command::{ADD, BRANCH, COMMIT, LOG, RESET, RESTORE, REV_PARSE, SWITCH, refused},
+    command::{
+        ADD, BRANCH, COMMIT, LOG, MERGE, REBASE, RESET, RESTORE, REV_PARSE, SWITCH, refused,
+    },
 };
 
 /// Read the paths from stdin, each one ended by NUL: no limit on the
@@ -55,6 +57,12 @@ pub(crate) const SWITCH_REMOTE: &[&str] = &[SWITCH, "--track"];
 pub(crate) const DELETE_BRANCH: &[&str] = &[BRANCH, "-d"];
 /// Delete a branch also when it is not merged.
 pub(crate) const FORCE_DELETE_BRANCH: &[&str] = &[BRANCH, "-D"];
+/// Stop the merge in progress: the branch, the index and the work tree get
+/// their state before it back (#151).
+pub(crate) const ABORT_MERGE: &[&str] = &[MERGE, "--abort"];
+/// Stop the rebase in progress: the branch gets its commits before it back
+/// (#151).
+pub(crate) const ABORT_REBASE: &[&str] = &[REBASE, "--abort"];
 
 /// The arguments of a command that reads its paths from stdin.
 pub(crate) fn with_paths_on_stdin(args: &[&'static str]) -> Vec<&'static str> {
@@ -110,7 +118,7 @@ const REFUSALS: &[(Refusal, &[&str], &[&str])] = &[
     // exists.".
     (
         Refusal::Locked,
-        &[ADD, RESET, RESTORE, COMMIT, SWITCH, BRANCH],
+        &[ADD, RESET, RESTORE, COMMIT, SWITCH, BRANCH, MERGE, REBASE],
         &[".lock': File exists"],
     ),
     // "*** Please tell me who you are." (no name, or no email and

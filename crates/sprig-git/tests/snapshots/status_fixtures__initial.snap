@@ -24,4 +24,5 @@ RepoStatus {
             kind: Untracked,
         },
     ],
+    operation: None,
 }

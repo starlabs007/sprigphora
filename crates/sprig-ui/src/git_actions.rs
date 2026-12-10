@@ -251,10 +251,18 @@ pub fn error_detail(err: &GitError) -> String {
 }
 
 /// The hint for a known reason of a refused write: stage, unstage,
-/// discard, commit (#149), branches (#150). Later writes (remotes) add
-/// theirs. A branch that is not merged has its own alert (Delete Anyway).
+/// discard, commit (#149), branches (#150), fetch, pull and push (#151). A
+/// branch that is not merged has its own alert (Delete Anyway).
 fn hint(reason: Refusal) -> Option<&'static str> {
     match reason {
+        Refusal::AuthFailed => Some(strings::GIT_HINT_AUTH_FAILED),
+        Refusal::HostKeyUnknown => Some(strings::GIT_HINT_HOST_KEY_UNKNOWN),
+        Refusal::RemoteNotFound => Some(strings::GIT_HINT_REMOTE_NOT_FOUND),
+        Refusal::PushRejected => Some(strings::GIT_HINT_PUSH_REJECTED),
+        Refusal::Conflicts => Some(strings::GIT_HINT_CONFLICTS),
+        Refusal::Diverged => Some(strings::GIT_HINT_DIVERGED),
+        Refusal::NoUpstream => Some(strings::GIT_HINT_NO_UPSTREAM),
+        Refusal::NoPushRemote => Some(strings::GIT_HINT_NO_PUSH_REMOTE),
         Refusal::LocalChanges => Some(strings::GIT_HINT_LOCAL_CHANGES),
         Refusal::BranchExists => Some(strings::GIT_HINT_BRANCH_EXISTS),
         Refusal::InvalidName => Some(strings::GIT_HINT_INVALID_NAME),
@@ -264,7 +272,7 @@ fn hint(reason: Refusal) -> Option<&'static str> {
         Refusal::NothingToCommit => Some(strings::GIT_HINT_NOTHING_TO_COMMIT),
         Refusal::NothingToAmend => Some(strings::GIT_HINT_NOTHING_TO_AMEND),
         Refusal::EmptyMessage => Some(strings::GIT_HINT_EMPTY_MESSAGE),
-        _ => None,
+        Refusal::NotMerged => None,
     }
 }
 

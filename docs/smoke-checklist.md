@@ -220,6 +220,20 @@ Real git, real keys, the real menu bar and remotes only: the rest is in `sprigph
 | 10.16 | In the picker, type `try-it` and press ⏎. Make a commit on `try-it`, then switch back to the first branch. In the picker, select `try-it` and click its trash button; click Delete. | ⏎ creates `try-it` and switches to it. The delete shows "Delete the branch “try-it”?", then a second alert "The branch “try-it” is not merged." with git's text; Delete Anyway deletes it, and the picker stays open without `try-it`. `git branch` in Terminal agrees. |
 | 10.17 | In a clone with a remote branch that has no local branch (for example `origin/feature`), open the picker and choose it. Run `git branch -vv` in Terminal. | The remote row has a cloud icon and "remote". After the switch, a local `feature` branch tracks `origin/feature`, and its remote row is no longer in the picker. |
 
+### Fetch, pull and push (G-17, G-18, #151)
+
+Real remotes, real credentials and the real menu bar only: the rest is in `sprigphora/src/remote_flow_tests.rs`.
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 10.18 | In a clone with an SSH remote (key in the SSH agent), open the Git menu. Use Git ▸ Fetch. Then click the ↑↓ item after the branch in the status bar and choose Pull. Make a commit, then move the pointer over the section title in the Git panel and click Push (arrow up). | Fetch, Pull, Push and Abort Merge… are the last items of the Git menu, after a separator; Abort Merge… is disabled. The ↑↓ menu opens above the item with Fetch, Pull and Push. Each command shows a spinner and "Fetching…", "Pulling…" or "Pushing…" (with a percent when git sends one) in the status bar and a spinner in the section title, then the status bar shows the new ↑ ↓ counts. `git log origin/main -1` in Terminal shows the pushed commit. |
+| 10.19 | Do 10.18 again in a clone with an HTTPS remote whose credentials are in the macOS Keychain (`credential.helper osxkeychain`). | The three commands work. No password prompt shows. |
+| 10.20 | In Keychain Access, change the password of that HTTPS remote to a wrong one. Use Git ▸ Fetch. Then put the right password back. | An alert "Could not fetch." with the credentials hint and git's text. No password prompt shows. |
+| 10.21 | In a clone with an SSH remote on a host that is not in `~/.ssh/known_hosts` (or remove its line), use Git ▸ Fetch. | An alert "Could not fetch." with the hint to connect once in Terminal and git's text. |
+| 10.22 | In a test repo, add a large remote and make `git fetch` use it: `git remote add big https://github.com/torvalds/linux.git` and `git config branch.main.remote big`. Use Git ▸ Fetch. While "Fetching…" shows, click the status bar item. Look at Activity Monitor for `git` and `ssh` processes. Then run `git config branch.main.remote origin` and `git remote remove big`. | The text changes to "Stopping…", then the item shows ↑↓ again, with no alert. No `git` process of the app is left. Git ▸ Fetch works again. |
+| 10.23 | Make a commit that changes line 1 of `a.md`; have a second clone push a commit that changes the same line. Set `git config pull.rebase false` and use Git ▸ Pull. Click OK, then click Abort in the bar; click Cancel; open the Git menu; click Abort again, then Abort Merge. Then do it again with `pull.rebase true`, and use Git ▸ Abort Merge… in place of the bar button. | An alert "Could not pull." with the conflicts hint. The Git panel shows a bar "Merge in progress" (then "Rebase in progress") with the repository name, "Resolve the conflicts, then finish in Terminal." and Abort; `a.md` is in Merge Conflicts. Cancel changes nothing. Git ▸ Abort Merge… is enabled. Abort Merge (Abort Rebase) ends it: the bar goes, `git status` in Terminal shows no merge (rebase), and `git log -1` shows your commit. |
+| 10.24 | Turn on View ▸ Show Frame Rate. Push a commit from the app, then stop all input and wait 10 s. | The spinner goes when the push ends. The counter shows "0 fps", and Activity Monitor shows about 0 % CPU for the app (P-8). |
+
 ## Before release
 
 | # | Check |

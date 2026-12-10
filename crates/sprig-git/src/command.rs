@@ -46,6 +46,8 @@ pub(crate) const PUSH: &str = "push";
 pub(crate) const CONFIG: &str = "config";
 pub(crate) const REMOTE: &str = "remote";
 pub(crate) const SYMBOLIC_REF: &str = "symbolic-ref";
+pub(crate) const MERGE: &str = "merge";
+pub(crate) const REBASE: &str = "rebase";
 
 /// The size of each read of the stderr of a remote command.
 const STDERR_CHUNK: usize = 8 * 1024;

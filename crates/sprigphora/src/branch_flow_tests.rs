@@ -85,6 +85,7 @@ fn status(head: Head) -> RepoStatus {
             upstream: None,
         },
         entries: Vec::new(),
+        operation: None,
     }
 }
 

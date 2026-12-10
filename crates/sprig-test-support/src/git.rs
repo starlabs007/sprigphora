@@ -11,7 +11,7 @@ use std::{
 
 use sprig_git::{
     BlobRev, Branch, BranchKind, BranchStatus, CancelHandle, Change, EntryKind, GitBackend,
-    GitError, GitProgress, Head, Refusal, RepoId, RepoInfo, RepoStatus, StatusEntry,
+    GitError, GitProgress, Head, Refusal, RepoId, RepoInfo, RepoOperation, RepoStatus, StatusEntry,
 };
 
 /// The git folder of a fake repository, below its root.
@@ -27,6 +27,8 @@ const BLOB_COMMAND: &str = "cat-file";
 const COMMIT_COMMAND: &str = "commit";
 const SWITCH_COMMAND: &str = "switch";
 const BRANCH_COMMAND: &str = "branch";
+const MERGE_COMMAND: &str = "merge";
+const REBASE_COMMAND: &str = "rebase";
 
 /// The exit status text of a git error that is not fatal.
 const ERROR_EXIT_STATUS: &str = "exit status: 1";
@@ -104,6 +106,16 @@ pub enum WriteCall {
         /// The repository.
         repo: RepoId,
     },
+    /// [`GitBackend::abort_merge`].
+    AbortMerge {
+        /// The repository.
+        repo: RepoId,
+    },
+    /// [`GitBackend::abort_rebase`].
+    AbortRebase {
+        /// The repository.
+        repo: RepoId,
+    },
 }
 
 /// The exit status text of the fake errors: the status of a fatal git
@@ -173,6 +185,7 @@ impl FakeGitBackend {
                         ..BranchStatus::default()
                     },
                     entries: Vec::new(),
+                    operation: None,
                 },
                 ..FakeRepo::default()
             });
@@ -310,7 +323,9 @@ impl FakeGitBackend {
             | WriteCall::DeleteBranch { repo, .. }
             | WriteCall::Fetch { repo }
             | WriteCall::Pull { repo }
-            | WriteCall::Push { repo } => repo.clone(),
+            | WriteCall::Push { repo }
+            | WriteCall::AbortMerge { repo }
+            | WriteCall::AbortRebase { repo } => repo.clone(),
         };
         state.writes.push(call);
         if let Some(error) = state.fail_next_write.take() {
@@ -369,6 +384,32 @@ impl FakeGitBackend {
             fake.status = status;
         }
         Ok(())
+    }
+}
+
+impl FakeGitBackend {
+    /// [`GitBackend::abort_merge`] and `abort_rebase`: the operation of
+    /// the status ends and its conflicts go, as when git gives the state
+    /// before it back. With no such operation, git's error.
+    fn abort(&self, call: WriteCall, operation: RepoOperation) -> Result<(), GitError> {
+        self.write(call, |fake| {
+            if fake.status.operation != Some(operation) {
+                return Err(match operation {
+                    RepoOperation::Merge => failed(
+                        MERGE_COMMAND,
+                        "fatal: There is no merge to abort (MERGE_HEAD missing).".into(),
+                    ),
+                    RepoOperation::Rebase => {
+                        failed(REBASE_COMMAND, "fatal: No rebase in progress?".into())
+                    }
+                });
+            }
+            fake.status.operation = None;
+            fake.status
+                .entries
+                .retain(|entry| !matches!(entry.kind, EntryKind::Unmerged { .. }));
+            Ok(())
+        })
     }
 }
 
@@ -887,6 +928,16 @@ impl GitBackend for FakeGitBackend {
         let call = WriteCall::Push { repo: repo.clone() };
         self.remote(call, repo, progress, cancel)
     }
+
+    fn abort_merge(&self, repo: &RepoId) -> Result<(), GitError> {
+        let call = WriteCall::AbortMerge { repo: repo.clone() };
+        self.abort(call, RepoOperation::Merge)
+    }
+
+    fn abort_rebase(&self, repo: &RepoId) -> Result<(), GitError> {
+        let call = WriteCall::AbortRebase { repo: repo.clone() };
+        self.abort(call, RepoOperation::Rebase)
+    }
 }
 
 #[cfg(test)]
@@ -933,6 +984,7 @@ mod tests {
                 path: "new.md".into(),
                 kind: EntryKind::Untracked,
             }],
+            operation: None,
         };
         git.set_status(&repo, status.clone());
         assert_eq!(git.status(&repo).unwrap(), status);
@@ -1109,6 +1161,7 @@ mod tests {
                 ..git.status(&repo).unwrap().branch
             },
             entries: Vec::new(),
+            operation: None,
         };
         git.set_remote_script(&repo, vec![phase(50), phase(100)], Some(pulled.clone()));
 

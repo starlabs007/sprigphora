@@ -42,6 +42,19 @@ pub struct RepoStatus {
     /// gives them: tracked entries in path order, then untracked ones in
     /// path order.
     pub entries: Vec<StatusEntry>,
+    /// A merge or rebase that waits for the user, for example after a pull
+    /// stopped with conflicts (#151 OQ-2). `None` when there is none.
+    pub operation: Option<RepoOperation>,
+}
+
+/// A merge or rebase in progress: git waits for the user to resolve the
+/// conflicts and go on, or to abort it (#151).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RepoOperation {
+    /// A merge (`MERGE_HEAD` in the git folder).
+    Merge,
+    /// A rebase (`rebase-merge/` or `rebase-apply/` in the git folder).
+    Rebase,
 }
 
 /// The `# branch.*` lines of the status.

@@ -311,6 +311,7 @@ fn git_status() -> RepoStatus {
             entry(FIXTURE_FILE, ordinary(Change::Unmodified, Change::Modified)),
             entry(SECOND_TAB_FILE, EntryKind::Untracked),
         ],
+        operation: None,
     }
 }
 
