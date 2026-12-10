@@ -20,8 +20,8 @@ use futures_channel::oneshot;
 use gpui::{
     App, AppContext as _, Context, DragMoveEvent, Empty, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, ListOffset,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, PromptButton, PromptLevel, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, PromptButton, PromptLevel,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div,
     prelude::FluentBuilder as _, px, relative,
 };
 use gpui_base::input::InputHighlighterFactory;
@@ -881,9 +881,9 @@ impl DocumentView {
         self.git_gutter.as_ref()?.read(cx).hunk_at_line(line, cx)
     }
 
-    /// A mouse down in the editor area, before the editor gets it: on a git
-    /// mark, show the popover of its hunk. The editor still gets the event,
-    /// so the cursor goes to that line.
+    /// A mouse down in the editor area, before the editor gets it: in the
+    /// gutter beside a git mark, show the popover of its hunk. The editor
+    /// still gets the event, so the cursor goes to that line.
     fn gutter_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -897,16 +897,7 @@ impl DocumentView {
             return;
         };
         let editor = editor.read(cx);
-        let Some(InputHit {
-            area:
-                InputHitArea::Gutter {
-                    column: Some(GutterColumn::Decorations),
-                    ..
-                },
-            row: Some(line),
-            ..
-        }) = editor.hit_test(event.position)
-        else {
+        let Some(line) = gutter_row(editor, event.position) else {
             return;
         };
         let scroll = editor.scroll_offset();
@@ -2980,6 +2971,20 @@ impl Render for DocumentView {
         root.child(body(split.into_any_element()))
             .children(self.after_layout(cx))
             .children(self.render_loading(cx))
+    }
+}
+
+/// The editor row of a click in the gutter (G-14): on the mark strip, the
+/// line numbers or the margin, so the whole gutter beside a marked line
+/// opens its popover. Not on a fold icon: that click folds.
+fn gutter_row(editor: &EditorState, position: Point<Pixels>) -> Option<usize> {
+    match editor.hit_test(position)? {
+        InputHit {
+            area: InputHitArea::Gutter { column, .. },
+            row,
+            ..
+        } if column != Some(GutterColumn::FoldIcons) => row,
+        _ => None,
     }
 }
 

@@ -2146,10 +2146,13 @@ Drawing:
   many mixed marks make one quad each, each frame (5000 marks: 32 ms per
   frame). Bucket them to about `GUTTER_RULER_BUCKETS` (400) entries
   (strongest kind wins) before `set`: 0.45 ms per keystroke and frame.
-- Hunk revert (G-14, #152): a click on a mark (`EditorState::hit_test`
-  gives `GutterColumn::Decorations` and the row, in a capture listener
-  before the editor) opens `HunkPopover` (`sprig-ui/src/hunk_popover.rs`)
-  at the click: the base lines of the hunk, no colors, at most
+- Hunk revert (G-14, #152): a click in the gutter of a marked line (the
+  mark strip, the line numbers or the margin; not a fold icon, which
+  folds) opens `HunkPopover` (`sprig-ui/src/hunk_popover.rs`) at the
+  click. `EditorState::hit_test` gives the gutter column and the row, in
+  a capture listener before the editor, so the editor still gets the
+  click (the line is selected). The 3 px strip alone was too small to
+  hit (owner, #162). The popover shows the base lines of the hunk, no colors, at most
   `HUNK_POPOVER_MAX_LINES` (20) then "N more lines", and Revert. Esc, a
   click outside it, an edit, a scroll, a mode change, a new file, or the
   editor losing the focus (`InputEvent::Blur`: the find bar, another tab)

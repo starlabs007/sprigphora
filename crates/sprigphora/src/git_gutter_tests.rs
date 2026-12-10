@@ -541,6 +541,36 @@ impl Flow {
         })
     }
 
+    /// A window point in gutter column `column`, beside editor line `line`.
+    fn gutter_point(
+        &self,
+        line: usize,
+        column: GutterColumn,
+        cx: &TestAppContext,
+    ) -> gpui::Point<gpui::Pixels> {
+        let document = self.document(cx);
+        cx.read(|cx| {
+            let editor = document
+                .read(cx)
+                .editor()
+                .expect("the editor exists")
+                .read(cx);
+            let row = editor.row_bounds(line).expect("the line shows");
+            (0..(row.size.width / px(1.)) as i32)
+                .map(|x| point(row.origin.x + px(x as f32), row.center().y))
+                .find(|at| {
+                    matches!(
+                        editor.hit_test(*at),
+                        Some(InputHit {
+                            area: InputHitArea::Gutter { column: Some(found), .. },
+                            ..
+                        }) if found == column
+                    )
+                })
+                .expect("the column shows")
+        })
+    }
+
     fn click_at(&self, at: gpui::Point<gpui::Pixels>, cx: &mut TestAppContext) {
         self.visual(cx).simulate_click(at, Modifiers::none());
         self.draw(cx);
@@ -841,4 +871,16 @@ fn a_revert_at_the_last_line_removes_a_final_newline_that_the_base_has_not(
     flow.cursor_to_line(1, cx);
     flow.revert_at_cursor(cx);
     assert_eq!(flow.text(cx), "one\nTWO");
+}
+
+#[gpui::test]
+fn a_click_on_the_line_number_of_a_marked_line_opens_the_popover(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    flow.click_at(flow.gutter_point(1, GutterColumn::LineNumbers, cx), cx);
+    assert!(flow.popover_shows(cx));
+    // A line with no mark: the click only moves the cursor.
+    flow.keys("escape", cx);
+    flow.click_at(flow.gutter_point(0, GutterColumn::LineNumbers, cx), cx);
+    assert!(!flow.popover_shows(cx));
 }
