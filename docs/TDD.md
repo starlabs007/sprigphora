@@ -1226,7 +1226,11 @@ started, not a newer one in the field). `WorkspaceView::open_at_match`:
 - Scroll: a `Place` after the next layout, as for a mode change. The
   editor gets the match line with `MATCH_CONTEXT_LINES` (3) lines above it
   at the top; the preview gets the block that holds the match line at the
-  top. Only the panes that show scroll.
+  top. Only the panes that show scroll. In a split mode with scroll sync
+  off, a tab that already shows the file keeps the preview place
+  (`Place::preview` is `None`, no reveal), as find does (owner, PR #167);
+  a file that loads (a new tab) has no place to keep, so both panes go
+  to the match.
 - Marks (owner, PR #112): if the editor shows, the find bar opens with
   the query, at the next frame (it needs the window). It marks all
   matches as ⌘F does; the clicked match is the current one (the stronger

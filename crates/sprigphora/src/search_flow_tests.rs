@@ -64,11 +64,31 @@ fn open(cx: &mut TestAppContext) -> Flow {
 
 /// A workspace window with `files` (name and text), with no session file.
 pub(crate) fn open_with(files: &[(&str, &str)], cx: &mut TestAppContext) -> Flow {
+    open_with_settings(files, None, cx)
+}
+
+/// [`open_with`], with a settings file (`settings.json` text) in the
+/// temp folder, outside the workspace root.
+pub(crate) fn open_with_settings(
+    files: &[(&str, &str)],
+    settings: Option<&str>,
+    cx: &mut TestAppContext,
+) -> Flow {
     let dir = tempfile::tempdir().unwrap();
-    let root = fs::canonicalize(dir.path()).unwrap();
+    let mut root = fs::canonicalize(dir.path()).unwrap();
+    if settings.is_some() {
+        // The settings file is not in the workspace (no search result).
+        root.push("workspace");
+        fs::create_dir(&root).unwrap();
+    }
     write(&root, files);
+    let settings = settings.map(|text| {
+        let path = dir.path().join("settings.json");
+        fs::write(&path, text).unwrap();
+        path
+    });
     let paths = AppPaths {
-        settings: None,
+        settings,
         default_settings: None,
         session: None,
     };

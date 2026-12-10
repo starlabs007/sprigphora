@@ -329,7 +329,7 @@ This whole section moves to v1.1. The MVP does not include it.
 | S-1 | Search text in the workspace of the window (⌘⇧F). Options: case, whole word, regex. | P0 |
 | S-2 | Respect `.gitignore`. Include/exclude glob filters. | P0 |
 | S-3 | Stream results as they come, grouped by file, with line preview and match highlight. | P0 |
-| S-4 | Click a result to open the file at the match. An open tab keeps its mode: each pane that shows (editor, preview) scrolls to the match (§7.4). | P0 |
+| S-4 | Click a result to open the file at the match. An open tab keeps its mode: each pane that shows (editor, preview) scrolls to the match (§7.4). In a split mode with scroll sync off, the preview of a tab that already shows the file does not scroll; it marks the match, as for find (E-8). | P0 |
 | S-5 | Search and replace across files, with preview and confirm. | v1.1 |
 | S-6 | Search across workspaces: all workspaces of the window (with W-2), with a toggle for the current workspace only. | v1.1 |
 

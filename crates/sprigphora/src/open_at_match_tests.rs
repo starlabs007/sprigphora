@@ -18,7 +18,7 @@ use sprig_ui::{
 
 use crate::{
     preview_find_tests::{draw_frames, preview_match_in_view},
-    search_flow_tests::{Flow, disk_of, open_with},
+    search_flow_tests::{Flow, disk_of, open_with, open_with_settings},
 };
 
 /// The line of the first "needle" in [`long_text`], from 1.
@@ -307,6 +307,70 @@ fn a_result_opens_at_the_match_in_split_horizontal_mode(cx: &mut TestAppContext)
 #[gpui::test]
 fn a_result_opens_at_the_match_in_source_mode(cx: &mut TestAppContext) {
     check_open_in_mode(ViewMode::Source, cx);
+}
+
+/// The item at the top of the preview of `document`.
+fn preview_top_item(document: &Entity<DocumentView>, cx: &TestAppContext) -> usize {
+    cx.read(|cx| document.read(cx).preview().read(cx).scroll_top().item_ix)
+}
+
+#[gpui::test]
+fn with_scroll_sync_off_a_result_keeps_the_preview_place(cx: &mut TestAppContext) {
+    // Owner, PR #167: in a split mode with scroll sync off, a result in a
+    // file that shows moves the editor; the preview only marks the match,
+    // as for find.
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let document = flow.open_tab("long.md", ViewMode::SplitVertical, cx);
+    document.update(cx, |document, cx| document.set_scroll_sync(false, cx));
+    flow.draw(cx);
+    let before = preview_top_item(&document, cx);
+    flow.search("needle", cx);
+    flow.open_result("long.md", cx);
+    draw_frames(flow.handle, cx);
+
+    assert_eq!(selection(&document, cx), match_selection(&long));
+    let top = (MATCH_LINE - 1) as f64 - MATCH_CONTEXT_LINES;
+    assert_eq!(editor_top_row(&document, cx), top as usize);
+    assert_eq!(preview_top_item(&document, cx), before, "the preview stays");
+    let marks = cx.read(|cx| {
+        let preview = document.read(cx).preview().read(cx);
+        preview
+            .find_marks()
+            .map(|marks| (marks.matches.to_vec(), marks.current))
+    });
+    assert_eq!(marks, Some((preview_needles(&document, cx), Some(0))));
+    assert!(
+        !cx.read(|cx| document.read(cx).scroll_sync()),
+        "sync stays off"
+    );
+}
+
+#[gpui::test]
+fn with_scroll_sync_off_a_result_in_a_new_tab_moves_both_panes(cx: &mut TestAppContext) {
+    // A new tab has no preview place to keep: both panes go to the match.
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with_settings(
+        &files,
+        Some(
+            r#"{ "view": { "default_mode": "split_vertical" }, "editor": { "scroll_sync": false } }"#,
+        ),
+        cx,
+    );
+    flow.search("needle", cx);
+    flow.open_result("long.md", cx);
+    draw_frames(flow.handle, cx);
+    let document = flow.active(cx);
+    assert_eq!(
+        cx.read(|cx| document.read(cx).mode()),
+        ViewMode::SplitVertical
+    );
+    assert!(!cx.read(|cx| document.read(cx).scroll_sync()));
+    let top = (MATCH_LINE - 1) as f64 - MATCH_CONTEXT_LINES;
+    assert_eq!(editor_top_row(&document, cx), top as usize);
+    assert!(preview_top_holds(&document, MATCH_LINE, cx));
 }
 
 #[gpui::test]

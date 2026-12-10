@@ -1476,19 +1476,23 @@ impl DocumentView {
     /// that shows to it. The mode does not change. In Read mode only the
     /// preview scrolls; the editor gets the selection, and shows it when
     /// the mode changes. A file that loads goes to the match when it shows.
+    /// In a split mode with scroll sync off, the preview of a file that
+    /// already shows keeps its place and only marks the match, as for find
+    /// (owner, PR #167).
     pub fn go_to_match(&mut self, target: MatchTarget, cx: &mut Context<Self>) {
         if self.load_task.is_some() || self.loaded.is_some() || self.document.is_none() {
             self.pending_match = Some(target);
         } else {
-            self.place_at_match(target, cx);
+            let keep_preview = self.mode.is_split() && !self.scroll_sync;
+            self.place_at_match(target, keep_preview, cx);
         }
     }
 
     /// Select the match of `target` in the text, or put the cursor at the
     /// start of its line if the text there is not a match now, and give the
     /// panes the match line as their place. Never selects text that is not
-    /// a match.
-    fn place_at_match(&mut self, target: MatchTarget, cx: &mut Context<Self>) {
+    /// a match. With `keep_preview` the preview does not move.
+    fn place_at_match(&mut self, target: MatchTarget, keep_preview: bool, cx: &mut Context<Self>) {
         let Some(document) = &self.document else {
             return;
         };
@@ -1526,7 +1530,7 @@ impl DocumentView {
         let line = line as f64;
         self.pending_place = Some(Place {
             editor: Some((line - MATCH_CONTEXT_LINES).max(0.)),
-            preview: Some(line),
+            preview: (!keep_preview).then_some(line),
         });
         self.remembered = Remembered::default();
         // In Read mode the preview bar opens (V1.0-06): its current match
@@ -1535,7 +1539,7 @@ impl DocumentView {
             query: target.query.clone(),
             source: found.then_some(selection),
         });
-        self.reveal_after_place = true;
+        self.reveal_after_place = !keep_preview;
         cx.notify();
     }
 
@@ -1771,7 +1775,8 @@ impl DocumentView {
             cx.emit(DocumentEvent::TextChanged);
         }
         if let Some(target) = self.pending_match.take() {
-            self.place_at_match(target, cx);
+            // A file that loads has no preview place to keep.
+            self.place_at_match(target, false, cx);
         }
         self.first_parse_pending = !parsed && !self.kind.source_only();
         if self.first_parse_pending {
