@@ -251,9 +251,13 @@ pub fn error_detail(err: &GitError) -> String {
 }
 
 /// The hint for a known reason of a refused write: stage, unstage,
-/// discard, commit (#149). Later writes (branches, remotes) add theirs.
+/// discard, commit (#149), branches (#150). Later writes (remotes) add
+/// theirs. A branch that is not merged has its own alert (Delete Anyway).
 fn hint(reason: Refusal) -> Option<&'static str> {
     match reason {
+        Refusal::LocalChanges => Some(strings::GIT_HINT_LOCAL_CHANGES),
+        Refusal::BranchExists => Some(strings::GIT_HINT_BRANCH_EXISTS),
+        Refusal::InvalidName => Some(strings::GIT_HINT_INVALID_NAME),
         Refusal::Locked => Some(strings::GIT_HINT_LOCKED),
         Refusal::NoIdentity => Some(strings::GIT_HINT_NO_IDENTITY),
         Refusal::HookFailed => Some(strings::GIT_HINT_HOOK_FAILED),

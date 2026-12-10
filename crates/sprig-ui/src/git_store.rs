@@ -972,11 +972,19 @@ impl GitStore {
     /// file in no repository has no branch: the workspace branch would say
     /// that it is in that repository (#135).
     pub fn branch(&self, path: Option<&Path>) -> Option<&BranchStatus> {
+        self.branch_repo(path).map(|(_, branch)| branch)
+    }
+
+    /// [`GitStore::branch`] with the repository: the target of the branch
+    /// picker (#150).
+    pub fn branch_repo(&self, path: Option<&Path>) -> Option<(&RepoId, &BranchStatus)> {
         let repo = match path {
             Some(path) => self.repo_of(path),
             None => self.workspace_repo(),
         }?;
-        repo.status.as_ref().map(|status| &status.branch)
+        repo.status
+            .as_ref()
+            .map(|status| (&repo.info.id, &status.branch))
     }
 
     /// The repository of the file at `path` and its last status, for the

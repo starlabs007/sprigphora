@@ -8,17 +8,17 @@ use gpui_kit::{App, KeyBinding};
 use sprig_ui::{
     MAX_HEADING_LEVEL, MAX_TAB_NUMBER,
     actions::{
-        ActivateTab, CloseFindBar, CloseQuickOpen, CloseTab, CloseWindow, CollapseSelected,
-        CycleViewMode, DiscardChanges, ExpandSelected, Find, FindAndReplace, FindNext,
-        FindPrevious, FocusSearchField, FocusSearchResults, Hide, HideOthers, InsertLink, Minimize,
-        NewFile, NextTab, OpenFile, OpenFolder, OpenSelected, OpenSettings, PreviousTab, QuickOpen,
-        Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs,
+        ActivateTab, CloseBranchPicker, CloseFindBar, CloseQuickOpen, CloseTab, CloseWindow,
+        CollapseSelected, CycleViewMode, DiscardChanges, ExpandSelected, Find, FindAndReplace,
+        FindNext, FindPrevious, FocusSearchField, FocusSearchResults, Hide, HideOthers, InsertLink,
+        Minimize, NewFile, NextTab, OpenFile, OpenFolder, OpenSelected, OpenSettings, PreviousTab,
+        QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs,
         SearchWorkspace, SelectNext, SelectPrevious, SetHeading, ShowGitPanel, SwapSplitSides,
-        ToggleBold, ToggleBulletList, ToggleDiffLayout, ToggleFullScreen, ToggleInlineCode,
-        ToggleItalic, ToggleNumberedList, ToggleQuote, ToggleSidebar, ToggleStaged, ToggleTaskList,
-        ZoomIn, ZoomOut,
+        SwitchBranch, ToggleBold, ToggleBulletList, ToggleDiffLayout, ToggleFullScreen,
+        ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote, ToggleSidebar,
+        ToggleStaged, ToggleTaskList, ZoomIn, ZoomOut,
     },
-    diff_view, file_tree, find_bar, git_panel, quick_open, search_panel,
+    branch_picker, diff_view, file_tree, find_bar, git_panel, quick_open, search_panel,
 };
 
 /// Bind the default keys.
@@ -130,6 +130,16 @@ pub fn bind_default_keys(cx: &mut App) {
             DiscardChanges,
             Some(git_panel::KEY_CONTEXT),
         ),
+        // Branch picker (G-16, #150 OQ-1). ⌘⇧B is Bold. ⏎ is the field's
+        // own enter event. No delete key: ⌘⌫ edits the field.
+        KeyBinding::new("ctrl-shift-b", SwitchBranch, None),
+        KeyBinding::new(
+            "escape",
+            CloseBranchPicker,
+            Some(branch_picker::KEY_CONTEXT),
+        ),
+        KeyBinding::new("up", SelectPrevious, Some(branch_picker::FIELD_KEY_CONTEXT)),
+        KeyBinding::new("down", SelectNext, Some(branch_picker::FIELD_KEY_CONTEXT)),
     ]);
     // Format (E-10, #52 Q1). ⌘B is Toggle Sidebar and ⌘1–⌘9 are tabs, so
     // bold and headings use other keys. macOS can report a shifted key as

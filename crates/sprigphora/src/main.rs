@@ -5,6 +5,8 @@
 
 mod app;
 #[cfg(test)]
+mod branch_flow_tests;
+#[cfg(test)]
 mod code_file_flow_tests;
 #[cfg(test)]
 mod commit_flow_tests;

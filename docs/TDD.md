@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.65 (M4-04: the commit box, commit and amend §9.4, the drafts in the session §12.3, #149) |
+| Status | Draft v0.66 (M4-05: the branch picker §9.4, #150) |
 | Date | 2026-12-09 |
 | Based on | `docs/PRD.md` v0.23 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1750,15 +1750,69 @@ and the status bar read from it.
   - **Drafts:** one per repository, kept in the box while the window is
     open and in the session (§12.3). A change of the fields while amend is
     off updates the draft of the target.
+- **Branch picker (G-16, #150):** `BranchPicker`
+  (`sprig-ui/src/branch_picker.rs`), a panel in the style of Quick Open
+  (same size, place and keys; the two do not show at the same time).
+  - **Open:** Git ▸ Switch Branch… (⌃⇧B, #150 OQ-1; ⌘⇧B is Bold) or a
+    click on the status bar branch. The target is the repository of the
+    status bar branch (`GitStore::branch_repo`: the file of the active
+    tab, else the workspace repository); with no branch in the status
+    bar the menu item is off. ⌃⇧B while the picker shows focuses its
+    field; a picker of another repository (the active tab changed) is
+    replaced (#160 review). Esc or a click outside closes it.
+  - **List:** `GitBackend::branches` on the background executor when the
+    picker opens (no write queue: it only reads), and again when a
+    switch, create or delete of its repository ends: a picker opened
+    while a switch waited in the queue showed the old current branch
+    (#160 review). Until the first load ends there are no rows, also no
+    Create row. `branch_rows` makes the
+    rows: a detached `HEAD` (its short commit id, the current row), the
+    local branches (the current one first, then the newest commit first),
+    then the remote branches that no local branch tracks and that have no
+    local branch of the same name (#150 OQ-3; the local name is the part
+    after the first `/`), newest first. Each row has an icon (branch,
+    cloud for remote) and a label ("current", "remote", "detached HEAD").
+  - **Filter:** at each key, on the UI thread (a list of branches is
+    small): names that contain the trimmed text, with no difference
+    between ASCII upper and lower case (so the bold range has the same
+    byte offsets). When the text is the name of no branch, a row "Create
+    branch “<name>”" is last (#150 owner choice), so ⏎ chooses the best
+    match; it is the only row when nothing matches. ↑ ↓ move the
+    selection (bound in `BranchPicker > Input`, as Quick Open).
+  - **Choose (⏎ or a click):** a branch: `switch_branch` (a remote one
+    makes a local branch that tracks it, git's default); the Create row:
+    `create_branch` (at `HEAD`, then switch); the current row: close. The
+    picker closes, and the write runs in the write queue of the
+    repository (`GitStore::write`); the status runs again when it ends.
+  - **Delete:** a row button (trash icon; on the selected row and on
+    hover) on local branches that are not current. An alert asks first
+    (Delete, Cancel). `delete_branch` without force; when git refuses a
+    branch that is not merged (`Refusal::NotMerged`), a second alert
+    "The branch “<name>” is not merged." with git's text (Delete Anyway:
+    `-D`, Cancel). The picker stays open and loads the list again after
+    each delete (#150 owner choice). No delete key: ⌘⌫ edits the field.
+  - **Errors:** an alert (Warning, OK) "Could not switch the branch.",
+    "Could not create the branch." or "Could not delete the branch.",
+    with a hint and git's text (`git_actions::error_detail`). A switch
+    that local changes stop (`LocalChanges`) has the hint "commit or
+    discard them first" (no stash in v1.0, G-20); `BranchExists` and
+    `InvalidName` have hints too.
+  - **Open tabs (F-5, F-11, #150 OQ-2):** no alert before a switch, and
+    the app changes no buffer and writes no file. git changes the files;
+    the watcher reports them, so a clean tab reloads and a tab with
+    unsaved changes keeps its buffer and shows the disk bar (Compare,
+    M3-07). Test: `branch_flow_tests` (real git: bytes and modification
+    times of the work tree after the switch and after the reload).
 - **Git menu (#148 OQ-5):** a top-level menu between View and Window: Git
   Panel (⌃⇧G, was View ▸ Git), Compare with HEAD (was in File, owner
   comment on #148), Stage File, Unstage File, Discard Changes… (⌘⌫ shows
   only while the Git panel list has focus), then Commit and Amend Last
-  Commit (#149). Commit commits with the box; when the box cannot, the
-  Git panel shows and the summary field gets the focus. Amend Last Commit
-  turns amend on or off (a checkmark, `MenuChecks::amend`), shows the
-  panel and focuses the summary field; it is enabled when the target has
-  a commit. Later M4 issues add branch and remote items.
+  Commit (#149), then Switch Branch… (⌃⇧B, #150). Commit commits with the
+  box; when the box cannot, the Git panel shows and the summary field gets
+  the focus. Amend Last Commit turns amend on or off (a checkmark,
+  `MenuChecks::amend`), shows the panel and focuses the summary field; it
+  is enabled when the target has a commit. Later M4 issues add remote
+  items.
 - **F-11:** git runs with `GIT_OPTIONAL_LOCKS=0` (§10.3), so a status does
   not write the index, also when a file's time changed but its content did
   not (a plain `git status` writes the index then). Test:

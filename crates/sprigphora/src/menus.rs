@@ -19,9 +19,9 @@ use sprig_ui::{
         OpenRecentWorkspace, OpenSettings, PreviousTab, QuickOpen, Quit, RefreshPreview,
         RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace, SetHeading,
         ShowAll, ShowDefaultSettings, ShowGitPanel, ShowHelp, StageFile, SwapSplitSides,
-        ToggleBold, ToggleBulletList, ToggleDiffLayout, ToggleFrameRate, ToggleFullScreen,
-        ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote, ToggleScrollSync,
-        ToggleSidebar, ToggleTaskList, UnstageFile, Zoom, ZoomIn, ZoomOut,
+        SwitchBranch, ToggleBold, ToggleBulletList, ToggleDiffLayout, ToggleFrameRate,
+        ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote,
+        ToggleScrollSync, ToggleSidebar, ToggleTaskList, UnstageFile, Zoom, ZoomIn, ZoomOut,
     },
     strings,
 };
@@ -139,8 +139,9 @@ pub fn set_menus(cx: &mut App) {
 /// (#156 smoke 10.8). The file's rows come from a map of the status by
 /// path, made with the groups, so the check on each frame is cheap (P-7).
 /// Commit and Amend Last Commit (#149) act on the commit box of the Git
-/// panel; Amend Last Commit has a checkmark while amend is on. Later M4
-/// issues add branch and remote items.
+/// panel; Amend Last Commit has a checkmark while amend is on. Switch
+/// Branch… (#150) shows the branch picker of the repository of the status
+/// bar branch. Later M4 issues add remote items.
 pub fn git_menu(checks: MenuChecks) -> Menu {
     Menu::new(strings::MENU_GIT).items([
         MenuItem::action(strings::MENU_SHOW_GIT_PANEL, ShowGitPanel),
@@ -152,6 +153,8 @@ pub fn git_menu(checks: MenuChecks) -> Menu {
         MenuItem::separator(),
         MenuItem::action(strings::MENU_COMMIT, Commit),
         MenuItem::action(strings::MENU_AMEND_LAST_COMMIT, AmendLastCommit).checked(checks.amend),
+        MenuItem::separator(),
+        MenuItem::action(strings::MENU_SWITCH_BRANCH, SwitchBranch),
     ])
 }
 
