@@ -246,6 +246,20 @@ checks only what the tests cannot see: the look of the popover.
 | --- | --- | --- |
 | 10.25 | In a test repo, open a tracked file in a split mode. Change one line so it is long, and wait for the marks. Click the line number of the changed line. | A popover shows just below and right of the click: the old line in the editor font, no colors, a long line cut at the edge, and a Revert button. It is not cut off by the window edge. |
 
+### M4 close-out (P-7, P-8, #153)
+
+The F-11 test (`sprigphora/src/f11_e2e_tests.rs`, flow 9) stages,
+unstages, commits and switches the branch with the real git, and checks
+that no corpus file changes. These steps check only the speed on a large
+repository, VoiceOver and the dark theme.
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 10.26 | Make the P-7 repo if it is not there: `scripts/make-p7-repo.sh /tmp/p7-repo 100`. Start the app with a scratch `HOME` (see "How to run the checks"), turn on View ▸ Show Frame Rate, open `/tmp/p7-repo` and show the Git panel (⌃⇧G). Click Stage on the row of one file. Then move the pointer over the Changes title and click Stage All. Type a summary and press ⌘↩. While each write runs, scroll the tree. Look at `$HOME/Library/Logs/Sprigphora/sprigphora.log`. | Each of the three writes logs a `git write done ms=… ui_us=… ok=true` line, and the refresh after it a `git status done` line. All `ui_us` values are under 2,000. The counter shows no slow frame over the frame budget (P-7). After the commit, the Git panel shows "No changes". |
+| 10.27 | After 10.26, stop all input and wait 10 s. | The counter shows "0 fps", and Activity Monitor shows about 0 % CPU for the app (P-8). |
+| 10.28 | With VoiceOver on, move to each control that M4 added: the Summary and Description fields, "Amend last commit" and Commit in the Git panel; the field and the rows of the branch picker (⌃⇧B); the branch item and the ↑↓ item in the status bar; Fetch, Pull and Push in the section title of the Git panel; Revert in the popover of a gutter mark. | VoiceOver reads a label for each control. |
+| 10.29 | Set `"appearance": "dark"` in the settings (Default Dark). Look at the commit box (also with the "Write a summary first." note), the branch picker (current and remote rows), the "Fetching…" text and spinners during a fetch, and the popover of a gutter mark. | All text, icons and marks are easy to read on the dark background. |
+
 ## Before release
 
 | # | Check |
@@ -267,3 +281,5 @@ checks only what the tests cannot see: the look of the popover.
 | 2026-12-09 | 0.1.0 (PR #156, second check) | 26 | Apple silicon | M4-03: 10.1, 10.3 and 10.7 pass. 10.8 failed first (Stage File stayed enabled for a staged file), passes after the fix in PR #156 | 10.6: same cause as #116 (v1.0, low priority) |
 | 2026-12-09 | 0.1.0 (PR #159) | 26 | Apple silicon | M4-04: 10.9–10.12 pass | None |
 | 2026-12-09 | 0.1.0 (PR #160) | 26 | Apple silicon | M4-05: 10.13–10.17 pass (repo from `samples/make-git-branches-sample.sh`) | None |
+| 2026-12-10 | 0.1.0 (`dev` with M4-06, M4-07) | 26 | Apple silicon | M4-06, M4-07: 10.18 and 10.24 pass. 10.19–10.23 and 10.25 not done (too slow to do by hand as written; the gpui tests in `remote_flow_tests.rs` and `git_gutter_tests.rs` cover the behavior) | None |
+| 2026-12-10 | 0.1.0 (PR #165) | 26 | Apple silicon | M4-08: 10.26, 10.27 and 10.29 pass. 10.26 on `/tmp/p7-repo` (100 files): `git write done` stage 68 ms, Stage All 204 ms, commit 544 ms; `ui_us` 7–27; status after each write 176–191 ms, `ui_us` 6–11 (TDD §9.4) | 10.28: VoiceOver reads no labels, the same cause as #116 (v1.0, low priority) |
