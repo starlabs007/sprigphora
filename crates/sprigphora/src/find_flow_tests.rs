@@ -28,8 +28,9 @@ struct Flow {
     path: PathBuf,
 }
 
-/// Open a workspace with `doc.md` (`bytes`) and open the file. A new tab
-/// is in Read mode.
+/// Open a workspace with `doc.md` (`bytes`), open the file and go from
+/// Read mode to Split V (⌘E), so the editor has the focus and ⌘F searches
+/// it. Find in Read mode is in `preview_find_tests`.
 fn open(bytes: &[u8], cx: &mut TestAppContext) -> Flow {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("doc.md"), bytes).unwrap();
@@ -55,6 +56,7 @@ fn open(bytes: &[u8], cx: &mut TestAppContext) -> Flow {
     flow.view
         .update(cx, |view, cx| view.open_file(path, None, cx));
     flow.draw(cx);
+    flow.keys("cmd-e", cx);
     flow
 }
 
@@ -220,15 +222,17 @@ fn find_shows_count_and_current_match(cx: &mut TestAppContext) {
     let flow = open(TEXT.as_bytes(), cx);
     assert_eq!(
         flow.document(cx).read_with(cx, |d, _| d.mode()),
-        ViewMode::Read
+        ViewMode::SplitVertical
     );
 
-    // ⌘F in Read mode goes to the last split mode (#51 Q1).
+    // ⌘F with the focus in the editor searches the editor. The mode stays.
     flow.keys("cmd-f", cx);
     assert_eq!(
         flow.document(cx).read_with(cx, |d, _| d.mode()),
         ViewMode::SplitVertical
     );
+    let bar = flow.open_bar(cx);
+    assert!(!cx.read(|cx| bar.read(cx).searches_preview()));
     assert!(flow.shows("find-bar", cx));
     assert!(flow.query_focused(cx));
     assert_eq!(flow.status(cx), None, "no query, no count");
@@ -479,6 +483,11 @@ fn find_in_read_mode_does_not_use_a_hidden_selection(cx: &mut TestAppContext) {
 
     flow.keys("cmd-f", cx);
     assert_eq!(flow.query_text(cx), "foo");
+    let bar = flow.open_bar(cx);
+    assert!(
+        cx.read(|cx| bar.read(cx).searches_preview()),
+        "Read mode: the preview"
+    );
 }
 
 #[gpui::test]

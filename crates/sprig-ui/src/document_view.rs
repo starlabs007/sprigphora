@@ -50,7 +50,7 @@ use crate::{
     actions::RevertHunk,
     code_highlighter,
     file_kind::FileKind,
-    find_bar::{FindBar, FindBarEvent, FindMemory},
+    find_bar::{FindBar, FindBarEvent, FindMemory, FindTarget},
     git_gutter::{GitGutter, GutterHunk},
     git_store::GitStore,
     highlighter,
@@ -261,6 +261,14 @@ pub struct MatchTarget {
     /// in the text now (the line changed), the cursor goes to the line
     /// start and no text is selected.
     pub query: FindQuery,
+}
+
+/// A search result for the find bar (S-4): its query, and the source
+/// bytes of the match if the text still has it there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingFind {
+    query: FindQuery,
+    source: Option<Range<usize>>,
 }
 
 /// Asks the window if another tab shows the file at a path (Save As): `Some`
@@ -519,8 +527,14 @@ pub struct DocumentView {
     pending_match: Option<MatchTarget>,
     /// The query of a search result that the find bar gets at the next
     /// frame (it needs the window), so the matches show as with ⌘F.
-    pending_find: Option<FindQuery>,
-    /// The find bar above the editor, while it is open (E-8).
+    pending_find: Option<PendingFind>,
+    /// Open at match: after the place of the panes (the block of the
+    /// match line at the top), the preview scrolls to its current match.
+    /// The place comes after the layout, so it can come after the find bar
+    /// scrolled the preview.
+    reveal_after_place: bool,
+    /// The find bar above the pane that it searches, while it is open
+    /// (E-8).
     find_bar: Option<Entity<FindBar>>,
     /// The last query and options of the window's find bars (#51 Q3).
     find_memory: FindMemory,
@@ -616,6 +630,7 @@ impl DocumentView {
             pending_reload: None,
             pending_match: None,
             pending_find: None,
+            reveal_after_place: false,
             find_bar: None,
             find_memory: FindMemory::default(),
             find_bar_subscription: None,
@@ -1075,13 +1090,14 @@ impl DocumentView {
     /// Show the find bar (⌘F) and focus its find field. The find field
     /// gets the selected editor text, or else keeps the last query
     /// ([`Self::selection_for_find`]). With `replace` (⌥⌘F) the replace
-    /// field shows too, and gets the focus if the find field has text. In
-    /// Read mode the tab goes to its last split mode first (#51 Q1).
-    /// Nothing happens before the file is loaded.
+    /// field shows too, and gets the focus if the find field has text and
+    /// the bar searches the editor. The bar searches the pane of
+    /// [`Self::find_side`]; the mode does not change (V1.0-06). Nothing
+    /// happens before the file is loaded.
     pub fn show_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // Read before the bar opens: a mode change can move the focus.
+        let side = self.find_side(window, cx);
         let selection = self.selection_for_find(window, cx);
-        let Some(bar) = self.open_find_bar(false, window, cx) else {
+        let Some(bar) = self.open_find_bar(side, false, window, cx) else {
             return;
         };
         bar.update(cx, |bar, cx| {
@@ -1091,12 +1107,46 @@ impl DocumentView {
             if replace {
                 bar.set_replace_shown(true, cx);
             }
-            if replace && !bar.query().text.is_empty() {
+            if replace && !bar.query().text.is_empty() && !bar.searches_preview() {
                 bar.focus_replace(window, cx);
             } else {
                 bar.focus_query(window, cx);
             }
         });
+    }
+
+    /// The pane that ⌘F, ⌘G and ⌘⇧G search: the preview in Read mode and
+    /// the editor in Source mode. In a split mode, the pane that has the
+    /// focus (#81 OQ-4); with the focus elsewhere (the find bar), the pane
+    /// that the open bar searches, else the editor.
+    fn find_side(&self, window: &Window, cx: &App) -> Side {
+        match self.mode {
+            ViewMode::Read => Side::Preview,
+            ViewMode::Source => Side::Editor,
+            ViewMode::SplitVertical | ViewMode::SplitHorizontal => {
+                let editor_focused = self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.focus_handle(cx).is_focused(window));
+                let preview_focused = self.preview.focus_handle(cx).contains_focused(window, cx);
+                let bar_on_preview = self.find_bar_side(cx) == Some(Side::Preview);
+                if preview_focused || (!editor_focused && bar_on_preview) {
+                    Side::Preview
+                } else {
+                    Side::Editor
+                }
+            }
+        }
+    }
+
+    /// The pane that the open find bar searches.
+    fn find_bar_side(&self, cx: &App) -> Option<Side> {
+        let bar = self.find_bar.as_ref()?;
+        Some(if bar.read(cx).searches_preview() {
+            Side::Preview
+        } else {
+            Side::Editor
+        })
     }
 
     /// Select the next match (⌘G). With no find bar, open it with the last
@@ -1112,7 +1162,12 @@ impl DocumentView {
     }
 
     fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(bar) = self.find_bar.clone() {
+        let side = self.find_side(window, cx);
+        if let Some(bar) = self
+            .find_bar
+            .clone()
+            .filter(|_| self.find_bar_side(cx) == Some(side))
+        {
             bar.update(cx, |bar, cx| {
                 if forward {
                     bar.find_next(cx);
@@ -1122,7 +1177,7 @@ impl DocumentView {
             });
             return;
         }
-        let Some(bar) = self.open_find_bar(false, window, cx) else {
+        let Some(bar) = self.open_find_bar(side, false, window, cx) else {
             return;
         };
         if bar.read(cx).query().text.is_empty() {
@@ -1159,42 +1214,65 @@ impl DocumentView {
         (!text.is_empty() && !text.contains('\n')).then_some(text)
     }
 
-    /// Close the find bar and focus the editor (Esc). The buffer does not
-    /// change (F-11).
+    /// Close the find bar and focus the pane that it searched (Esc). The
+    /// buffer does not change (F-11).
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(bar) = self.find_bar.take() else {
+        let Some(side) = self.find_bar_side(cx) else {
             return;
         };
-        self.find_bar_subscription = None;
-        bar.update(cx, |bar, cx| bar.clear(cx));
-        if let Some(editor) = self.editor.as_ref().filter(|_| self.mode.shows_editor()) {
-            editor.update(cx, |editor, cx| editor.focus(window, cx));
+        self.drop_find_bar(cx);
+        match &self.editor {
+            Some(editor) if side == Side::Editor && self.mode.shows_editor() => {
+                editor.update(cx, |editor, cx| editor.focus(window, cx));
+            }
+            _ if self.mode.shows_preview() => window.focus(&self.preview.focus_handle(cx), cx),
+            _ => {}
         }
         cx.notify();
     }
 
-    /// The find bar, made if needed. Goes to a mode with the editor first.
-    /// A new bar selects the first match from the selection start, or with
+    /// Remove the find bar and its marks.
+    fn drop_find_bar(&mut self, cx: &mut Context<Self>) {
+        if let Some(bar) = self.find_bar.take() {
+            self.find_bar_subscription = None;
+            bar.update(cx, |bar, cx| bar.clear(cx));
+        }
+    }
+
+    /// The find bar for the pane `side`, made if needed. The mode does not
+    /// change (V1.0-06). A bar of the other pane closes, and the new one
+    /// has the same query ([`FindMemory`]) and replace field. A new bar
+    /// selects the first match from the selection start, or with
     /// `keep_selection` only marks it ([`FindBar::new`]).
     fn open_find_bar(
         &mut self,
+        side: Side,
         keep_selection: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<FindBar>> {
         self.document.as_ref()?;
-        if !self.mode.shows_editor() {
-            self.set_mode(self.last_split, window, cx);
-        }
         // The editor gets a new file's text before the bar scans it.
         self.prepare_editor(window, cx);
+        let mut replace_shown = false;
         if let Some(bar) = &self.find_bar {
-            return Some(bar.clone());
+            if self.find_bar_side(cx) == Some(side) {
+                return Some(bar.clone());
+            }
+            replace_shown = bar.read(cx).replace_shown();
+            self.drop_find_bar(cx);
         }
-        let editor = self.editor.clone()?;
+        let target = match side {
+            Side::Editor => FindTarget::Editor(self.editor.clone()?),
+            Side::Preview => FindTarget::Preview(self.preview.clone()),
+        };
         let memory = self.find_memory.clone();
         let read_only = self.is_read_only();
-        let bar = cx.new(|cx| FindBar::new(editor, memory, read_only, keep_selection, window, cx));
+        let bar = cx.new(|cx| {
+            let mut bar = FindBar::new(target, memory, read_only, keep_selection, window, cx);
+            bar.set_replace_shown(replace_shown, cx);
+            bar
+        });
         self.find_bar_subscription = Some(cx.subscribe_in(
             &bar,
             window,
@@ -1431,6 +1509,7 @@ impl DocumentView {
         match &self.editor {
             // The editor has the text: select in it now.
             Some(editor) if self.pending_text.is_none() => {
+                let selection = selection.clone();
                 editor.update(cx, |editor, cx| editor.set_selected_range(selection, cx));
             }
             // The editor gets the selection with the text. The place below
@@ -1448,20 +1527,41 @@ impl DocumentView {
             preview: Some(line),
         });
         self.remembered = Remembered::default();
-        // Editor only: in Read mode the bar would change the mode (§9.3).
-        self.pending_find = self.mode.shows_editor().then(|| target.query.clone());
+        // In Read mode the preview bar opens (V1.0-06): its current match
+        // is the one that shows these source bytes.
+        self.pending_find = Some(PendingFind {
+            query: target.query.clone(),
+            source: found.then_some(selection),
+        });
+        self.reveal_after_place = true;
         cx.notify();
     }
 
     /// Show the query of a search result in the find bar: it marks all
-    /// matches, and the match at the selection is the current one. The
+    /// matches. In a mode with the editor, the bar searches the editor and
+    /// the match at the selection is the current one. In Read mode it
+    /// searches the preview, and the current match is the one that shows
+    /// the source match, if one does; the preview scrolls to it. The
     /// selection and the focus do not change.
-    fn show_match_query(&mut self, query: FindQuery, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.mode.shows_editor() || self.document.is_none() {
+    fn show_match_query(
+        &mut self,
+        pending: PendingFind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.document.is_none() {
             return;
         }
-        if let Some(bar) = self.open_find_bar(true, window, cx) {
-            bar.update(cx, |bar, cx| bar.set_query(query, window, cx));
+        let side = if self.mode.shows_editor() {
+            Side::Editor
+        } else {
+            Side::Preview
+        };
+        if let Some(bar) = self.open_find_bar(side, true, window, cx) {
+            bar.update(cx, |bar, cx| match side {
+                Side::Editor => bar.set_query(pending.query, window, cx),
+                Side::Preview => bar.set_query_at_source(pending.query, pending.source, window, cx),
+            });
         }
     }
 
@@ -2032,6 +2132,7 @@ impl DocumentView {
         self.mode = mode;
         self.sync_gutter_shown(cx);
         self.prepare_editor(window, cx);
+        self.move_find_bar(window, cx);
         match &self.editor {
             Some(editor) if mode.shows_editor() => {
                 editor.update(cx, |editor, cx| editor.focus(window, cx))
@@ -2039,6 +2140,18 @@ impl DocumentView {
             _ => window.focus(&self.preview.focus_handle(cx), cx),
         }
         cx.notify();
+    }
+
+    /// After a mode change: if the pane that the find bar searches does
+    /// not show, the bar moves to the pane that shows, with its query. It
+    /// only marks the matches (no selection, no scroll).
+    fn move_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let side = match self.find_bar_side(cx) {
+            Some(Side::Preview) if !self.mode.shows_preview() => Side::Editor,
+            Some(Side::Editor) if !self.mode.shows_editor() => Side::Preview,
+            _ => return,
+        };
+        self.open_find_bar(side, true, window, cx);
     }
 
     /// Go to the next mode (⌘E).
@@ -2224,7 +2337,12 @@ impl DocumentView {
             self.apply_editor_view(cx);
             self.gutter_file_changed(cx);
             // A new text comes with no `Change` event: find in it again.
-            if let Some(bar) = &self.find_bar {
+            // A preview bar scans when the preview gets its text.
+            if let Some(bar) = self
+                .find_bar
+                .as_ref()
+                .filter(|_| self.find_bar_side(cx) == Some(Side::Editor))
+            {
                 bar.update(cx, |bar, cx| {
                     bar.set_read_only(read_only, cx);
                     bar.rescan(cx);
@@ -2490,6 +2608,10 @@ impl DocumentView {
                 });
             }
         }
+        if std::mem::take(&mut self.reveal_after_place) && self.mode.shows_preview() {
+            self.preview
+                .update(cx, |preview, cx| preview.reveal_current(cx));
+        }
         if editor.is_some() {
             if let Some(line) = place.editor.or_else(|| self.preview_top_line(cx)) {
                 self.scroll_editor_to_line(line, cx);
@@ -2531,6 +2653,8 @@ impl DocumentView {
                 path: path.clone(),
                 anchor: anchor.clone(),
             }),
+            // The find bar of the preview scans the new text itself.
+            PreviewEvent::TextChanged => {}
             PreviewEvent::Scrolled => {
                 self.remembered.editor = None;
                 if self.editor.is_none()
@@ -2723,7 +2847,11 @@ impl DocumentView {
                 pane.capture_key_down(cx.listener(Self::hunk_popover_key))
             })
             .bg(cx.theme().background)
-            .children(self.find_bar.clone())
+            .children(
+                self.find_bar
+                    .clone()
+                    .filter(|_| self.find_bar_side(cx) == Some(Side::Editor)),
+            )
             .children(self.render_hunk_popover(cx))
             .child(
                 div()
@@ -2855,11 +2983,25 @@ impl DocumentView {
             )
     }
 
+    /// The preview pane, with the find bar above it when the bar searches
+    /// the preview (V1.0-06).
     fn render_preview(&self, cx: &Context<Self>) -> impl IntoElement {
-        div()
+        let bar = self
+            .find_bar
+            .clone()
+            .filter(|_| self.find_bar_side(cx) == Some(Side::Preview));
+        v_flex()
+            .id("preview-pane-content")
             .size_full()
             .bg(cx.theme().background)
-            .child(self.hidden_until_placed(self.preview.clone()))
+            .children(bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.hidden_until_placed(self.preview.clone())),
+            )
     }
 
     /// `pane` in a wrapper that hides it until the panes have their place.
@@ -2891,8 +3033,8 @@ impl Render for DocumentView {
         }
         self.log_open_time(window);
         self.prepare_editor(window, cx);
-        if let Some(query) = self.pending_find.take() {
-            self.show_match_query(query, window, cx);
+        if let Some(pending) = self.pending_find.take() {
+            self.show_match_query(pending, window, cx);
         }
         // The disk bar above the panes; the panes take the rest.
         let root = v_flex()

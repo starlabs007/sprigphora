@@ -1,9 +1,12 @@
 //! The find bar: find and replace in the current file (E-8, TDD §7.1, C-9).
 //!
-//! [`FindBar`] shows above the editor pane. It has a find field, a replace
-//! field (⌥⌘F shows it), the options Case, Whole word and Regex, `n/total`,
-//! previous and next buttons, and a close button. It drives the
-//! [`EditorState`] through its public API only (spike S-04):
+//! [`FindBar`] shows above the pane that it searches ([`FindTarget`]). It
+//! has a find field, a replace field (⌥⌘F shows it), the options Case,
+//! Whole word and Regex, `n/total`, previous and next buttons, and a close
+//! button.
+//!
+//! In the editor it drives the [`EditorState`] through its public API only
+//! (spike S-04):
 //!
 //! - [`Matcher`] finds all matches in the editor text.
 //! - Two range decoration collections highlight all matches and the current
@@ -13,9 +16,14 @@
 //!   scrolls to it.
 //! - Replace one and replace all are each one `replace`, so one undo step.
 //!
+//! In the preview (V1.0-06) it searches the text that the preview shows
+//! ([`PreviewText`]): the preview draws the marks, and next and previous
+//! scroll it to the current match. The preview cannot be edited, so
+//! replace is disabled there (#81 OQ-1).
+//!
 //! The bar keeps the last query and options per window ([`FindMemory`]).
 
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Hsla, InteractiveElement as _,
@@ -32,12 +40,20 @@ use gpui_component::{
     v_flex,
 };
 use gpui_kit::assets::IconName;
+use ropey::Rope;
 use sprig_document::find::{
     BadPattern, FindQuery, Matcher, first_at_or_after, last_before, literal_query, next_index,
     previous_index,
 };
 
-use crate::{actions::CloseFindBar, assets::icons, layout, strings, theme::ThemeStore};
+use crate::{
+    actions::CloseFindBar,
+    assets::icons,
+    layout,
+    preview::{PreviewEvent, PreviewText, PreviewView},
+    strings,
+    theme::ThemeStore,
+};
 
 /// The key context of the find bar: Esc closes it.
 pub const KEY_CONTEXT: &str = "FindBar";
@@ -82,20 +98,73 @@ pub enum FindOption {
     Regex,
 }
 
+/// What the find bar searches.
+#[derive(Clone)]
+pub enum FindTarget {
+    /// The editor text (Source mode, and the editor pane of a split mode).
+    Editor(Entity<EditorState>),
+    /// The text that the preview shows (Read mode, and the preview pane of
+    /// a split mode; V1.0-06).
+    Preview(Entity<PreviewView>),
+}
+
 /// Which match becomes the current one when a scan ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum AfterScan {
-    /// The first match at or after the offset, selected in the editor (a
-    /// new query, or after replace one).
+    /// The first match at or after the offset, selected in the editor or
+    /// scrolled to in the preview (a new query, or after replace one).
     Select(usize),
     /// The first match at or after the offset. The editor selection does
-    /// not change (the user edits the text).
+    /// not change (the user edits the text); the preview does not scroll.
     Keep(usize),
+    /// The preview match that shows these source bytes, scrolled to (open
+    /// at a search match, #81 OQ-5). No current match if none does.
+    Source(Option<Range<usize>>),
+}
+
+/// The two highlight collections of the editor.
+struct EditorHighlights {
+    all: RangeDecorationCollection,
+    current: RangeDecorationCollection,
+}
+
+/// A copy of the text that a scan reads.
+enum ScanText {
+    /// The editor text. A rope clone is cheap (C-1).
+    Editor(Rope),
+    /// The preview text, with the bytes that do not show.
+    Preview {
+        text: Arc<PreviewText>,
+        hidden: Option<Range<usize>>,
+    },
+}
+
+impl ScanText {
+    fn len(&self) -> usize {
+        match self {
+            Self::Editor(rope) => rope.len(),
+            Self::Preview { text, .. } => text.len(),
+        }
+    }
+
+    fn find_all(&self, matcher: &Matcher) -> Vec<Range<usize>> {
+        match self {
+            Self::Editor(rope) => matcher.find_all(&rope.to_string()),
+            Self::Preview { text, hidden } => text.find_all(matcher, hidden.as_ref()),
+        }
+    }
+
+    fn preview_text(&self) -> Option<Arc<PreviewText>> {
+        match self {
+            Self::Editor(_) => None,
+            Self::Preview { text, .. } => Some(text.clone()),
+        }
+    }
 }
 
 /// The find bar of one document (E-8).
 pub struct FindBar {
-    editor: Entity<EditorState>,
+    target: FindTarget,
     query_input: Entity<InputState>,
     replace_input: Entity<InputState>,
     memory: FindMemory,
@@ -106,8 +175,11 @@ pub struct FindBar {
     error: Option<BadPattern>,
     matches: Vec<Range<usize>>,
     current: Option<usize>,
-    all_highlights: RangeDecorationCollection,
-    current_highlight: RangeDecorationCollection,
+    /// The highlights in the editor. `None` for the preview: it draws the
+    /// marks itself.
+    highlights: Option<EditorHighlights>,
+    /// The preview text of the last scan: the matches are its bytes.
+    scanned: Option<Arc<PreviewText>>,
     /// The running background scan. A new scan drops it.
     scan_task: Option<Task<()>>,
     /// +1 for each scan, to drop the result of an old one.
@@ -120,12 +192,13 @@ pub struct FindBar {
 impl EventEmitter<FindBarEvent> for FindBar {}
 
 impl FindBar {
-    /// A find bar for `editor`, with the query and options of `memory`.
-    /// It selects the first match from the selection start, or with
+    /// A find bar for `target`, with the query and options of `memory`.
+    /// It selects the first match from the selection start (the preview:
+    /// from the current match, or the block at the top), or with
     /// `keep_selection` only marks it as the current match (open at a
     /// search match, S-4).
     pub fn new(
-        editor: Entity<EditorState>,
+        target: FindTarget,
         memory: FindMemory,
         read_only: bool,
         keep_selection: bool,
@@ -140,29 +213,41 @@ impl FindBar {
         });
         let replace_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(strings::REPLACE_PLACEHOLDER));
-        let (all_highlights, current_highlight) = editor.update(cx, |editor, cx| {
-            (
-                editor.create_range_decorations_collection(Vec::new(), cx),
-                editor.create_range_decorations_collection(Vec::new(), cx),
-            )
-        });
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe_in(&query_input, window, Self::on_query_event),
             cx.subscribe_in(&replace_input, window, Self::on_replace_event),
-            cx.subscribe(&editor, |this, editor, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let after = this
-                        .after_edit
-                        .take()
-                        .unwrap_or_else(|| AfterScan::Keep(editor.read(cx).cursor()));
-                    this.scan(after, cx);
-                }
-            }),
             // The highlight colors come from the theme.
             cx.observe_global::<ThemeStore>(|this, cx| this.set_highlights(cx)),
         ];
+        let highlights = match &target {
+            FindTarget::Editor(editor) => {
+                subscriptions.push(
+                    cx.subscribe(editor, |this, editor, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            let after = this
+                                .after_edit
+                                .take()
+                                .unwrap_or_else(|| AfterScan::Keep(editor.read(cx).cursor()));
+                            this.scan(after, cx);
+                        }
+                    }),
+                );
+                Some(editor.update(cx, |editor, cx| EditorHighlights {
+                    all: editor.create_range_decorations_collection(Vec::new(), cx),
+                    current: editor.create_range_decorations_collection(Vec::new(), cx),
+                }))
+            }
+            FindTarget::Preview(preview) => {
+                subscriptions.push(cx.subscribe(preview, |this, _, event: &PreviewEvent, cx| {
+                    if matches!(event, PreviewEvent::TextChanged) {
+                        this.rescan(cx);
+                    }
+                }));
+                None
+            }
+        };
         let mut bar = Self {
-            editor,
+            target,
             query_input,
             replace_input,
             memory,
@@ -173,8 +258,8 @@ impl FindBar {
             error: None,
             matches: Vec::new(),
             current: None,
-            all_highlights,
-            current_highlight,
+            highlights,
+            scanned: None,
             scan_task: None,
             scan_generation: 0,
             after_edit: None,
@@ -203,12 +288,64 @@ impl FindBar {
         self.scan_keeping_selection(cx);
     }
 
+    /// Put `query` in the bar and find it in the preview. The current match
+    /// is the one that shows the source bytes `source`, and the preview
+    /// scrolls to it; with no such match (`None`, or a match in text that
+    /// does not show) there is no current match (open at a search match in
+    /// Read mode, #81 OQ-5).
+    pub fn set_query_at_source(
+        &mut self,
+        query: FindQuery,
+        source: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.query_input.update(cx, |input, cx| {
+            input.set_value(query.text.clone(), window, cx)
+        });
+        self.query = query;
+        *self.memory.borrow_mut() = self.query.clone();
+        self.compile();
+        self.scan(AfterScan::Source(source), cx);
+    }
+
     /// Scan with no new selection. The current match is the first one from
     /// the selection start (the cursor is at the selection end, after the
     /// selected match).
     fn scan_keeping_selection(&mut self, cx: &mut Context<Self>) {
-        let start = self.editor.read(cx).selected_range().start;
+        let start = self.selection(cx).start;
         self.scan(AfterScan::Keep(start), cx);
+    }
+
+    /// What the bar searches.
+    pub fn target(&self) -> &FindTarget {
+        &self.target
+    }
+
+    /// Whether the bar searches the preview.
+    pub fn searches_preview(&self) -> bool {
+        matches!(self.target, FindTarget::Preview(_))
+    }
+
+    /// The selection in the target. The preview has none: it is the place
+    /// that find goes on from ([`PreviewView::find_position`]), with no
+    /// length.
+    fn selection(&self, cx: &App) -> Range<usize> {
+        match &self.target {
+            FindTarget::Editor(editor) => editor.read(cx).selected_range(),
+            FindTarget::Preview(preview) => {
+                let at = preview.read(cx).find_position();
+                at..at
+            }
+        }
+    }
+
+    /// The cursor in the target.
+    fn cursor(&self, cx: &App) -> usize {
+        match &self.target {
+            FindTarget::Editor(editor) => editor.read(cx).cursor(),
+            FindTarget::Preview(preview) => preview.read(cx).find_position(),
+        }
     }
 
     /// The find field.
@@ -256,9 +393,10 @@ impl FindBar {
     }
 
     /// Replace one and replace all can run: the replace field shows, the
-    /// document is not read-only (C-5, F-10) and there are matches.
+    /// bar searches the editor, the document is not read-only (C-5, F-10)
+    /// and there are matches.
     pub fn can_replace(&self) -> bool {
-        self.show_replace && !self.read_only && !self.matches.is_empty()
+        self.show_replace && !self.read_only && !self.searches_preview() && !self.matches.is_empty()
     }
 
     /// Show or hide the replace field.
@@ -331,22 +469,31 @@ impl FindBar {
     }
 
     /// Scan the text again: the editor got a new text with no `Change`
-    /// event (a file load).
+    /// event (a file load), or the preview has a new text.
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
-        let cursor = self.editor.read(cx).cursor();
+        let cursor = self.cursor(cx);
         self.scan(AfterScan::Keep(cursor), cx);
     }
 
-    /// Remove the highlights from the editor. Call it when the bar closes.
+    /// Remove the highlights from the target. Call it when the bar closes.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.scan_task = None;
-        self.all_highlights.dispose(cx);
-        self.current_highlight.dispose(cx);
+        match &self.target {
+            FindTarget::Editor(_) => {
+                if let Some(highlights) = &self.highlights {
+                    highlights.all.dispose(cx);
+                    highlights.current.dispose(cx);
+                }
+            }
+            FindTarget::Preview(preview) => {
+                preview.update(cx, |preview, cx| preview.clear_find(cx));
+            }
+        }
     }
 
     /// Select the next match after the selection, with wrap (⌘G, ⏎).
     pub fn find_next(&mut self, cx: &mut Context<Self>) {
-        let end = self.editor.read(cx).selected_range().end;
+        let end = self.selection(cx).end;
         let index = match self.current {
             // The current match is selected: go one further.
             Some(index) if self.current_is_selected(cx) => {
@@ -359,7 +506,7 @@ impl FindBar {
 
     /// Select the previous match before the selection, with wrap (⌘⇧G, ⇧⏎).
     pub fn find_previous(&mut self, cx: &mut Context<Self>) {
-        let start = self.editor.read(cx).selected_range().start;
+        let start = self.selection(cx).start;
         let index = match self.current {
             Some(index) if self.current_is_selected(cx) => {
                 Some(previous_index(self.matches.len(), index))
@@ -369,22 +516,37 @@ impl FindBar {
         self.select(index, cx);
     }
 
+    /// Whether the current match is the selection. In the preview, the
+    /// current match is the place that find goes on from.
     fn current_is_selected(&self, cx: &App) -> bool {
-        self.current
-            .and_then(|index| self.matches.get(index))
-            .is_some_and(|range| *range == self.editor.read(cx).selected_range())
+        let current = self.current.and_then(|index| self.matches.get(index));
+        match &self.target {
+            FindTarget::Editor(editor) => {
+                current.is_some_and(|range| *range == editor.read(cx).selected_range())
+            }
+            FindTarget::Preview(_) => current.is_some(),
+        }
     }
 
-    /// Make match `index` the current one and select it in the editor.
+    /// Make match `index` the current one: select it in the editor, or
+    /// scroll the preview to it.
     fn select(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         let Some(index) = index else {
             return;
         };
         self.current = Some(index);
         let range = self.matches[index].clone();
-        self.editor
-            .update(cx, |editor, cx| editor.set_selected_range(range, cx));
-        self.set_current_highlight(cx);
+        match &self.target {
+            FindTarget::Editor(editor) => {
+                editor.update(cx, |editor, cx| editor.set_selected_range(range, cx));
+                self.set_current_highlight(cx);
+            }
+            FindTarget::Preview(preview) => {
+                preview.update(cx, |preview, cx| {
+                    preview.set_find_current(Some(index), true, cx)
+                });
+            }
+        }
         cx.notify();
     }
 
@@ -397,9 +559,12 @@ impl FindBar {
         let Some(matcher) = self.matcher.clone() else {
             return;
         };
+        let FindTarget::Editor(editor) = self.target.clone() else {
+            return;
+        };
         // Find on the text as it is now: a background scan can be older.
         let (text, selection) = {
-            let editor = self.editor.read(cx);
+            let editor = editor.read(cx);
             (editor.text().to_string(), editor.selected_range())
         };
         let matches = matcher.find_all(&text);
@@ -417,8 +582,7 @@ impl FindBar {
             return;
         }
         self.after_edit = Some(AfterScan::Select(range.start + new.len()));
-        self.editor
-            .update(cx, |editor, cx| editor.replace(new, window, cx));
+        editor.update(cx, |editor, cx| editor.replace(new, window, cx));
     }
 
     /// Replace all matches as one edit, so one undo step.
@@ -429,13 +593,16 @@ impl FindBar {
         let Some(matcher) = self.matcher.clone() else {
             return;
         };
-        let text = self.editor.read(cx).text().to_string();
+        let FindTarget::Editor(editor) = self.target.clone() else {
+            return;
+        };
+        let text = editor.read(cx).text().to_string();
         let matches = matcher.find_all(&text);
         let Some((range, new)) = matcher.replace_all_edit(&text, &matches, &self.replacement(cx))
         else {
             return;
         };
-        self.editor.update(cx, |editor, cx| {
+        editor.update(cx, |editor, cx| {
             editor.set_selected_range(range, cx);
             editor.replace(new, window, cx);
         });
@@ -481,7 +648,7 @@ impl FindBar {
     fn query_changed(&mut self, cx: &mut Context<Self>) {
         *self.memory.borrow_mut() = self.query.clone();
         self.compile();
-        let start = self.editor.read(cx).selected_range().start;
+        let start = self.selection(cx).start;
         self.scan(AfterScan::Select(start), cx);
     }
 
@@ -499,49 +666,81 @@ impl FindBar {
         }
     }
 
-    /// Find all matches in the editor text.
+    /// A copy of the text of the target.
+    fn scan_text(&self, cx: &App) -> ScanText {
+        match &self.target {
+            FindTarget::Editor(editor) => ScanText::Editor(editor.read(cx).text().clone()),
+            FindTarget::Preview(preview) => {
+                let preview = preview.read(cx);
+                ScanText::Preview {
+                    text: preview.find_text(),
+                    hidden: preview.find_hidden(),
+                }
+            }
+        }
+    }
+
+    /// Find all matches in the text of the target.
     fn scan(&mut self, after: AfterScan, cx: &mut Context<Self>) {
         self.scan_generation += 1;
         self.scan_task = None;
+        let text = self.scan_text(cx);
+        let preview_text = text.preview_text();
         let Some(matcher) = self.matcher.clone() else {
-            self.apply_scan(Vec::new(), after, cx);
+            self.apply_scan(Vec::new(), preview_text, after, cx);
             return;
         };
-        // A rope clone is cheap (C-1).
-        let text = self.editor.read(cx).text().clone();
         if text.len() <= FIND_BACKGROUND_BYTES {
-            let matches = matcher.find_all(&text.to_string());
-            self.apply_scan(matches, after, cx);
+            let matches = text.find_all(&matcher);
+            self.apply_scan(matches, preview_text, after, cx);
             return;
         }
         let generation = self.scan_generation;
         self.scan_task = Some(cx.spawn(async move |this, cx| {
             let matches = cx
-                .background_spawn(async move { matcher.find_all(&text.to_string()) })
+                .background_spawn(async move { text.find_all(&matcher) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 // A result for an old text or query is dropped.
                 if this.scan_generation == generation {
                     this.scan_task = None;
-                    this.apply_scan(matches, after, cx);
+                    this.apply_scan(matches, preview_text, after, cx);
                 }
             });
         }));
     }
 
-    fn apply_scan(&mut self, matches: Vec<Range<usize>>, after: AfterScan, cx: &mut Context<Self>) {
+    fn apply_scan(
+        &mut self,
+        matches: Vec<Range<usize>>,
+        scanned: Option<Arc<PreviewText>>,
+        after: AfterScan,
+        cx: &mut Context<Self>,
+    ) {
         self.matches = matches;
+        self.scanned = scanned;
+        // The preview gets the new matches before a match is selected.
+        self.current = None;
+        self.set_highlights(cx);
         match after {
             AfterScan::Select(offset) => {
                 let index = first_at_or_after(&self.matches, offset);
-                self.current = None;
                 self.select(index, cx);
             }
             AfterScan::Keep(offset) => {
                 self.current = first_at_or_after(&self.matches, offset);
+                self.set_current_highlight(cx);
+            }
+            AfterScan::Source(source) => {
+                let index = match (&self.target, source) {
+                    (FindTarget::Preview(preview), Some(source)) => {
+                        preview.read(cx).match_of_source(&source, &self.matches)
+                    }
+                    _ => None,
+                };
+                self.select(index, cx);
             }
         }
-        self.set_highlights(cx);
         cx.notify();
     }
 
@@ -550,6 +749,19 @@ impl FindBar {
     }
 
     fn set_highlights(&mut self, cx: &mut Context<Self>) {
+        if let FindTarget::Preview(preview) = &self.target {
+            // The preview marks only the blocks that it draws: no limit.
+            let text = self.scanned.clone().unwrap_or_default();
+            let matches: Rc<[Range<usize>]> = self.matches.as_slice().into();
+            let current = self.current;
+            preview.update(cx, |preview, cx| {
+                preview.set_find_marks(text, matches, current, cx)
+            });
+            return;
+        }
+        let Some(highlights) = &self.highlights else {
+            return;
+        };
         let all = if self.matches.len() <= MAX_HIGHLIGHTED_MATCHES {
             let color = Self::match_color(cx).opacity(MATCH_FILL_OPACITY);
             self.matches
@@ -563,11 +775,21 @@ impl FindBar {
         } else {
             Vec::new()
         };
-        self.all_highlights.set(all, cx);
+        highlights.all.set(all, cx);
         self.set_current_highlight(cx);
     }
 
     fn set_current_highlight(&mut self, cx: &mut Context<Self>) {
+        if let FindTarget::Preview(preview) = &self.target {
+            let current = self.current;
+            preview.update(cx, |preview, cx| {
+                preview.set_find_current(current, false, cx)
+            });
+            return;
+        }
+        let Some(highlights) = &self.highlights else {
+            return;
+        };
         let current = self
             .current
             .and_then(|index| self.matches.get(index))
@@ -583,7 +805,7 @@ impl FindBar {
                 ]
             })
             .unwrap_or_default();
-        self.current_highlight.set(current, cx);
+        highlights.current.set(current, cx);
     }
 
     fn close(&mut self, _: &CloseFindBar, _: &mut Window, cx: &mut Context<Self>) {
@@ -727,14 +949,15 @@ impl FindBar {
 
     fn render_replace_row(&self, cx: &Context<Self>) -> impl IntoElement {
         let disabled = !self.can_replace();
-        let read_only = self.read_only;
-        let tooltip = |text: &'static str| {
-            if read_only {
-                strings::REPLACE_READ_ONLY
-            } else {
-                text
-            }
+        // Why replace cannot run, if it never can here.
+        let reason = if self.searches_preview() {
+            Some(strings::REPLACE_IN_PREVIEW)
+        } else if self.read_only {
+            Some(strings::REPLACE_READ_ONLY)
+        } else {
+            None
         };
+        let tooltip = |text: &'static str| reason.unwrap_or(text);
         h_flex()
             .gap(px(layout::BAR_GAP))
             // Lines up with the find field, after the toggle button.
@@ -744,7 +967,11 @@ impl FindBar {
                     .debug_selector(|| "replace-field".into())
                     .w(px(layout::FIND_FIELD_WIDTH))
                     .min_w_0()
-                    .child(Input::new(&self.replace_input).small().disabled(read_only)),
+                    .child(
+                        Input::new(&self.replace_input)
+                            .small()
+                            .disabled(reason.is_some()),
+                    ),
             )
             .child(
                 div().debug_selector(|| "replace-one".into()).child(

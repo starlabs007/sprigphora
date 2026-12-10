@@ -6,12 +6,15 @@
 //! writes to disk (F-11).
 
 mod load;
+mod marks;
 mod model;
 mod render;
+mod text;
 
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -19,18 +22,22 @@ use std::{
 
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ListAlignment, ListOffset, ListState, ParentElement as _, Pixels, Render, RenderImage,
-    SharedString, Styled as _, Subscription, Window, canvas, div, list,
+    ListAlignment, ListOffset, ListState, MouseButton, ParentElement as _, Pixels, Render,
+    RenderImage, SharedString, Styled as _, Subscription, Window, canvas, div, list,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{ActiveTheme as _, scroll::ScrollableElement as _, v_flex};
 
 pub use load::{LoadedFile, load_file, parse_preview, read_only_notice};
+pub use marks::FindMarks;
 pub use model::{
     ImageRef, ImageSource, Item, Link, LinkTarget, ListItem, MARKDOWN_EXTENSIONS,
-    MAX_REMOTE_IMAGES, Marker, Node, PreviewDoc, RichText, Segment, Span,
+    MAX_REMOTE_IMAGES, Marker, Node, PreviewDoc, RichText, Segment, SourceRun, Span,
 };
 pub use render::{IMAGE_PLACEHOLDER_SELECTOR, IMAGE_SELECTOR};
+pub use text::{PIECE_SEPARATOR, Piece, PieceRef, PreviewText, for_each_piece, match_at};
+
+use marks::{RevealCell, RevealPoint};
 
 use crate::{
     images::{self, ImageKey},
@@ -64,6 +71,9 @@ pub enum PreviewEvent {
     /// The view scrolled: by the user (wheel, scrollbar) or by a call. A
     /// new document does not send it. Scroll sync (E-3) uses it.
     Scrolled,
+    /// The text that find searches changed: a new document, or the front
+    /// matter opened or collapsed (E-8). The find bar scans again.
+    TextChanged,
 }
 
 /// The rendered preview of one document (Read mode, E-1).
@@ -91,9 +101,32 @@ pub struct PreviewView {
     code_pending: crate::code::Pending,
     /// The images of the document (M-5).
     images: Rc<RefCell<ViewImages>>,
+    /// The matches of the find bar, while it searches this preview (E-8).
+    find: Option<Rc<FindMarks>>,
+    /// Set while the view scrolls to the current match: it takes a frame
+    /// to know where the match is ([`Self::reveal_step`]).
+    reveal: Option<Reveal>,
+    /// Where the renderer saw the current match in the last frame.
+    reveal_point: RevealCell,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
+
+/// A scroll to the current match that waits for a frame.
+#[derive(Debug, Clone, Copy, Default)]
+struct Reveal {
+    /// Frames in which the match was not drawn.
+    misses: u8,
+}
+
+/// Lines of text above the current match after the preview scrolls to it:
+/// the same as in the editor.
+const REVEAL_CONTEXT_LINES: f32 = crate::document_view::MATCH_CONTEXT_LINES as f32;
+
+/// Frames that a scroll to the current match waits for the match after
+/// it put its block at the top. A block at the top is drawn in the next
+/// frame; more frames are only for a block that is still not measured.
+const MAX_REVEAL_MISSES: u8 = 3;
 
 impl EventEmitter<PreviewEvent> for PreviewView {}
 
@@ -130,6 +163,9 @@ impl PreviewView {
             zoom: Zoom::default(),
             code_pending: crate::code::Pending::default(),
             images: Rc::default(),
+            find: None,
+            reveal: None,
+            reveal_point: Rc::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -178,6 +214,7 @@ impl PreviewView {
         self.doc = doc;
         self.notice = notice;
         self.last_scroll_top = self.list.logical_scroll_top();
+        cx.emit(PreviewEvent::TextChanged);
         cx.notify();
     }
 
@@ -301,6 +338,180 @@ impl PreviewView {
         }
         self.doc = doc;
         self.last_scroll_top = self.list.logical_scroll_top();
+        cx.emit(PreviewEvent::TextChanged);
+        cx.notify();
+    }
+
+    /// The text that find searches (E-8).
+    pub fn find_text(&self) -> Arc<PreviewText> {
+        self.doc.text.clone()
+    }
+
+    /// The bytes of [`Self::find_text`] that do not show: the front matter
+    /// while it is collapsed (#81 OQ-3).
+    pub fn find_hidden(&self) -> Option<Range<usize>> {
+        self.doc
+            .text
+            .front_matter()
+            .filter(|_| !self.front_matter_open)
+    }
+
+    /// Show the matches of the find bar: `matches` are bytes of `text`, and
+    /// `current` is the index of the current match. The view does not
+    /// scroll.
+    pub fn set_find_marks(
+        &mut self,
+        text: Arc<PreviewText>,
+        matches: Rc<[Range<usize>]>,
+        current: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        self.find = Some(Rc::new(FindMarks {
+            text,
+            matches,
+            current,
+        }));
+        cx.notify();
+    }
+
+    /// Make match `current` the current one. With `reveal`, the view
+    /// scrolls to it if it is not fully in view.
+    pub fn set_find_current(
+        &mut self,
+        current: Option<usize>,
+        reveal: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(find) = &mut self.find {
+            Rc::make_mut(find).current = current;
+        }
+        self.reveal = (reveal && current.is_some()).then(Reveal::default);
+        cx.notify();
+    }
+
+    /// Scroll to the current match again, if there is one (after a place
+    /// that moved the view, open at match).
+    pub fn reveal_current(&mut self, cx: &mut Context<Self>) {
+        if self.find.as_ref().and_then(|find| find.current).is_some() {
+            self.reveal = Some(Reveal::default());
+            cx.notify();
+        }
+    }
+
+    /// Remove the find marks (the find bar closed).
+    pub fn clear_find(&mut self, cx: &mut Context<Self>) {
+        self.find = None;
+        self.reveal = None;
+        cx.notify();
+    }
+
+    /// The find marks, while the find bar searches this preview.
+    pub fn find_marks(&self) -> Option<&FindMarks> {
+        self.find.as_deref()
+    }
+
+    /// The marks, if they are for the text that the view shows: a scan of
+    /// an older text is not drawn.
+    fn current_marks(&self) -> Option<&Rc<FindMarks>> {
+        self.find
+            .as_ref()
+            .filter(|find| Arc::ptr_eq(&find.text, &self.doc.text))
+    }
+
+    /// Where find goes on from (the cursor of the preview): the start of
+    /// the current match, else the text of the block at the top of the
+    /// view.
+    pub fn find_position(&self) -> usize {
+        let current = self.find.as_ref().and_then(|find| {
+            let found = find.matches.get(find.current?)?;
+            Some(found.start)
+        });
+        current.unwrap_or_else(|| {
+            self.doc
+                .text
+                .item_offset(self.list.logical_scroll_top().item_ix)
+        })
+    }
+
+    /// The index in `matches` (bytes of [`Self::find_text`]) of the match
+    /// that shows the source bytes `source`, if one does (#81 OQ-5).
+    pub fn match_of_source(
+        &self,
+        source: &Range<usize>,
+        matches: &[Range<usize>],
+    ) -> Option<usize> {
+        let shown = self.doc.text_of_source(source)?;
+        match_at(matches, &shown)
+    }
+
+    /// The item that holds the current match.
+    fn current_match_item(&self) -> Option<usize> {
+        let find = self.current_marks()?;
+        let found = find.matches.get(find.current?)?;
+        let piece = find.text.piece_at(found.start)?;
+        Some(find.text.pieces()[piece].item)
+    }
+
+    /// Whether the view waits to scroll to the current match.
+    pub fn reveal_pending(&self) -> bool {
+        self.reveal.is_some()
+    }
+
+    /// One step of the scroll to the current match, after a frame. If the
+    /// frame drew the match, scroll so that it is in view, with
+    /// [`REVEAL_CONTEXT_LINES`] above it (no scroll if it was in view
+    /// from the start). If not (its block is far from the view, and maybe
+    /// not measured), put its block at the top and look again after the
+    /// next frame.
+    fn reveal_step(&mut self, cx: &mut Context<Self>) {
+        let Some(mut reveal) = self.reveal.take() else {
+            return;
+        };
+        let Some(item_ix) = self.current_match_item() else {
+            return;
+        };
+        match self.reveal_point.take() {
+            Some(RevealPoint { y, line_height }) => {
+                let view = self.list.viewport_bounds();
+                let in_view = y >= view.top() && y + line_height <= view.bottom();
+                if in_view && reveal.misses == 0 {
+                    return;
+                }
+                let Some(item) = self.list.bounds_for_item(item_ix) else {
+                    // Above the top item: its top first.
+                    if reveal.misses < MAX_REVEAL_MISSES {
+                        reveal.misses += 1;
+                        self.reveal_again(reveal, item_ix, cx);
+                    }
+                    return;
+                };
+                // Above the item top if the match is on its first lines:
+                // then into the items before it.
+                let offset = y - item.top() - line_height * REVEAL_CONTEXT_LINES;
+                self.list.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item: offset.max(px(0.)),
+                });
+                if offset < px(0.) {
+                    self.list.scroll_by(offset);
+                }
+                cx.notify();
+            }
+            None if reveal.misses < MAX_REVEAL_MISSES => {
+                reveal.misses += 1;
+                self.reveal_again(reveal, item_ix, cx);
+            }
+            None => tracing::debug!("the current match was not drawn: no scroll"),
+        }
+    }
+
+    /// Put the block `item_ix` at the top and wait for the next frame.
+    fn reveal_again(&mut self, reveal: Reveal, item_ix: usize, cx: &mut Context<Self>) {
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(0.),
+        });
+        self.reveal = Some(reveal);
         cx.notify();
     }
 
@@ -432,6 +643,8 @@ impl PreviewView {
         self.front_matter_open = !self.front_matter_open;
         // The front matter is the first item, when there is one.
         self.list.remeasure_items(0..1);
+        // Find leaves out collapsed front matter (#81 OQ-3).
+        cx.emit(PreviewEvent::TextChanged);
         cx.notify();
     }
 
@@ -492,6 +705,28 @@ impl Render for PreviewView {
         let count = self.doc.items.len();
         let front_matter_open = self.front_matter_open;
         let zoom = self.zoom;
+        let find = self.current_marks().cloned();
+        // While a scroll to the current match waits, the renderer writes
+        // where the match is, and an element after the list reads it.
+        let reveal = self.reveal.map(|_| {
+            self.reveal_point.set(None);
+            self.reveal_point.clone()
+        });
+        let revealer = reveal.is_some().then(|| {
+            let view = view.clone();
+            canvas(
+                move |_, window, cx| {
+                    let view = view.clone();
+                    window.defer(cx, move |_, cx| {
+                        // An error means that the view closed.
+                        let _ = view.update(cx, |this, cx| this.reveal_step(cx));
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0()
+        });
         // Without `measure_all`, give the items not measured yet their hint
         // after the list layout and before the scrollbar reads the content
         // height: in the same frame, also after gpui cleared the hints for
@@ -522,6 +757,8 @@ impl Render for PreviewView {
                     zoom,
                     this.code_pending.clone(),
                     this.images.clone(),
+                    find.clone(),
+                    reveal.clone(),
                     cx,
                 );
                 match this.doc.items.get(ix) {
@@ -535,6 +772,12 @@ impl Render for PreviewView {
         v_flex()
             .id("preview")
             .track_focus(&self.focus_handle)
+            // A click gives the preview the focus: in a split mode, find
+            // then searches the preview (#81 OQ-4).
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| window.focus(&this.focus_handle, cx)),
+            )
             .size_full()
             .bg(theme.background)
             .when_some(self.notice.clone(), |this, notice| {
@@ -560,6 +803,7 @@ impl Render for PreviewView {
                     .min_h_0()
                     .child(items)
                     .children(hint)
+                    .children(revealer)
                     .vertical_scrollbar(&self.list),
             )
     }

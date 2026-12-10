@@ -260,6 +260,20 @@ repository, VoiceOver and the dark theme.
 | 10.28 | With VoiceOver on, move to each control that M4 added: the Summary and Description fields, "Amend last commit" and Commit in the Git panel; the field and the rows of the branch picker (⌃⇧B); the branch item and the ↑↓ item in the status bar; Fetch, Pull and Push in the section title of the Git panel; Revert in the popover of a gutter mark. | VoiceOver reads a label for each control. |
 | 10.29 | Set `"appearance": "dark"` in the settings (Default Dark). Look at the commit box (also with the "Write a summary first." note), the branch picker (current and remote rows), the "Fetching…" text and spinners during a fetch, and the popover of a gutter mark. | All text, icons and marks are easy to read on the dark background. |
 
+## v1.0
+
+### Find in Read mode (V1.0-06, #81)
+
+The gpui tests in `crates/sprigphora/src/preview_find_tests.rs` and
+`open_at_match_tests.rs` check the matches, the mode, the scroll and F-11.
+These steps check how the marks look.
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 11.1 | Open a long Markdown file with code blocks and tables in Read mode. ⌘F, type a word that is in many places, then ⌘G and ⌘⇧G a few times. | The mode stays Read. All matches have a light fill. The current match has a solid fill, and its text is easy to read. Each ⌘G scrolls to the next match, with a few lines above it. |
+| 11.2 | Set `"appearance": "dark"` in the settings and do 11.1 again, also on a match in a code block and in a table cell. | The fills and the text of the current match are easy to read on the dark background. |
+| 11.3 | In a tab in Read mode, search with ⌘⇧F and open a result that is far into a long paragraph. | The find bar above the preview has the query, the clicked match is the current one, and it is in view. |
+
 ## Before release
 
 | # | Check |

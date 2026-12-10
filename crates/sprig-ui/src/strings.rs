@@ -643,6 +643,9 @@ pub const FIND_NO_RESULTS: &str = "No results";
 pub const FIND_BAD_REGEX: &str = "Invalid regular expression";
 /// Find bar: tooltip of the disabled replace controls of a read-only file.
 pub const REPLACE_READ_ONLY: &str = "The file is read-only";
+/// Tooltip of the replace buttons when the find bar searches the preview
+/// (#81 OQ-1): the preview cannot be edited.
+pub const REPLACE_IN_PREVIEW: &str = "Switch to a split mode to replace";
 
 /// Find bar: the current match and the number of matches, for example
 /// `2/5`. With no current match: `5` (#51).

@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.69 (M4-08: M4 close-out, F-11 flow 9 write part, P-7 for writes, #153) |
-| Date | 2026-12-09 |
-| Based on | `docs/PRD.md` v0.24 |
+| Status | Draft v0.70 (V1.0-06: find in the preview, preview text model, #81) |
+| Date | 2026-12-10 |
+| Based on | `docs/PRD.md` v0.25 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -434,13 +434,30 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
     no bar opens it with the last query. Replace one replaces the selected
     match and selects the next; if the selection is not a match, it selects
     the next match only. The last query and options are kept per window
-    (`FindMemory`); find history is E-13 (v1.1). ⌘F in Read mode goes to the
-    last split mode. ⌘F and ⌥⌘F put the selected editor text in the find
+    (`FindMemory`); find history is E-13 (v1.1). ⌘F and ⌥⌘F put the selected editor text in the find
     field (no Use Selection for Find command): only when the editor shows
     and has the focus, the selection is on one line, and it is not a match
     of the last query (so ⌘F after ⌘G or Esc keeps a regex query). In regex
     mode the text is escaped (`find::literal_query`). Else the field keeps
     the last query.
+  - Find in the preview (V1.0-06, #81): the bar has a `FindTarget`, the
+    editor or the preview. In Read mode ⌘F, ⌘G and ⌘⇧G search the preview
+    and the mode does not change. In a split mode the pane that has the
+    focus decides (a click in the preview focuses it); with the focus in
+    the bar, the pane that the bar searches. A bar for the other pane
+    closes, and the new bar keeps the query (`FindMemory`) and the replace
+    field. After a mode change, a bar whose pane does not show moves to
+    the pane that shows and only marks the matches. The matcher runs on the
+    preview text model (§9.1) with the same `FIND_BACKGROUND_BYTES` rule; no match
+    crosses two pieces, and collapsed front matter is left out. The preview
+    draws the marks (`preview/marks.rs`): the light `warning` fill for all
+    matches, and for the current one a solid `warning` fill with the theme
+    `background` as text color (a text run cannot draw a frame, and an
+    underline looks like a link). There is no limit of highlighted matches:
+    the preview marks only the blocks that it draws. Next and previous
+    scroll the preview to the match (§9.1, "Scroll to a match"). Replace is
+    disabled, with the tooltip "Switch to a split mode to replace" (#81
+    OQ-1). Esc focuses the pane that the bar searched.
 - Zoom (E-12, #53): `sprig_ui::zoom::Zoom`, whole percent, 10 % steps
   from 50 % to 300 % (constants in `zoom.rs`). A multiplier on
   `editor.font_size` (`Editor::text_size`) and `preview.font_size`
@@ -1176,8 +1193,7 @@ started, not a newer one in the field). `WorkspaceView::open_at_match`:
 - Scroll: a `Place` after the next layout, as for a mode change. The
   editor gets the match line with `MATCH_CONTEXT_LINES` (3) lines above it
   at the top; the preview gets the block that holds the match line at the
-  top. Only the panes that show scroll. The preview has no match marks in
-  M2 (#107 Q3).
+  top. Only the panes that show scroll.
 - Marks (owner, PR #112): if the editor shows, the find bar opens with
   the query, at the next frame (it needs the window). It marks all
   matches as ⌘F does; the clicked match is the current one (the stronger
@@ -1185,9 +1201,17 @@ started, not a newer one in the field). `WorkspaceView::open_at_match`:
   `keep_selection`, `FindBar::set_query`): the current match is the
   first from the selection start, so an out-of-date result keeps the
   cursor with no selection, and the next match is marked as current. An
-  open bar gets the new query. The focus stays in the editor. In Read
-  mode no bar opens (it would change the mode). Esc closes the bar and
-  its marks, as for ⌘F.
+  open bar gets the new query. The focus stays in the editor. Esc closes
+  the bar and its marks, as for ⌘F.
+- Read mode (V1.0-06, #81): the preview find bar opens with the query
+  (`FindBar::set_query_at_source`) and marks all matches. The current
+  match is the preview match that shows the source bytes of the clicked
+  match, mapped by source position (#81 OQ-5, §9.1 source runs). After the
+  place, the preview scrolls to that match (`reveal_after_place`), so also
+  a match far into a long block is in view. An out-of-date result, or a
+  match in text that does not show (a link URL), has no current match:
+  the preview shows the block of the line, and ⌘G goes to the next match
+  from there.
 - Focus: the tab, as a tab that becomes active: the editor if it shows,
   else the preview (#107 Q1). ↑ ↓ in the list do not open files.
 - Find memory: the query and options go to the window's `FindMemory`
@@ -1324,6 +1348,38 @@ Implementation (M0, issue #26), in `sprig-ui/src/preview/`:
   `http`/`https` URLs. An image in a paragraph is on its own line. Loads
   and limits: "Images" below (M1, #59).
 - Code blocks are plain monospace text in M0 (colors in M1).
+- Preview text model (V1.0-06, #81), `text.rs`: `PreviewText`, made with
+  `PreviewDoc` on the background executor. Each text element that
+  `render.rs` draws is a piece (a heading, the text of a paragraph, a
+  table cell, a code block, an HTML block, the front matter);
+  `for_each_piece` gives the pieces of a node in draw order, and the
+  renderer numbers them the same way (a debug check compares the
+  lengths). All pieces are in one string with a line break between them,
+  so one scan finds all matches; positions are bytes of that string, and
+  a piece knows its item. Not in it: image alt text in a paragraph, list
+  markers, alert titles, footnote labels (#81 OQ-3). Find (§7.1) uses it
+  now; select and copy in the preview (V1.0-07) later.
+- Source runs (#81 OQ-5): each piece has `SourceRun`s, from the source
+  range of each inline (`Inline::range`). A run is exact if the source
+  holds the shown text as it is (plain text, the code of a code span, a
+  fence); else it maps as a whole (`\*`, entities, soft breaks). Source
+  bytes count from the item start, so a block that moves keeps equal
+  nodes and is not measured again. `PreviewDoc::text_of_source` maps
+  source bytes to shown bytes (open at match); "Copy as Markdown" (#166)
+  can use the same runs.
+- Find marks, `marks.rs`: the renderer looks up the matches of each piece
+  (`FindMarks::for_piece`) and merges them over its own highlight runs
+  (`merge`: gpui needs runs in order with no overlap). Marks come from the
+  model, so a block that is not drawn needs no layout. Marks of an older
+  text (a scan that is not done yet) are not drawn.
+- Scroll to a match (`PreviewView::reveal_step`): it takes a frame to know
+  where a match is. While a scroll waits, the piece with the current
+  match gets an empty `canvas` after it whose prepaint reads the match
+  position from the `TextLayout`; a `canvas` after the list then scrolls
+  (`window.defer`): no scroll if the match is in view, else the match line
+  with 3 lines above it at the top. If the match was not drawn (far away,
+  maybe not measured), its block goes to the top first, and the next frame
+  tries again (at most 3 times).
 
 Images (M-5, M1 issue #59). All image bytes are untrusted: a document and
 an image server can come from anyone. The design follows the security
@@ -1477,8 +1533,8 @@ Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
   open at a search match, S-4, scrolls the panes that show), or it is
   disabled (git gutter marks in Read mode, G-4). The mode a new tab opens
   in is not a change: the default (K-2), or Source mode for F-3 files and
-  large files (§11.4). The one v1.0 exception is ⌘F in Read mode (E-8,
-  §7.1), removed in v1.1 by issue #81. A test for each new feature checks
+  large files (§11.4). Find works in the preview in Read mode (E-8, §7.1,
+  V1.0-06), so it has no exception. A test for each new feature checks
   that the mode does not change.
 - Each tab has its own `DocumentView` (M1-02, §8.1). A new tab starts in
   the mode of `view.default_mode` (§12.2, #58), read when the tab is made:

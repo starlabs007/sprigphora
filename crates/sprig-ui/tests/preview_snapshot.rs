@@ -48,7 +48,7 @@ fn rich(out: &mut String, depth: usize, label: &str, text: &RichText) {
 
 fn node(out: &mut String, node_: &Node, depth: usize) {
     match node_ {
-        Node::FrontMatter { kind, text } => {
+        Node::FrontMatter { kind, text, .. } => {
             line(out, depth, format!("FrontMatter {kind:?} {text:?}"))
         }
         Node::Heading { level, text } => rich(out, depth, &format!("Heading {level}"), text),
@@ -65,7 +65,7 @@ fn node(out: &mut String, node_: &Node, depth: usize) {
                 }
             }
         }
-        Node::Code { lang, code } => line(out, depth, format!("Code {lang:?} {code:?}")),
+        Node::Code { lang, code, .. } => line(out, depth, format!("Code {lang:?} {code:?}")),
         Node::List(items) => {
             line(out, depth, "List");
             for ListItem { marker, children } in items {
@@ -96,7 +96,7 @@ fn node(out: &mut String, node_: &Node, depth: usize) {
                     .for_each(|cell| rich(out, depth + 2, "Cell", cell));
             }
         }
-        Node::Html(html) => line(out, depth, format!("Html {html:?}")),
+        Node::Html { html, .. } => line(out, depth, format!("Html {html:?}")),
         Node::FootnoteDef { label, children } => {
             line(out, depth, format!("FootnoteDef {label:?}"));
             children.iter().for_each(|c| node(out, c, depth + 1));
