@@ -143,7 +143,8 @@ impl Default for Appearance {
     }
 }
 
-/// How the title bar mode switch (Read, Split, Source) shows its buttons.
+/// How the title bar mode switch (Read, Split V, Split H, Source) shows its
+/// buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModeSwitch {

@@ -62,8 +62,8 @@ pub fn default_settings_text() -> String {
   "ui": {{
     "font_family": "{DEFAULT_UI_FONT_FAMILY}",
     "font_size": {DEFAULT_UI_FONT_SIZE},
-    // The Read, Split and Source buttons in the title bar: "icons" (the
-    // mode name shows when the pointer is on a button), or
+    // The Read, Split V, Split H and Source buttons in the title bar:
+    // "icons" (the mode name shows when the pointer is on a button), or
     // "icons_and_labels".
     "mode_switch": {mode_switch},
     // Show the frame rate in the status bar: frames drawn in the last

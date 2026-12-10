@@ -3652,8 +3652,6 @@ fn diff_target(group: GitGroup) -> Option<DiffTarget> {
     }
 }
 
-/// A button of the title bar mode switch. With `label`, it shows the mode
-/// name; else the name is in its tooltip. `id` is also its debug selector.
 /// One button of the title bar mode switch.
 #[derive(Clone, Copy)]
 struct ModeButton {
@@ -3694,6 +3692,8 @@ const MODE_BUTTONS: [ModeButton; 4] = [
     },
 ];
 
+/// The element of `button`. With `show_label`, it shows its label; else
+/// the mode name is in its tooltip. Its id is also its debug selector.
 fn mode_button(
     button: ModeButton,
     selected: bool,

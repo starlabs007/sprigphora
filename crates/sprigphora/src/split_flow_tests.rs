@@ -19,7 +19,7 @@ use gpui::{
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_ui::{
-    DocumentView, PreviewView, SplitLayout, ViewMode, WorkspaceView,
+    DocumentView, PreviewView, SettingsStore, SplitLayout, ViewMode, WorkspaceView,
     document_view::{LoadingIndicatorDelay, PARSE_DEBOUNCE, SCROLL_DRIVER_HOLD},
     preview::MeasureAllLimit,
 };
@@ -448,6 +448,28 @@ fn new_file_mode_sets_the_mode_of_new_files(cx: &mut TestAppContext) {
 
     let flow = open_with_settings("# Hi\n", r#"{"view": {"new_file_mode": "source"}}"#, cx);
     assert_eq!(new_file_mode(&flow, cx), ViewMode::Source);
+}
+
+#[gpui::test]
+fn new_file_mode_change_applies_to_the_next_new_file(cx: &mut TestAppContext) {
+    let flow = open("# Hi\n", cx);
+    let first = {
+        flow.keys("cmd-n", cx);
+        flow.document(cx)
+    };
+    assert_eq!(cx.read(|cx| first.read(cx).mode()), ViewMode::SplitVertical);
+
+    // The user changes the setting while the app runs (K-1).
+    fs::write(
+        flow._dirs[1].path().join("settings.json"),
+        r#"{"view": {"new_file_mode": "source"}}"#,
+    )
+    .unwrap();
+    cx.update(SettingsStore::reload).detach();
+    cx.run_until_parked();
+    // The open tab keeps its mode; the next ⌘N gets the new one.
+    assert_eq!(new_file_mode(&flow, cx), ViewMode::Source);
+    assert_eq!(cx.read(|cx| first.read(cx).mode()), ViewMode::SplitVertical);
 }
 
 #[gpui::test]

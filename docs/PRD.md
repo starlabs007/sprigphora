@@ -238,10 +238,10 @@ the mode does not show (the editor or the preview) works in the pane that
 shows, or it is disabled. A file opens in a new tab in the default mode of
 opened files, and a new file (⌘N) in the default mode of new files, which
 shows the editor (K-2, settings `view.open_file_mode` and
-`view.new_file_mode`), except files that open in Source mode (F-3, P-3). A reopened or restored tab keeps
-its own mode (T-1, F-9). For example, find (E-8) works in the preview in
-Read mode, and in the editor in a split mode, where the preview marks the
-matches too.
+`view.new_file_mode`), except files that open in Source mode (F-3, P-3).
+A reopened or restored tab keeps its own mode (T-1, F-9). For example,
+find (E-8) works in the preview in Read mode, and in the editor in a split
+mode, where the preview marks the matches too.
 
 | ID | Requirement | P |
 | --- | --- | --- |
