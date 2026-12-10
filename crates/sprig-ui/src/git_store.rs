@@ -638,6 +638,8 @@ impl GitStore {
     /// before it. When it ends, the status of the repository (and of its
     /// submodule parents) runs again, and [`GitStoreEvent::BaseChanged`]
     /// tells the gutter that the index or `HEAD` can be new (TDD §9.4).
+    /// Each write ends with the info log line `git write done ms=… ui_us=…
+    /// ok=…`, the P-7 check for writes in the app (#153).
     ///
     /// `None` when git is off or `id` is not a repository of the window. A
     /// write runs to its end also when its repository leaves the window
@@ -702,10 +704,24 @@ impl GitStore {
                 if let Some(previous) = previous {
                     previous.await;
                 }
-                let result = cx
-                    .background_spawn(async move { op(backend.as_ref()) })
+                let (result, background) = cx
+                    .background_spawn(async move {
+                        let started = Instant::now();
+                        let result = op(backend.as_ref());
+                        (result, started.elapsed())
+                    })
                     .await;
-                let _ = this.update(cx, |this, cx| this.write_done(&id, write, parents, cx));
+                let _ = this.update(cx, |this, cx| {
+                    let started = Instant::now();
+                    this.write_done(&id, write, parents, cx);
+                    // P-7 for writes (#153, TDD §9.4): `ms` is git on the
+                    // background executor, `ui_us` the update on the UI
+                    // thread. The status after the write logs its own line.
+                    let ms = background.as_millis();
+                    let ui_us = started.elapsed().as_micros();
+                    let ok = result.is_ok();
+                    tracing::info!(ms, ui_us, ok, "git write done");
+                });
                 // The caller can have dropped its task: no one waits.
                 let _ = sender.send(result);
             }

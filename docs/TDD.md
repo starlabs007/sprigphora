@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.68 (M4-07: revert a hunk from the gutter §9.6, #152) |
+| Status | Draft v0.69 (M4-08: M4 close-out, F-11 flow 9 write part, P-7 for writes, #153) |
 | Date | 2026-12-09 |
-| Based on | `docs/PRD.md` v0.23 |
+| Based on | `docs/PRD.md` v0.24 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
 The PRD says **what** Sprigphora does. This document says **how** we build it.
@@ -1924,6 +1924,22 @@ All UI-thread times are under 0.34 ms (goal < 2 ms), so a refresh does
 not drop frames (P-7). Smoke steps 9.30 and 9.31 check the frame rate
 counter and P-8 after a refresh by hand.
 
+P-7 for writes (#153): each write of `GitStore::write` (stage, unstage,
+discard, commit, branches, fetch, pull, push) ends with an info log line
+`git write done ms=… ui_us=… ok=…` (`ms`: git on the background
+executor; `ui_us`: the end of the write on the UI thread, which starts
+the status job; `ok`: git did not fail). The status after the write logs
+its own `git status done` line. Smoke steps 10.26 and 10.27 check a
+stage, a Stage All and a commit on the repository of
+`scripts/make-p7-repo.sh` with the frame rate counter. Release app, same
+Mac and repository as above, 100 changed files:
+
+| Write | `git write done` `ms` | `ui_us` | `git status done` after it: `ms` / `ui_us` |
+| --- | --- | --- | --- |
+| Stage one file | TBD | TBD | TBD |
+| Stage All (100 files) | TBD | TBD | TBD |
+| Commit | TBD | TBD | TBD |
+
 Ignore rules (#132), same repository with a `.gitignore` at the root (8
 rules) and in each of the 100 folders (3 rules): reading the rules takes
 72 ms (background). The ignore check of a full watch batch
@@ -2983,9 +2999,9 @@ Example flows (one test each, at minimum):
 6. Mode cycle ⌘E, swap ⌥⌘E, divider drag and reset.
 7. Scroll sync both ways.
 8. Quick Open, workspace search stream and open at match.
-9. Git: status, badges, Git panel, gutter marks, diffs (M3, real git on
-   a temp repository in the F-11 test, fake backend elsewhere); stage,
-   unstage, commit, branch switch (M4).
+9. Git: status, badges, Git panel, gutter marks, diffs (M3); stage,
+   unstage, commit, branch switch (M4). Real git on a temp repository in
+   the F-11 test, the fake backend elsewhere.
 10. Session restore: quit → start → same tabs, modes, cursors.
 
 ### 13.3 F-11 tests (no passive edits)
@@ -3022,8 +3038,21 @@ the row opens its Index ↔ Working Tree diff; the scratch file has gutter
 marks and `bom-crlf.md` none; Git ▸ Compare with HEAD on `bom-crlf.md`
 shows "No changes." (BOM and CRLF through `cat-file` and decode). At the
 end of flow 9 the git index has the same bytes and modification time as
-before the app started (`GIT_OPTIONAL_LOCKS=0`, §10.3). M4 adds stage,
-unstage, commit and branch switch. Flow 8
+before the app started (`GIT_OPTIONAL_LOCKS=0`, §10.3). Flow 9 (#153,
+write part): the setup makes a second branch `other` with plain git,
+where only the scratch file has other text (#153 OQ-1), and gives the
+repository a fixed identity, no signing and an empty hooks folder, so the
+user's git config does not change the app's commit. The app stages the
+scratch file with its row button (the row moves to Staged Changes),
+unstages and stages it again with Git ▸ Unstage File and Git ▸ Stage File
+(its tab active), and commits it from the commit box (Summary, ⌘↩):
+`HEAD` has the summary and the bytes of the scratch file, and the Git
+panel has no row for it. Then the branch picker (⌃⇧B) switches to
+`other` and back to `main`: each time the status bar shows the branch,
+the scratch file has git's bytes, and its clean tab shows that text after
+the watcher event. The writes change the index, so the index check is at
+the end of the read part; the corpus check (bytes and modification time)
+is after all of flow 9. Flow 8
 (#109): Quick Open activates the tab of a corpus file; a search for "Last
 line" streams in (running and no results before the panel takes them,
 then one match in each of the 7 "Round trip" files); the result in
@@ -3139,8 +3168,12 @@ VoiceOver labels of the Search panel. M3 adds `git checkout`, `git add`
 and `git commit` in Terminal while the app is open, a bad `git.path`, the
 Git panel keys and VoiceOver label, gutter marks and diffs in a real repo,
 a submodule, the dark theme, and P-7 and P-8 on the 100,000-file
-repository of `scripts/make-p7-repo.sh` (§9.4). The steps, expected results and
-results are in `docs/smoke-checklist.md`.
+repository of `scripts/make-p7-repo.sh` (§9.4). M4 adds a discard to the
+real Trash, `index.lock` held by Terminal, commit signing, fetch, pull
+and push with real SSH and HTTPS remotes and credentials, cancel of a
+fetch, the hunk popover, P-7 and P-8 for writes on the same repository,
+the VoiceOver labels of the M4 controls and the dark theme. The steps,
+expected results and results are in `docs/smoke-checklist.md`.
 
 ### 13.8 CI (GitHub Actions)
 
@@ -3231,5 +3264,5 @@ These choices were accepted on 2026-12-03.
 | M1 | Document load/save with F-11 tests, tabs, Quick Open, Source mode (E-1a), M-7 highlighting, code fences, highlighting of other text files (F-3), find/replace, Markdown commands and list continuation (E-10), auto indent and bracket pairs (E-7), zoom (E-12) and the scroll sync toggle (E-3), watcher and reload, unsaved-changes guard (F-6, C-13), settings tab and default view mode (K-1, K-2), large files (§11.4), session restore and recent items (F-7), open files (F-1) and the `.app` bundle (F-2), remote images in the preview (M-5, `sprig-images`). Close-out (#60): minimum macOS 14, F-11 UI-level test (§13.3), spot checks P-1, P-3, P-8 (start-up misses → #100, v1.0), manual smoke checklist (§13.7). |
 | M2 | Workspace search: engine (`sprig-search`, C-14), Search panel, open at match and current results (§8.4). Close-out (#109): F-11 flow 8 (§13.3), P-6 in the app (§8.4) and P-8 after a search (§11.3) met, manual smoke checklist M2 part (§13.7). |
 | M3 | `CliGitBackend` reads (§10), status, badges and the Git panel (§9.4), gutter marks (§9.6), source diff views and Compare in the disk-change bar (§9.5, §8.3), no status for events in ignored folders (#132), frame rate counter (#140). Close-out (#128): F-11 flow 9 read part (§13.3), P-7 in the app (§9.4), manual smoke checklist M3 part (§13.7). |
-| M4 | Git writes, progress, errors. M4-01 (#146): local write methods, `Refusal` errors, `WriteQueue` (§10.1, §10.3), `GitStore::write` (§9.4). M4-02 (#147): `fetch`, `pull`, `push`, `GitProgress`, `CancelHandle`, remote `Refusal` errors (§10.1, §10.3, §13.4). |
+| M4 | Git writes, progress, errors. M4-01 (#146): local write methods, `Refusal` errors, `WriteQueue` (§10.1, §10.3), `GitStore::write` (§9.4). M4-02 (#147): `fetch`, `pull`, `push`, `GitProgress`, `CancelHandle`, remote `Refusal` errors (§10.1, §10.3, §13.4). M4-03 (#148): stage, unstage and discard in the Git panel (untracked files to the Trash), the Git menu (§9.4). M4-04 (#149): commit box, amend, drafts in the session (§9.4, §12.3). M4-05 (#150): branch picker: list, create, switch, delete (§9.4). M4-06 (#151): fetch, pull and push in the UI with progress, cancel and errors, Abort Merge (§9.4). M4-07 (#152): revert a hunk from the gutter (§9.6). Close-out (#153): F-11 flow 9 write part (§13.3), P-7 for writes (§9.4), manual smoke checklist M4 part (§13.7). |
 | v1.0 | Benchmarks against §8.1, accessibility pass, manual checklist, tagged source release. |

@@ -246,6 +246,20 @@ checks only what the tests cannot see: the look of the popover.
 | --- | --- | --- |
 | 10.25 | In a test repo, open a tracked file in a split mode. Change one line so it is long, and wait for the marks. Click the line number of the changed line. | A popover shows just below and right of the click: the old line in the editor font, no colors, a long line cut at the edge, and a Revert button. It is not cut off by the window edge. |
 
+### M4 close-out (P-7, P-8, #153)
+
+The F-11 test (`sprigphora/src/f11_e2e_tests.rs`, flow 9) stages,
+unstages, commits and switches the branch with the real git, and checks
+that no corpus file changes. These steps check only the speed on a large
+repository, VoiceOver and the dark theme.
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 10.26 | Make the P-7 repo if it is not there: `scripts/make-p7-repo.sh /tmp/p7-repo 100`. Start the app with a scratch `HOME` (see "How to run the checks"), turn on View ▸ Show Frame Rate, open `/tmp/p7-repo` and show the Git panel (⌃⇧G). Click Stage on the row of one file. Then move the pointer over the Changes title and click Stage All. Type a summary and press ⌘↩. While each write runs, scroll the tree. Look at `$HOME/Library/Logs/Sprigphora/sprigphora.log`. | Each of the three writes logs a `git write done ms=… ui_us=… ok=true` line, and the refresh after it a `git status done` line. All `ui_us` values are under 2,000. The counter shows no slow frame over the frame budget (P-7). After the commit, the Git panel shows "No changes". |
+| 10.27 | After 10.26, stop all input and wait 10 s. | The counter shows "0 fps", and Activity Monitor shows about 0 % CPU for the app (P-8). |
+| 10.28 | With VoiceOver on, move to each control that M4 added: the Summary and Description fields, "Amend last commit" and Commit in the Git panel; the field and the rows of the branch picker (⌃⇧B); the branch item and the ↑↓ item in the status bar; Fetch, Pull and Push in the section title of the Git panel; Revert in the popover of a gutter mark. | VoiceOver reads a label for each control. |
+| 10.29 | Set `"appearance": "dark"` in the settings (Default Dark). Look at the commit box (also with the "Write a summary first." note), the branch picker (current and remote rows), the "Fetching…" text and spinners during a fetch, and the popover of a gutter mark. | All text, icons and marks are easy to read on the dark background. |
+
 ## Before release
 
 | # | Check |

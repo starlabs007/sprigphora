@@ -6,9 +6,10 @@
 //! restored, never edited. At the end every corpus file must have the same
 //! bytes as the source fixture and the same modification time as after the
 //! copy, and the git index must be the same. The edits of flows 2–5 go to
-//! a scratch file next to the corpus. Flow 9 is the read part of the Git
-//! flow (status, badges, Git panel, gutter marks, diffs); M4 adds stage,
-//! unstage, commit and branch switch.
+//! a scratch file next to the corpus. Flow 9 is the Git flow: the read
+//! part (status, badges, Git panel, gutter marks, diffs) and the write
+//! part (stage, unstage, commit, branch switch), which changes only the
+//! scratch file and the repository.
 //!
 //! The test compares the full bytes, not a hash: that is a stronger check
 //! with the same result.
@@ -22,17 +23,17 @@ use std::{
 };
 
 use gpui::{
-    Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollEvent, TestAppContext,
+    Action, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, point, px,
 };
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
-use sprig_git::{CliGitBackend, FindOptions, find_git};
+use sprig_git::{CliGitBackend, FindOptions, RepoId, find_git};
 use sprig_test_support::FakeWatcher;
 use sprig_ui::{
     Badge, DiffContent, DiskNotice, DocumentView, Git, SearchPanel, SearchStatus, SplitLayout,
     ViewMode, WorkspaceView,
-    actions::{CompareWithHead, ShowGitPanel},
+    actions::{CompareWithHead, ShowGitPanel, StageFile, UnstageFile},
     document_view::SCROLL_DRIVER_HOLD,
     git_gutter::{GUTTER_DIFF_DEBOUNCE, GitGutter},
     layout,
@@ -86,6 +87,16 @@ const SEARCH_FILES: [&str; 7] = [
 const MATCH_FILE: &str = "bom-crlf.md";
 /// The branch of the test repository.
 const BRANCH: &str = "main";
+/// The second branch of the test repository (flow 9, #153 OQ-1): the
+/// setup commits [`OTHER_NOTES_TEXT`] as the scratch file there.
+const OTHER_BRANCH: &str = "other";
+/// The scratch file on [`OTHER_BRANCH`].
+const OTHER_NOTES_TEXT: &str = "other0\nother1\n";
+/// The summary of the commit that flow 9 makes in the app.
+const COMMIT_SUMMARY: &str = "Flow 9: commit the scratch file";
+/// An empty hooks folder below the setup's home: the commit of the app
+/// runs no hook of the user (`core.hooksPath`).
+const NO_HOOKS: &str = "no-hooks";
 /// Git attributes of the test repository: no line ending conversion, so a
 /// user's `core.autocrlf` cannot change the corpus in the index (as the
 /// `.gitattributes` of this repository does for `fixtures/roundtrip/`).
@@ -144,24 +155,54 @@ impl Setup {
             _dir: dir,
         };
         setup.git(&["init", "--quiet"]);
+        // The app's commit (flow 9) reads the repository config, and the
+        // user's own config has the rest: a fixed identity, no signing and
+        // no hooks, as the setup commits have.
+        let hooks = setup.home.join(NO_HOOKS);
+        fs::create_dir(&hooks).unwrap();
+        for (key, value) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.invalid"),
+            ("commit.gpgSign", "false"),
+            ("core.hooksPath", hooks.to_str().unwrap()),
+        ] {
+            setup.git(&["config", key, value]);
+        }
         setup.git(&["add", "--all"]);
         setup.git(&["commit", "--quiet", "--message", "Corpus"]);
+        // The branch of the switch in flow 9 (#153 OQ-1): git, not the
+        // app, gives the scratch file other text there.
+        setup.git(&["checkout", "--quiet", "-b", OTHER_BRANCH]);
+        fs::write(setup.notes(), OTHER_NOTES_TEXT).unwrap();
+        setup.git(&["commit", "--quiet", "--all", "--message", "Other"]);
+        setup.git(&["checkout", "--quiet", BRANCH]);
+        assert_eq!(fs::read_to_string(setup.notes()).unwrap(), NOTES_TEXT);
         setup
     }
 
     /// Run the git on `PATH` in the workspace (setup only: the app runs its
     /// own commands).
     fn git(&self, args: &[&str]) {
-        let status = Command::new("git")
+        self.git_output(args);
+    }
+
+    /// [`Setup::git`] that gives the standard output.
+    fn git_output(&self, args: &[&str]) -> Vec<u8> {
+        let output = Command::new("git")
             .current_dir(&self.root)
             .envs(GIT_ENV.iter().copied())
             .env("HOME", &self.home)
             .args(["-c", &format!("init.defaultBranch={BRANCH}")])
             .args(["-c", "commit.gpgSign=false"])
             .args(args)
-            .status()
+            .output()
             .expect("git runs");
-        assert!(status.success(), "git {args:?}");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
     }
 
     /// The bytes and modification time of the git index.
@@ -509,6 +550,65 @@ impl App {
             std::thread::sleep(WAIT_STEP);
         }
         panic!("the gutter did not update");
+    }
+
+    /// Draw until the writes of `repo` and the status after them end.
+    fn wait_for_write(&self, repo: &RepoId, cx: &mut TestAppContext) {
+        let store = cx.read(|cx| self.view.read(cx).git().clone());
+        for _ in 0..MAX_WAIT_STEPS {
+            self.draw(cx);
+            if !cx.read(|cx| store.read(cx).is_writing(repo)) {
+                self.wait_for_git(cx);
+                return;
+            }
+            std::thread::sleep(WAIT_STEP);
+        }
+        panic!("the git write did not end");
+    }
+
+    /// Select the row `text` of the Git panel (the first one).
+    fn select_git_row(&self, text: &str, cx: &mut TestAppContext) {
+        let rows = self.git_rows(cx);
+        let ix = rows
+            .iter()
+            .position(|r| r == text)
+            .unwrap_or_else(|| panic!("no row {text:?} in {rows:?}"));
+        let panel = cx.read(|cx| self.view.read(cx).git_panel().clone());
+        panel.update(cx, |panel, cx| panel.select(ix, cx));
+        self.draw(cx);
+    }
+
+    /// Whether the window can run `action` now (an enabled menu item).
+    fn available(&self, action: &dyn Action, cx: &mut TestAppContext) -> bool {
+        cx.update(|cx| {
+            self.handle
+                .update(cx, |_, window, cx| window.is_action_available(action, cx))
+                .unwrap()
+        })
+    }
+
+    fn status_branch(&self, cx: &TestAppContext) -> Option<String> {
+        cx.read(|cx| self.view.read(cx).status_branch(cx))
+    }
+
+    /// Switch to `branch` with the branch picker (⌃⇧B), then send the
+    /// watcher event of the scratch file, which git changed.
+    fn switch_branch(&self, branch: &str, setup: &Setup, cx: &mut TestAppContext) {
+        let repo = self.repo_of(&setup.notes(), cx);
+        self.keys("ctrl-shift-b", cx);
+        self.type_text(branch, cx);
+        self.keys("enter", cx);
+        self.wait_for_write(&repo, cx);
+        assert!(!cx.has_pending_prompt(), "no error alert");
+        self.send(vec![FsEvent::Modified(setup.notes())], cx);
+        self.wait_for_git(cx);
+    }
+
+    /// The repository of the file at `path`.
+    fn repo_of(&self, path: &Path, cx: &TestAppContext) -> RepoId {
+        cx.read(|cx| self.view.read(cx).git().read(cx).repo_path(path))
+            .expect("the file is in the repository")
+            .0
     }
 }
 
@@ -919,6 +1019,92 @@ fn flow_9_git(setup: &Setup, app: &App, cx: &mut TestAppContext) {
     assert_eq!(setup.index_state(), index, "git status wrote the index");
 }
 
+/// Flow 9 (write part, M4, #153): the row button stages the scratch file,
+/// Git ▸ Unstage File and Git ▸ Stage File (its tab active) unstage and
+/// stage it again, and the commit box commits it: `HEAD` has its bytes.
+/// Then the branch picker switches to `other` and back (#153 OQ-1): git
+/// writes the scratch file, its clean tab shows git's text each time, and
+/// the app writes no file. No corpus file changes (the caller checks).
+fn flow_9_git_write(setup: &Setup, app: &App, cx: &mut TestAppContext) {
+    let notes = fs::read(setup.notes()).unwrap();
+    let repo = app.repo_of(&setup.notes(), cx);
+    let row = format!("M {NOTES}");
+    let staged = format!("{} 1", strings::GIT_GROUP_STAGED);
+    let changes = format!("{} 1", strings::GIT_GROUP_CHANGES);
+    let in_group = |group: &str, cx: &TestAppContext| {
+        let rows = app.git_rows(cx);
+        assert!(rows.contains(&row), "no row {row:?} in {rows:?}");
+        rows.iter().any(|r| r == group)
+    };
+
+    // The row button: the row moves to Staged Changes.
+    assert!(in_group(&changes, cx));
+    app.select_git_row(&row, cx);
+    app.click("git-stage", cx);
+    app.wait_for_write(&repo, cx);
+    assert!(in_group(&staged, cx) && !in_group(&changes, cx));
+
+    // The Git menu items act on the active tab.
+    app.open(setup.notes(), cx);
+    assert!(!app.available(&StageFile, cx));
+    cx.dispatch_action(app.handle, UnstageFile);
+    app.wait_for_write(&repo, cx);
+    assert!(in_group(&changes, cx) && !in_group(&staged, cx));
+    cx.dispatch_action(app.handle, StageFile);
+    app.wait_for_write(&repo, cx);
+    assert!(in_group(&staged, cx));
+    assert_eq!(
+        fs::read(setup.notes()).unwrap(),
+        notes,
+        "stage wrote no file"
+    );
+
+    // The commit box: Summary, then ⌘↩.
+    let commit_box = cx.read(|cx| app.view.read(cx).git_panel().read(cx).commit_box().clone());
+    commit_box.update_in(&mut app.visual(cx), |commit_box, window, cx| {
+        commit_box.focus_summary(window, cx)
+    });
+    app.type_text(COMMIT_SUMMARY, cx);
+    assert_eq!(cx.read(|cx| commit_box.read(cx).commit_block(cx)), None);
+    app.keys("cmd-enter", cx);
+    app.wait_for_write(&repo, cx);
+    assert!(!cx.has_pending_prompt(), "no error alert");
+    assert_eq!(
+        setup.git_output(&["log", "-1", "--format=%s"]),
+        format!("{COMMIT_SUMMARY}\n").into_bytes()
+    );
+    assert_eq!(
+        setup.git_output(&["show", &format!("HEAD:{NOTES}")]),
+        notes,
+        "the commit has the bytes of the scratch file"
+    );
+    assert_eq!(app.badge(&setup.notes(), cx), None);
+    assert_eq!(app.git_rows(cx).iter().filter(|r| **r == row).count(), 0);
+
+    // The branch picker: to `other`, then back. The tab is clean, so it
+    // shows git's text each time.
+    app.switch_branch(OTHER_BRANCH, setup, cx);
+    assert_eq!(app.status_branch(cx).as_deref(), Some(OTHER_BRANCH));
+    assert_eq!(fs::read_to_string(setup.notes()).unwrap(), OTHER_NOTES_TEXT);
+    assert_eq!(app.document(cx).read_with(cx, |d, _| d.name()), NOTES);
+    assert_eq!(
+        app.editor_text(cx),
+        OTHER_NOTES_TEXT,
+        "the clean tab reloads"
+    );
+    assert!(!app.dirty(cx));
+
+    app.switch_branch(BRANCH, setup, cx);
+    assert_eq!(app.status_branch(cx).as_deref(), Some(BRANCH));
+    assert_eq!(fs::read(setup.notes()).unwrap(), notes);
+    assert_eq!(app.editor_text(cx).into_bytes(), notes);
+    assert!(!app.dirty(cx));
+    assert!(
+        app.git_rows(cx).iter().all(|r| *r != row),
+        "no change after the switches"
+    );
+}
+
 /// Every corpus file has the bytes of its source fixture.
 fn assert_corpus_matches_source(setup: &Setup) {
     let source = corpus_source();
@@ -952,6 +1138,7 @@ fn flows_on_the_corpus_never_change_a_corpus_file(cx: &mut TestAppContext) {
     flow_7_scroll_sync(&app, cx);
     flow_8_search(&setup, &app, cx);
     flow_9_git(&setup, &app, cx);
+    flow_9_git_write(&setup, &app, cx);
     assert_eq!(
         disk_state(&setup.corpus()),
         before,
