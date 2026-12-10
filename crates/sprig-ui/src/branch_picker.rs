@@ -285,6 +285,12 @@ impl BranchPicker {
                 this.load_task = None;
                 match result {
                     Ok(branches) => {
+                        // A switch from a detached `HEAD` that ended
+                        // after the picker opened: a branch is current
+                        // now.
+                        if branches.iter().any(|branch| branch.current) {
+                            this.detached = None;
+                        }
                         this.branches = Some(branches);
                         this.load_failed = false;
                     }
@@ -321,12 +327,14 @@ impl BranchPicker {
     }
 
     /// Make the rows again. With `keep`, the selected row stays selected
-    /// if it is still there; else the first row is selected.
+    /// if it is still there; else the first row is selected. Until the
+    /// first load ends there are no rows, also no Create row: the typed
+    /// name can be a branch (#160 review).
     fn update_rows(&mut self, keep: bool, cx: &mut Context<Self>) {
-        let branches = self.branches.as_deref().unwrap_or_default();
-        // The detached row shows once the list is known, with the others.
-        let detached = self.detached.as_deref().filter(|_| self.branches.is_some());
-        let rows = branch_rows(branches, detached, &self.query);
+        let rows = match &self.branches {
+            Some(branches) => branch_rows(branches, self.detached.as_deref(), &self.query),
+            None => Vec::new(),
+        };
         let kept = self
             .selected
             .filter(|_| keep)

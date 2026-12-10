@@ -807,13 +807,10 @@ impl WorkspaceView {
     }
 
     /// Show the branch picker of the repository of the status bar branch
-    /// (#150), or focus its field if it shows. Quick Open closes: one
-    /// panel shows at a time.
+    /// (#150), or focus its field if it shows for that repository. A
+    /// picker of another repository (the active tab changed) is replaced
+    /// (#160 review). Quick Open closes: one panel shows at a time.
     pub fn open_branch_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(picker) = &self.branch_picker {
-            picker.update(cx, |picker, cx| picker.focus(window, cx));
-            return;
-        }
         let path = self.status_path(cx);
         let Some((repo, detached)) =
             self.git
@@ -827,6 +824,14 @@ impl WorkspaceView {
         else {
             return;
         };
+        if let Some(picker) = self
+            .branch_picker
+            .as_ref()
+            .filter(|picker| picker.read(cx).repo() == &repo)
+        {
+            picker.update(cx, |picker, cx| picker.focus(window, cx));
+            return;
+        }
         self.quick_open = None;
         let picker = cx.new(|cx| BranchPicker::new(repo, detached, window, cx));
         cx.subscribe_in(&picker, window, Self::on_branch_picker_event)
@@ -890,7 +895,9 @@ impl WorkspaceView {
 
     /// Run a branch write in the write queue of `repo`; a failure shows an
     /// alert titled `failed`, with a hint (local changes: "commit or
-    /// discard first", #150) and git's text.
+    /// discard first", #150) and git's text. A picker of `repo` that was
+    /// opened while the write ran loads the list again when it ends: its
+    /// first load does not wait for the queue (#160 review).
     fn run_branch_write(
         &mut self,
         repo: &RepoId,
@@ -900,15 +907,30 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let Some(task) = self.git.update(cx, |git, cx| git.write(repo, op, cx)) else {
+            log_write_not_started(repo);
             return;
         };
-        cx.spawn_in(window, async move |_, cx| {
-            if let Err(err) = task.await {
+        let repo = repo.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| this.reload_branch_picker(&repo, cx));
+            if let Err(err) = result {
                 tracing::warn!("git branch write failed: {err:?}");
                 let _ = cx.update(|window, cx| show_git_error(failed, &err, window, cx));
             }
         })
         .detach();
+    }
+
+    /// Load the list of the branch picker again, if it shows for `repo`.
+    fn reload_branch_picker(&mut self, repo: &RepoId, cx: &mut Context<Self>) {
+        if let Some(picker) = self
+            .branch_picker
+            .clone()
+            .filter(|picker| picker.read(cx).repo() == repo)
+        {
+            picker.update(cx, |picker, cx| picker.reload(cx));
+        }
     }
 
     /// The confirm alert of a delete (G-16). Cancel (or Esc) does nothing.
@@ -958,18 +980,13 @@ impl WorkspaceView {
             move |git: &dyn GitBackend| git.delete_branch(&repo, &name, force)
         };
         let Some(task) = self.git.update(cx, |git, cx| git.write(&repo, op, cx)) else {
+            log_write_not_started(&repo);
             return;
         };
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(picker) = this
-                    .branch_picker
-                    .clone()
-                    .filter(|picker| picker.read(cx).repo() == &repo)
-                {
-                    picker.update(cx, |picker, cx| picker.reload(cx));
-                }
+                this.reload_branch_picker(&repo, cx);
                 match result {
                     Ok(()) => {}
                     Err(GitError::Refused {
@@ -3347,6 +3364,13 @@ impl Render for WorkspaceView {
             // background over the one of this view.
             .when(drop_over_this_window, |this| this.child(drop_overlay()))
     }
+}
+
+/// A branch write that could not start: git is off, or the repository
+/// left the window after the picker opened (rare; the user sees no alert,
+/// #160 review).
+fn log_write_not_started(repo: &RepoId) {
+    tracing::warn!(repo = %repo.root().display(), "git branch write not started");
 }
 
 /// An error alert of a git write (Warning, OK): `title`, then a hint for

@@ -33,8 +33,13 @@ use tempfile::TempDir;
 
 use crate::app::{AppPaths, init_with, open_folders, open_workspace_window};
 
-/// The files of the workspace.
-const FILES: [(&str, &str); 2] = [(".git/HEAD", "ref: refs/heads/main\n"), ("a.md", "A\n")];
+/// The files of the workspace. `nested/` is a repository of its own.
+const FILES: [(&str, &str); 4] = [
+    (".git/HEAD", "ref: refs/heads/main\n"),
+    ("a.md", "A\n"),
+    ("nested/.git/HEAD", "ref: refs/heads/nested-main\n"),
+    ("nested/notes.md", "Notes\n"),
+];
 
 /// The id of the `HEAD` commit of the fake status.
 const HEAD_OID: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -89,6 +94,7 @@ struct Flow {
     view: Entity<WorkspaceView>,
     git: Arc<FakeGitBackend>,
     repo: RepoId,
+    nested: RepoId,
     /// The write calls that [`Flow::take_writes`] gave already.
     seen_writes: Cell<usize>,
 }
@@ -106,6 +112,11 @@ fn open_with(head: Head, cx: &mut TestAppContext) -> Flow {
     let repo = git.add_repo(&root);
     git.set_status(&repo, status(head));
     git.set_branches(&repo, branches());
+    let nested = git.add_repo(root.join("nested"));
+    git.set_status(&nested, status(Head::Branch("nested-main".into())));
+    let mut nested_main = branch("nested-main", BranchKind::Local, 1);
+    nested_main.current = true;
+    git.set_branches(&nested, vec![nested_main]);
     let watcher = FakeWatcher::new();
     cx.update(|cx| {
         init_with(
@@ -129,6 +140,7 @@ fn open_with(head: Head, cx: &mut TestAppContext) -> Flow {
         view,
         git,
         repo,
+        nested,
         seen_writes: Cell::new(0),
     };
     flow.draw(cx);
@@ -194,6 +206,24 @@ impl Flow {
     fn keys(&self, keys: &str, cx: &mut TestAppContext) {
         cx.simulate_keystrokes(self.handle, keys);
         self.draw(cx);
+    }
+
+    /// Press `keys` and draw, but run no task: a write or a load that the
+    /// keys start waits.
+    fn press_only(&self, keys: &'static str, cx: &mut TestAppContext) {
+        for key in keys.split(' ') {
+            cx.dispatch_keystroke(self.handle, gpui::Keystroke::parse(key).unwrap());
+            cx.update(|cx| {
+                self.handle
+                    .update(cx, |_, window, cx| window.render_frame(cx))
+                    .unwrap()
+            });
+        }
+    }
+
+    fn picker_repo(&self, cx: &TestAppContext) -> RepoId {
+        let picker = self.picker(cx).expect("the picker shows");
+        cx.read(|cx| picker.read(cx).repo().clone())
     }
 
     fn type_text(&self, text: &str, cx: &mut TestAppContext) {
@@ -738,4 +768,60 @@ fn after_a_real_switch_clean_tabs_reload_and_dirty_tabs_show_the_bar(cx: &mut Te
         "the active dirty tab shows the disk bar"
     );
     assert_eq!(snapshot(&work), after_switch, "no file was written");
+}
+
+/// A picker opened while a switch waits in the write queue loads the list
+/// again when the switch ends, so the new branch is current (#160 review).
+#[gpui::test]
+fn a_picker_opened_during_a_switch_shows_the_new_current_branch(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.keys("ctrl-shift-b", cx);
+    flow.keys("down", cx);
+    flow.press_only("enter", cx);
+    assert!(flow.picker(cx).is_none());
+    flow.press_only("ctrl-shift-b", cx);
+    assert!(flow.picker(cx).is_some());
+    flow.draw(cx);
+    assert_eq!(
+        flow.take_writes(),
+        [WriteCall::SwitchBranch {
+            repo: flow.repo.clone(),
+            name: "newest".into(),
+            kind: BranchKind::Local,
+        }]
+    );
+    assert_eq!(flow.rows(cx)[0], (local(true), "newest".to_owned()));
+    assert!(!flow.rows(cx).contains(&(local(true), "main".to_owned())));
+}
+
+/// Until the list is loaded, typed text gives no Create row: the name can
+/// be a branch (#160 review).
+#[gpui::test]
+fn no_create_row_before_the_list_is_loaded(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.press_only("ctrl-shift-b f i x", cx);
+    let picker = flow.picker(cx).expect("the picker shows");
+    assert!(cx.read(|cx| picker.read(cx).is_loading()));
+    assert!(flow.rows(cx).is_empty());
+    flow.press_only("enter", cx);
+    flow.draw(cx);
+    assert!(flow.take_writes().is_empty(), "nothing was created");
+    assert_eq!(flow.rows(cx), [(local(false), "fix".to_owned())]);
+}
+
+/// ⌃⇧B with a picker of another repository (the active tab changed)
+/// shows the picker of the status bar repository (#160 review).
+#[gpui::test]
+fn the_picker_follows_the_repository_of_the_status_bar(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.keys("ctrl-shift-b", cx);
+    assert_eq!(flow.picker_repo(cx), flow.repo);
+    let notes = flow.nested.root().join("notes.md");
+    flow.view
+        .update(cx, |view, cx| view.open_file(notes, None, cx));
+    flow.draw(cx);
+    assert_eq!(flow.status_branch(cx).as_deref(), Some("nested-main"));
+    flow.keys("ctrl-shift-b", cx);
+    assert_eq!(flow.picker_repo(cx), flow.nested);
+    assert_eq!(flow.names(cx), ["nested-main"]);
 }

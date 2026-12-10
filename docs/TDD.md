@@ -1758,9 +1758,14 @@ and the status bar read from it.
     status bar branch (`GitStore::branch_repo`: the file of the active
     tab, else the workspace repository); with no branch in the status
     bar the menu item is off. ⌃⇧B while the picker shows focuses its
-    field. Esc or a click outside closes it.
+    field; a picker of another repository (the active tab changed) is
+    replaced (#160 review). Esc or a click outside closes it.
   - **List:** `GitBackend::branches` on the background executor when the
-    picker opens (no write queue: it only reads). `branch_rows` makes the
+    picker opens (no write queue: it only reads), and again when a
+    switch, create or delete of its repository ends: a picker opened
+    while a switch waited in the queue showed the old current branch
+    (#160 review). Until the first load ends there are no rows, also no
+    Create row. `branch_rows` makes the
     rows: a detached `HEAD` (its short commit id, the current row), the
     local branches (the current one first, then the newest commit first),
     then the remote branches that no local branch tracks and that have no
