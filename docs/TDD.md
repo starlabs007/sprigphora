@@ -462,18 +462,26 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
     focuses an element that tracks focus on a mouse down; the preview
     stops that with its own mouse-down listener while
     `set_focus_on_click(false)` (the document view sets it when it
-    draws, from the mode). The editor bar gives the preview its matches
+    draws, from the mode). If the focus is out of the document (the
+    sidebar), the click gives it to the editor. The editor bar gives the
+    preview its matches
     (`FindBar::set_mirror`): the preview searches its own text with the
     same matcher (cached per text, hidden range and query) and marks the
     matches that show an editor match (`PreviewDoc::text_of_source`), so
     a link URL or a match over style markers has no mark and the count
-    stays the editor's. The current mark is the one that shows the
-    current editor match. Over `MAX_HIGHLIGHTED_MATCHES` editor matches
-    only the current one is marked. The marks need the same text in both
-    panes: `PreviewDoc::source_hash` (a hash of the parsed source) must be
-    the hash of the scanned editor text, so while a parse waits (or a
+    stays the editor's. `PreviewDoc::texts_of_sources` maps all editor
+    matches in one pass over the pieces of each item, so many matches in
+    one big block (a long table) do not walk it once each. The current
+    mark is the one that shows the current editor match. Over
+    `MAX_HIGHLIGHTED_MATCHES` editor matches only the current one is
+    marked. The marks need the same text in both panes:
+    `PreviewDoc::source_hash` (a hash of the parsed source) must be the
+    hash of the scanned editor text. An editor scan makes the hash only
+    while the bar has a mirror; a bar that gets a mirror after a scan
+    without one (from Source mode) scans again. While a parse waits (or a
     large file waits for save, §11.4) the preview keeps the marks of the
-    text that it shows. The preview does not scroll for find: with scroll
+    text that it shows, but only for the same query: a new query removes
+    them until its marks are ready. The preview does not scroll for find: with scroll
     sync on it follows the editor (§9.2); with it off it only marks.
   - The preview has no selection, so the bar keeps `current_shown`: the
     preview showed the current match (a step, a new query, open at match),

@@ -3004,6 +3004,21 @@ impl DocumentView {
             .id("preview-pane-content")
             .size_full()
             .bg(cx.theme().background)
+            // In a split mode the preview does not take the focus, so a
+            // click in it gives the focus to the editor if the focus is out
+            // of the document (the sidebar), as a click in a pane does
+            // (review of #167). The preview runs its listener first.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if this.mode.shows_editor()
+                        && !this.focus_handle.contains_focused(window, cx)
+                        && let Some(editor) = &this.editor
+                    {
+                        editor.update(cx, |editor, cx| editor.focus(window, cx));
+                    }
+                }),
+            )
             .children(bar)
             .child(
                 div()

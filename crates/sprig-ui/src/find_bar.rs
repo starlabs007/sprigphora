@@ -134,8 +134,9 @@ struct EditorHighlights {
 
 /// A copy of the text that a scan reads.
 enum ScanText {
-    /// The editor text. A rope clone is cheap (C-1).
-    Editor(Rope),
+    /// The editor text. A rope clone is cheap (C-1). `hash`: also give a
+    /// hash of the text, for the preview marks of a split mode.
+    Editor { rope: Rope, hash: bool },
     /// The preview text, with the bytes that do not show.
     Preview {
         text: Arc<PreviewText>,
@@ -146,30 +147,30 @@ enum ScanText {
 impl ScanText {
     fn len(&self) -> usize {
         match self {
-            Self::Editor(rope) => rope.len(),
+            Self::Editor { rope, .. } => rope.len(),
             Self::Preview { text, .. } => text.len(),
         }
     }
 
-    /// All matches, and for the editor a hash of its text
+    /// All matches, and for an editor text with `hash` a hash of the text
     /// ([`PreviewDoc::source_hash`]).
     fn find_all(&self, matcher: Option<&Matcher>) -> (Vec<Range<usize>>, Option<u64>) {
+        let Some(matcher) = matcher else {
+            return (Vec::new(), None);
+        };
         match self {
-            Self::Editor(rope) => {
+            Self::Editor { rope, hash } => {
                 let text = rope.to_string();
-                let matches = matcher.map(|matcher| matcher.find_all(&text));
-                (matches.unwrap_or_default(), Some(source_hash(&text)))
+                let matches = matcher.find_all(&text);
+                (matches, hash.then(|| source_hash(&text)))
             }
-            Self::Preview { text, hidden } => {
-                let matches = matcher.map(|matcher| text.find_all(matcher, hidden.as_ref()));
-                (matches.unwrap_or_default(), None)
-            }
+            Self::Preview { text, hidden } => (text.find_all(matcher, hidden.as_ref()), None),
         }
     }
 
     fn preview_text(&self) -> Option<Arc<PreviewText>> {
         match self {
-            Self::Editor(_) => None,
+            Self::Editor { .. } => None,
             Self::Preview { text, .. } => Some(text.clone()),
         }
     }
@@ -184,7 +185,27 @@ struct Mirror {
     found: Option<MirrorFound>,
     /// The running background scan of the preview text.
     task: Option<Task<()>>,
+    /// The query version of the marks that the preview shows, if any.
+    shown: Option<u64>,
     _subscription: Subscription,
+}
+
+impl Mirror {
+    /// Remove the preview marks.
+    fn clear(&mut self, cx: &mut App) {
+        self.shown = None;
+        self.preview
+            .update(cx, |preview, cx| preview.clear_find(cx));
+    }
+
+    /// While the marks of `query_version` wait (a parse, or a background
+    /// scan), the preview may keep the marks of the same query, but not
+    /// those of another query (review of #167).
+    fn clear_other_query(&mut self, query_version: u64, cx: &mut App) {
+        if self.shown.is_some_and(|shown| shown != query_version) {
+            self.clear(cx);
+        }
+    }
 }
 
 struct MirrorFound {
@@ -725,7 +746,10 @@ impl FindBar {
     /// A copy of the text of the target.
     fn scan_text(&self, cx: &App) -> ScanText {
         match &self.target {
-            FindTarget::Editor(editor) => ScanText::Editor(editor.read(cx).text().clone()),
+            FindTarget::Editor(editor) => ScanText::Editor {
+                rope: editor.read(cx).text().clone(),
+                hash: self.mirror.is_some(),
+            },
             FindTarget::Preview(preview) => {
                 let preview = preview.read(cx);
                 ScanText::Preview {
@@ -822,8 +846,8 @@ impl FindBar {
         if same {
             return;
         }
-        if let Some(old) = self.mirror.take() {
-            old.preview.update(cx, |preview, cx| preview.clear_find(cx));
+        if let Some(mut old) = self.mirror.take() {
+            old.clear(cx);
         }
         if let Some(preview) = preview {
             let subscription = cx.subscribe(&preview, |this, _, event: &PreviewEvent, cx| {
@@ -835,9 +859,19 @@ impl FindBar {
                 preview,
                 found: None,
                 task: None,
+                shown: None,
                 _subscription: subscription,
             });
-            self.update_mirror(cx);
+            if self.scanned_hash.is_none() && self.matcher.is_some() {
+                // The last scan had no mirror, so no hash of the editor
+                // text: scan again, with the same current match.
+                let start = self
+                    .current
+                    .map_or_else(|| self.cursor(cx), |index| self.matches[index].start);
+                self.scan(AfterScan::Keep(start), cx);
+            } else {
+                self.update_mirror(cx);
+            }
         }
     }
 
@@ -866,13 +900,14 @@ impl FindBar {
         };
         let Some(matcher) = self.matcher.clone().filter(|_| !self.matches.is_empty()) else {
             mirror.task = None;
-            preview.update(cx, |preview, cx| preview.clear_find(cx));
+            mirror.clear(cx);
             return;
         };
+        let query_version = self.query_version;
         if self.scanned_hash != Some(hash) {
+            mirror.clear_other_query(query_version, cx);
             return;
         }
-        let query_version = self.query_version;
         let found = mirror.found.as_ref().filter(|found| {
             Arc::ptr_eq(&found.text, &text)
                 && found.hidden == hidden
@@ -890,6 +925,7 @@ impl FindBar {
                 self.update_mirror(cx);
                 return;
             }
+            mirror.clear_other_query(query_version, cx);
             mirror.task = Some(cx.spawn(async move |this, cx| {
                 let scan_text = text.clone();
                 let scan_hidden = hidden.clone();
@@ -919,6 +955,7 @@ impl FindBar {
             self.current,
             &found.matches,
         );
+        mirror.shown = Some(query_version);
         preview.update(cx, |preview, cx| {
             preview.set_find_marks(text, marks.into(), current, cx)
         });
@@ -1190,14 +1227,17 @@ fn mirror_marks(
     found: &[Range<usize>],
 ) -> (Vec<Range<usize>>, Option<usize>) {
     let current = current.and_then(|index| editor.get(index));
-    let marked: Vec<&Range<usize>> = if editor.len() <= MAX_HIGHLIGHTED_MATCHES {
-        editor.iter().collect()
+    let marked: &[Range<usize>] = if editor.len() <= MAX_HIGHLIGHTED_MATCHES {
+        editor
     } else {
-        current.into_iter().collect()
+        current.map_or(&[], std::slice::from_ref)
     };
-    let mut indices: Vec<usize> = marked
-        .into_iter()
-        .filter_map(|source| doc.text_of_source(source))
+    // One pass over the pieces of each item for all matches: a match by
+    // match mapping walks the whole item for each (review of #167).
+    let shown = doc.texts_of_sources(marked);
+    let mut indices: Vec<usize> = shown
+        .iter()
+        .flatten()
         .flat_map(|shown| {
             let first = found.partition_point(|found| found.end <= shown.start);
             (first..found.len())
@@ -1208,7 +1248,10 @@ fn mirror_marks(
     indices.dedup();
     let marks: Vec<Range<usize>> = indices.into_iter().map(|ix| found[ix].clone()).collect();
     let current = current
-        .and_then(|source| doc.text_of_source(source))
+        .and_then(|source| {
+            let ix = marked.partition_point(|marked| marked.start < source.start);
+            shown.get(ix)?.clone()
+        })
         .and_then(|shown| match_at(&marks, &shown));
     (marks, current)
 }

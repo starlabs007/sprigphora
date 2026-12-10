@@ -221,7 +221,13 @@ impl PreviewText {
         let offset = at - self.item_offset(item);
         let item = new_item(item);
         let start = new.item_offset(item);
-        let end = new.item_offset(item + 1).max(start);
+        // The end of the item's own text, not the start of the next item
+        // (review of #167): a place there would be in the next block.
+        let end = new
+            .item_pieces(item)
+            .last()
+            .map_or(start, |last| new.pieces[last].range.end)
+            .max(start);
         Some((start + offset).min(end))
     }
 
@@ -263,32 +269,92 @@ impl PreviewDoc {
     /// `source.start` that has some of them. A run that is not exact maps
     /// as a whole ([`SourceRun`]).
     pub fn text_of_source(&self, source: &Range<usize>) -> Option<Range<usize>> {
-        let item = self
-            .items
-            .partition_point(|item| item.start <= source.start)
-            .checked_sub(1)?;
+        self.texts_of_sources(std::slice::from_ref(source))
+            .pop()
+            .flatten()
+    }
+
+    /// [`Self::text_of_source`] for each of `sources`, which are in order
+    /// and do not overlap (the matches of a find). One pass over the
+    /// pieces of each item that holds some of them, so many matches in one
+    /// big block (a long table) cost one walk of it, not one each.
+    pub fn texts_of_sources(&self, sources: &[Range<usize>]) -> Vec<Option<Range<usize>>> {
+        let mut shown = vec![None; sources.len()];
+        let mut first = 0;
+        while first < sources.len() {
+            let start = sources[first].start;
+            let Some(item) = self
+                .items
+                .partition_point(|item| item.start <= start)
+                .checked_sub(1)
+            else {
+                first += 1;
+                continue;
+            };
+            let next = self.items.get(item + 1).map(|item| item.start);
+            let end = first
+                + sources[first..]
+                    .partition_point(|source| next.is_none_or(|next| source.start < next));
+            self.texts_of_item_sources(item, &sources[first..end], &mut shown[first..end]);
+            first = end;
+        }
+        shown
+    }
+
+    /// The shown bytes of `sources`, all from the item `item`, into `shown`.
+    fn texts_of_item_sources(
+        &self,
+        item: usize,
+        sources: &[Range<usize>],
+        shown: &mut [Option<Range<usize>>],
+    ) {
         let base = self.items[item].start;
-        let relative = source.start - base..source.end.max(source.start) - base;
+        let relative: Vec<Range<usize>> = sources
+            .iter()
+            .map(|source| source.start - base..source.end.max(source.start) - base)
+            .collect();
         let mut n = 0;
-        let mut found = None;
+        let mut hits: Vec<(usize, Range<usize>)> = Vec::new();
         for_each_piece(&self.items[item].node, &mut |piece| {
             let this = n;
             n += 1;
-            if found.is_some() {
-                return;
-            }
             let len = piece.text.len();
-            let hits = piece
-                .source
-                .iter()
-                .filter_map(|run| run.text_of(&relative))
-                .map(|range| range.start.min(len)..range.end.min(len));
-            let union = hits.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end));
-            found = union.map(|range| (this, range));
+            hits.clear();
+            for run in piece.source {
+                // The sources are in order and do not overlap, so their
+                // ends are in order too: the ones that can touch this run
+                // are one stretch.
+                let lo = relative.partition_point(|source| source.end < run.source.start);
+                for (ix, source) in relative.iter().enumerate().skip(lo) {
+                    // `SourceRun::text_of` needs `source.start` before the
+                    // run end, also for an empty source.
+                    if source.start >= run.source.end {
+                        break;
+                    }
+                    if let Some(range) = run.text_of(source) {
+                        hits.push((ix, range.start.min(len)..range.end.min(len)));
+                    }
+                }
+            }
+            hits.sort_by_key(|(ix, _)| *ix);
+            // The union of the hits of each source; the first piece that
+            // has some of a source's bytes gives its shown bytes.
+            let mut at = 0;
+            while at < hits.len() {
+                let ix = hits[at].0;
+                let mut union = hits[at].1.clone();
+                at += 1;
+                while at < hits.len() && hits[at].0 == ix {
+                    union = union.start.min(hits[at].1.start)..union.end.max(hits[at].1.end);
+                    at += 1;
+                }
+                if shown[ix].is_none()
+                    && let Some(piece) = self.text.piece_range(item, this)
+                {
+                    shown[ix] = Some(piece.start + union.start..piece.start + union.end);
+                }
+            }
         });
-        let (n, range) = found?;
-        let piece = self.text.piece_range(item, n)?;
-        Some(piece.start + range.start..piece.start + range.end)
     }
 }
 
@@ -442,6 +508,66 @@ mod tests {
             old.text.place_in(old.text.len() + 1, &new.text, |i| i),
             None
         );
+        // A shorter block: the end of its text, not the next block.
+        let shorter = preview("# Head\n\nab\n\nfoo next\n");
+        let at = old.text.place_in(second, &shorter.text, |item| item);
+        assert_eq!(at, shorter.text.text().find("ab").map(|ab| ab + 2));
+    }
+
+    /// The mapping of one source as it was before the one-pass mapping:
+    /// the reference for it.
+    fn text_of_source_each(doc: &PreviewDoc, source: &Range<usize>) -> Option<Range<usize>> {
+        let item = doc
+            .items
+            .partition_point(|item| item.start <= source.start)
+            .checked_sub(1)?;
+        let base = doc.items[item].start;
+        let relative = source.start - base..source.end.max(source.start) - base;
+        let mut n = 0;
+        let mut found = None;
+        for_each_piece(&doc.items[item].node, &mut |piece| {
+            let this = n;
+            n += 1;
+            if found.is_some() {
+                return;
+            }
+            let len = piece.text.len();
+            let union = piece
+                .source
+                .iter()
+                .filter_map(|run| run.text_of(&relative))
+                .map(|range| range.start.min(len)..range.end.min(len))
+                .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end));
+            found = union.map(|range| (this, range));
+        });
+        let (n, range) = found?;
+        let piece = doc.text.piece_range(item, n)?;
+        Some(piece.start + range.start..piece.start + range.end)
+    }
+
+    #[test]
+    fn all_sources_map_as_each_one_does() {
+        // Review of #167: the one-pass mapping of many matches gives what
+        // the mapping of each match gives.
+        let src = "# foo Head\n\na **fo**o [foo](https://foo.e) `foo` a\\*foo\n\n\
+                   | foo | b foo |\n|---|---|\n| foo | |\n\n```\nfoo\n```\n\n- foo\n- x foo\n";
+        let doc = preview(src);
+        let mut sources: Vec<Range<usize>> =
+            src.match_indices("foo").map(|(at, _)| at..at + 3).collect();
+        // An empty source, and one over the style markers.
+        let empty = src.find("a ").unwrap();
+        sources.push(empty..empty);
+        let over = src.find("fo**o").unwrap();
+        sources.push(over..over + 5);
+        sources.sort_by_key(|source| source.start);
+        sources.dedup_by(|a, b| a.start < b.end);
+        let each: Vec<_> = sources
+            .iter()
+            .map(|s| text_of_source_each(&doc, s))
+            .collect();
+        assert_eq!(doc.texts_of_sources(&sources), each);
+        assert!(each.iter().flatten().count() >= 9, "{each:?}");
+        assert!(each.contains(&None), "the URL shows nothing");
     }
 
     #[test]

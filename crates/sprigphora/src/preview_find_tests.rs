@@ -263,9 +263,40 @@ impl Flow {
         })
     }
 
+    /// The source line (from 0) at the top of the editor.
+    fn editor_top_row(&self, cx: &TestAppContext) -> u32 {
+        let document = self.document(cx);
+        cx.read(|cx| {
+            let editor = document.read(cx).editor().expect("the editor").read(cx);
+            let line_height = f64::from(f32::from(editor.line_height().expect("a layout")));
+            (-editor.scroll_y_f64() / line_height).round() as u32
+        })
+    }
+
     fn file_bytes(&self) -> Vec<u8> {
         fs::read(&self.path).unwrap()
     }
+}
+
+/// The paragraphs of a long test document: many more than a window shows.
+const LONG_PARAGRAPHS: usize = 200;
+/// A paragraph of a long document far below the first window.
+const FAR_PARAGRAPH: usize = 150;
+/// A paragraph of a long document below [`FAR_PARAGRAPH`].
+const FARTHER_PARAGRAPH: usize = 190;
+/// Paragraphs between the blocks of a test: more than a window shows, so
+/// a block after them is not measured at the start.
+const FILLER_PARAGRAPHS: usize = 60;
+/// A block whose text wraps is at least this many times as high as a
+/// one-line paragraph: a wrap to fewer lines would not test the wrap.
+const WRAPPED_LINES: f32 = 3.;
+/// The source lines of a paragraph of [`paragraphs`]: its text and a blank
+/// line.
+const LINES_PER_PARAGRAPH: u32 = 2;
+
+/// The first source line (from 0) of paragraph `n` of [`paragraphs`].
+fn paragraph_line(n: usize) -> u32 {
+    n as u32 * LINES_PER_PARAGRAPH
 }
 
 /// `count` paragraphs; the ones in `needles` have "needle".
@@ -311,9 +342,16 @@ fn find_in_read_mode_stays_in_read_mode(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn next_and_previous_wrap_and_scroll_to_unmeasured_blocks(cx: &mut TestAppContext) {
-    // Paragraph n is on line 2n (from 0). The preview measures only the
-    // visible blocks, as for a document over `MEASURE_ALL_MAX_ITEMS`.
-    let flow = open_with(paragraphs(200, &[3, 100, 190]).as_bytes(), Some(0), cx);
+    // The preview measures only the visible blocks, as for a document over
+    // `MEASURE_ALL_MAX_ITEMS`. A needle in the first window, one in the
+    // middle and one near the end.
+    let first = 3;
+    let middle = LONG_PARAGRAPHS / 2;
+    let flow = open_with(
+        paragraphs(LONG_PARAGRAPHS, &[first, middle, FARTHER_PARAGRAPH]).as_bytes(),
+        Some(0),
+        cx,
+    );
     flow.find("needle", cx);
     assert_eq!(flow.status(cx).as_deref(), Some("1/3"));
     assert!(flow.match_in_view(cx));
@@ -326,8 +364,8 @@ fn next_and_previous_wrap_and_scroll_to_unmeasured_blocks(cx: &mut TestAppContex
     assert_eq!(flow.status(cx).as_deref(), Some("3/3"));
     assert!(flow.match_in_view(cx));
     assert!(
-        flow.top_lines(cx).start > 300,
-        "the view is near paragraph 190"
+        flow.top_lines(cx).start > paragraph_line(FAR_PARAGRAPH),
+        "the view is near paragraph {FARTHER_PARAGRAPH}"
     );
     flow.keys("cmd-g", cx);
     assert_eq!(
@@ -560,6 +598,24 @@ fn in_a_split_mode_find_is_in_the_editor_and_the_preview_marks(cx: &mut TestAppC
     flow.draw(cx);
     assert!(!flow.preview_focused(cx));
     assert!(flow.editor_focused(cx), "the editor keeps the focus");
+    // With the focus in the file tree, a click in the preview gives it to
+    // the editor (review of #167).
+    let tree = cx
+        .read(|cx| flow.view.read(cx).file_tree().cloned())
+        .unwrap();
+    cx.update(|cx| {
+        flow.handle
+            .update(cx, |_, window, cx| {
+                window.focus(&tree.read(cx).focus_handle(cx), cx)
+            })
+            .unwrap()
+    });
+    flow.draw(cx);
+    assert!(!flow.editor_focused(cx));
+    flow.visual(cx)
+        .simulate_click(list.center(), Modifiers::none());
+    flow.draw(cx);
+    assert!(flow.editor_focused(cx), "a click focuses the editor");
 
     flow.find("foo", cx);
     assert!(!flow.searches_preview(cx));
@@ -641,6 +697,46 @@ fn an_edit_updates_the_preview_marks_after_the_parse(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_new_query_removes_the_old_marks_while_the_parse_waits(cx: &mut TestAppContext) {
+    // Review of #167: while the preview waits for a parse, it keeps the
+    // marks of the same query only.
+    let flow = open(TEXT.as_bytes(), cx);
+    flow.keys("cmd-e", cx);
+    flow.find("foo", cx);
+    flow.focus_editor_at(0, cx);
+    flow.type_text("foo ", cx);
+    assert_eq!(flow.marks(cx).0, vec!["foo".to_owned(); 3]);
+    flow.update_bar(cx, |bar, window, cx| bar.set_query_text("baz", window, cx));
+    assert_eq!(flow.status(cx).as_deref(), Some("1/1"));
+    assert_eq!(flow.marks(cx), (Vec::new(), None), "no marks of foo");
+    cx.executor().advance_clock(PARSE_DEBOUNCE);
+    flow.draw(cx);
+    assert_eq!(flow.marks(cx), (vec!["baz".to_owned()], Some(0)));
+}
+
+#[gpui::test]
+fn a_bar_from_source_mode_marks_the_preview(cx: &mut TestAppContext) {
+    // A scan in Source mode has no hash of the text (no preview): a split
+    // mode scans again for the marks, with the same current match.
+    let flow = open(TEXT.as_bytes(), cx);
+    let document = flow.document(cx);
+    let set_mode = |mode, flow: &Flow, cx: &mut TestAppContext| {
+        document.update_in(&mut flow.visual(cx), |document, window, cx| {
+            document.set_mode(mode, window, cx)
+        });
+        flow.draw(cx);
+    };
+    set_mode(ViewMode::Source, &flow, cx);
+    flow.find("foo", cx);
+    flow.keys("enter", cx);
+    assert_eq!(flow.status(cx).as_deref(), Some("2/3"));
+    assert_eq!(flow.marks(cx), (Vec::new(), None));
+    set_mode(ViewMode::SplitVertical, &flow, cx);
+    assert_eq!(flow.status(cx).as_deref(), Some("2/3"));
+    assert_eq!(flow.marks(cx), (vec!["foo".to_owned(); 3], Some(1)));
+}
+
+#[gpui::test]
 fn a_crlf_file_gets_preview_marks(cx: &mut TestAppContext) {
     // The preview marks need the editor and the preview to have the same
     // text; a file with CRLF line ends must not break that.
@@ -655,28 +751,36 @@ fn a_crlf_file_gets_preview_marks(cx: &mut TestAppContext) {
 fn with_scroll_sync_off_the_preview_only_marks(cx: &mut TestAppContext) {
     // Owner, PR #167: with scroll sync on, the preview follows the editor;
     // with it off, the preview marks the matches but does not scroll.
-    let flow = open(paragraphs(200, &[150, 190]).as_bytes(), cx);
+    let flow = open(
+        paragraphs(LONG_PARAGRAPHS, &[FAR_PARAGRAPH, FARTHER_PARAGRAPH]).as_bytes(),
+        cx,
+    );
     flow.keys("cmd-e", cx);
     let document = flow.document(cx);
     document.update(cx, |document, cx| document.set_scroll_sync(false, cx));
     flow.draw(cx);
-    let top = |flow: &Flow, cx: &TestAppContext| flow.top_lines(cx).start;
-    assert_eq!(top(&flow, cx), 0);
+    let start = flow.top_lines(cx);
     flow.find("needle", cx);
     flow.keys("cmd-g", cx);
     assert_eq!(flow.status(cx).as_deref(), Some("2/2"));
     assert_eq!(flow.marks(cx).1, Some(1));
-    assert_eq!(top(&flow, cx), 0, "the preview did not scroll");
+    assert_eq!(flow.top_lines(cx), start, "the preview did not scroll");
 
-    // Sync on: the preview follows the editor to the match.
+    // Sync on: the preview follows the editor to the match. Its top block
+    // holds the editor's top line (or ends just above it: a blank line
+    // maps to the block before it, TDD §9.2).
     document.update(cx, |document, cx| document.set_scroll_sync(true, cx));
     flow.keys("cmd-g", cx);
     assert_eq!(flow.status(cx).as_deref(), Some("1/2"));
-    let line = 2 * 150;
+    let row = flow.editor_top_row(cx);
+    let top = flow.top_lines(cx);
     assert!(
-        (line - 20..=line).contains(&top(&flow, cx)),
-        "the preview is near paragraph 150, at line {}",
-        top(&flow, cx)
+        (top.start..=top.end).contains(&row),
+        "the preview top {top:?} has the editor top line {row}"
+    );
+    assert!(
+        row > start.end,
+        "the editor moved to the match, at line {row}"
     );
 }
 
@@ -702,7 +806,10 @@ fn find_in_a_preview_with_no_text_yet(cx: &mut TestAppContext) {
 fn next_goes_to_a_marked_match_that_was_not_shown(cx: &mut TestAppContext) {
     // Review of #167: a bar that moves to the preview only marks the
     // first match from the top of the view; ⌘G goes to it, not past it.
-    let flow = open(paragraphs(200, &[150, 160]).as_bytes(), cx);
+    let flow = open(
+        paragraphs(LONG_PARAGRAPHS, &[FAR_PARAGRAPH, FARTHER_PARAGRAPH]).as_bytes(),
+        cx,
+    );
     flow.keys("cmd-e", cx);
     flow.keys("cmd-f", cx);
     flow.type_text("needle", cx);
@@ -811,13 +918,13 @@ fn the_scroll_to_a_match_keeps_the_layout_of_cells_and_list_items(cx: &mut TestA
     // has the same height with and without it. Only the visible blocks are
     // measured, so the scroll also reaches blocks that are not measured.
     let long = "word ".repeat(120);
-    let mut text = paragraphs(60, &[]);
+    let mut text = paragraphs(FILLER_PARAGRAPHS, &[]);
     text.push_str(&format!(
         "| a | b |\n|---|---|\n| short | {long}needle end |\n\n"
     ));
-    text.push_str(&paragraphs(60, &[]));
+    text.push_str(&paragraphs(FILLER_PARAGRAPHS, &[]));
     text.push_str(&format!("- {long}needle end\n- x\n\n"));
-    text.push_str(&paragraphs(60, &[]));
+    text.push_str(&paragraphs(FILLER_PARAGRAPHS, &[]));
     let flow = open_with(text.as_bytes(), Some(0), cx);
     let table = item_where(&flow, |node| matches!(node, Node::Table { .. }), cx);
     let list = item_where(&flow, |node| matches!(node, Node::List(_)), cx);
@@ -833,7 +940,10 @@ fn the_scroll_to_a_match_keeps_the_layout_of_cells_and_list_items(cx: &mut TestA
         let without = height(item, cx);
         // The text in the block wraps: it is much higher than the
         // one-line paragraph after it.
-        assert!(without > height(item + 1, cx) * 3., "item {item} wraps");
+        assert!(
+            without > height(item + 1, cx) * WRAPPED_LINES,
+            "item {item} wraps"
+        );
         // In a test, the update draws a frame: the one with the wrapper,
         // in which the scroll reads the match position.
         let current = flow.marks(cx).1;

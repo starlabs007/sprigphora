@@ -107,7 +107,9 @@ const FIND_WORKSPACE_NAME: &str = "find";
 const FIND_QUERY: &str = "sprig";
 
 /// ⌘G steps after the query (which makes the first match current): the
-/// current match is the one in the table cell.
+/// current match is the third. In Read mode it is the one in the table
+/// cell; in a split mode the editor has no match over the style, so it is
+/// the one in the list item.
 const FIND_NEXT_STEPS: usize = 2;
 
 /// Window height of the find goldens: the whole fixture shows.
@@ -208,12 +210,15 @@ fn capture(
     Ok(image)
 }
 
-/// The find fixture in Read mode, with the find bar on the preview: all
-/// matches marked and the one in the table cell current (V1.0-06, #81).
+/// The find fixture in `mode`, with all matches marked and the third one
+/// current (V1.0-06, #81). In Read mode the find bar is on the
+/// preview; in a split mode it is on the editor, and the preview marks the
+/// editor matches (PR #167).
 fn capture_find(
     cx: &mut HeadlessAppContext,
     temp: &Path,
     appearance: WindowAppearance,
+    mode: ViewMode,
 ) -> anyhow::Result<image::RgbaImage> {
     let root = temp.join(FIND_WORKSPACE_NAME);
     std::fs::create_dir_all(&root)?;
@@ -252,7 +257,10 @@ fn capture_find(
             .document()
             .cloned()
             .context("the fixture is open")?;
-        document.update(cx, |document, cx| document.show_find(false, window, cx));
+        document.update(cx, |document, cx| {
+            document.set_mode(mode, window, cx);
+            document.show_find(false, window, cx);
+        });
         let bar = document
             .read(cx)
             .find_bar()
@@ -714,11 +722,25 @@ fn main() -> ExitCode {
             }
         }
     }
-    for (name, appearance) in [
-        ("find-preview-light", WindowAppearance::Light),
-        ("find-preview-dark", WindowAppearance::Dark),
+    for (name, appearance, mode) in [
+        (
+            "find-preview-light",
+            WindowAppearance::Light,
+            ViewMode::Read,
+        ),
+        ("find-preview-dark", WindowAppearance::Dark, ViewMode::Read),
+        (
+            "find-split-light",
+            WindowAppearance::Light,
+            ViewMode::SplitVertical,
+        ),
+        (
+            "find-split-dark",
+            WindowAppearance::Dark,
+            ViewMode::SplitVertical,
+        ),
     ] {
-        let result = capture_find(&mut cx, temp.path(), appearance)
+        let result = capture_find(&mut cx, temp.path(), appearance, mode)
             .map_err(|err| format!("{name}: {err:#}"))
             .and_then(|image| golden::check(&golden_dir, &out_dir, name, &image));
         match result {
