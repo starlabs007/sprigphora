@@ -146,9 +146,10 @@ sprig_actions!(
     /// Git ▸ Push: push the branch of the repository of the status bar
     /// branch. Enabled as [`Fetch`].
     Push,
-    /// Abort the merge or rebase in progress of the repository of the
-    /// status bar branch, after a confirm (#151 OQ-2). The bar in the Git
-    /// panel has the same button. Enabled when that repository has one.
+    /// Git ▸ Abort Merge…: abort the merge or rebase in progress of the
+    /// repository of the status bar branch, after a confirm (#151 OQ-2,
+    /// #161 review). The bar in the Git panel has the same button. Enabled
+    /// when that repository has one.
     AbortMerge,
     /// Close the branch picker and switch to no branch (Esc).
     CloseBranchPicker,

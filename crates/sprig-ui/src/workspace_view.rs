@@ -641,8 +641,8 @@ impl WorkspaceView {
         }
     }
 
-    /// The AbortMerge action: abort the merge or rebase of the repository
-    /// of the status bar branch, after a confirm.
+    /// Git ▸ Abort Merge… (#161 review): abort the merge or rebase of the
+    /// repository of the status bar branch, after a confirm.
     fn abort_merge(&mut self, _: &AbortMerge, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.status_repo(cx) else {
             return;
@@ -654,7 +654,8 @@ impl WorkspaceView {
 
     /// Ask before an abort of the merge or rebase of `repo` (#151 OQ-2):
     /// the user's conflict resolutions are lost. Cancel (or Esc) does
-    /// nothing.
+    /// nothing; so does the abort button when the status no longer shows
+    /// that merge or rebase.
     pub fn confirm_abort(
         &mut self,
         repo: RepoId,
@@ -684,7 +685,12 @@ impl WorkspaceView {
                 return;
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                this.abort_operation(&repo, operation, window, cx);
+                // The user can have ended the merge or rebase in Terminal
+                // while the alert showed (#161 review): then there is
+                // nothing to abort, and git's error would only confuse.
+                if this.git.read(cx).operation(&repo) == Some(operation) {
+                    this.abort_operation(&repo, operation, window, cx);
+                }
             });
         })
         .detach();

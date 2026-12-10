@@ -234,6 +234,16 @@ impl Flow {
         new
     }
 
+    /// Run the status again, as window focus does.
+    fn refresh(&self, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            self.view.update(cx, |view, cx| {
+                view.git().update(cx, |git, cx| git.refresh_all(cx))
+            })
+        });
+        self.draw(cx);
+    }
+
     fn status_remote(&self, cx: &TestAppContext) -> Option<String> {
         cx.read(|cx| self.view.read(cx).status_remote(cx))
     }
@@ -527,6 +537,23 @@ fn a_rebase_in_progress_aborts_with_rebase_abort(cx: &mut TestAppContext) {
             repo: flow.repo.clone()
         }]
     );
+    assert!(!flow.shows("git-operation-bar", cx));
+}
+
+#[gpui::test]
+fn abort_does_nothing_when_the_merge_ended_while_the_alert_showed(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.git
+        .set_status(&flow.repo, status(0, 0, Some(RepoOperation::Merge)));
+    flow.refresh(cx);
+    flow.click("git-abort", cx);
+    assert!(flow.prompt(cx).is_some());
+    // The user ends the merge in Terminal; the status shows it.
+    flow.git.set_status(&flow.repo, status(0, 0, None));
+    flow.refresh(cx);
+    flow.answer(strings::GIT_ABORT_MERGE, cx);
+    assert!(flow.take_writes().is_empty(), "no git merge --abort");
+    assert!(flow.prompt(cx).is_none(), "no error alert");
     assert!(!flow.shows("git-operation-bar", cx));
 }
 

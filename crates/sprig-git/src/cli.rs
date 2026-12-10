@@ -303,10 +303,16 @@ impl GitBackend for CliGitBackend {
         let mut status = parse_status(&stdout)?;
         // The git folder comes from the discovery cache: no command after
         // the first status (P-7). A linked work tree has its own folder,
-        // with its own merge or rebase.
-        status.operation = self
-            .discover(repo.root())?
-            .and_then(|info| operation(&info.git_dir));
+        // with its own merge or rebase. A failed lookup does not fail the
+        // status: the files and the branch matter more than the bar
+        // (#161 review).
+        status.operation = match self.discover(repo.root()) {
+            Ok(found) => found.and_then(|info| operation(&info.git_dir)),
+            Err(err) => {
+                tracing::debug!(repo = %repo.root().display(), %err, "git folder lookup failed");
+                None
+            }
+        };
         Ok(status)
     }
 

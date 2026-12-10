@@ -137,6 +137,9 @@ pub const MENU_FETCH: &str = "Fetch";
 pub const MENU_PULL: &str = "Pull";
 /// Git menu, section title and status bar menu: push the branch.
 pub const MENU_PUSH: &str = "Push";
+/// Git menu: abort the merge or rebase in progress, after a confirm
+/// (#151 OQ-2, #161 review).
+pub const MENU_ABORT_MERGE: &str = "Abort Merge\u{2026}";
 /// View menu: Cycle View Mode.
 pub const MENU_CYCLE_VIEW_MODE: &str = "Cycle View Mode";
 /// View menu: side by side ↔ inline in the active diff tab.

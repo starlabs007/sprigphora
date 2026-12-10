@@ -13,13 +13,13 @@ use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType};
 use sprig_ui::{
     MAX_HEADING_LEVEL, MenuChecks, RecentItems,
     actions::{
-        About, AmendLastCommit, ClearRecentItems, CloseTab, CloseWindow, Commit, CompareWithHead,
-        CycleViewMode, DiscardChanges, Fetch, Find, FindAndReplace, FindNext, FindPrevious, Hide,
-        HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFile, OpenFolder, OpenRecentFile,
-        OpenRecentWorkspace, OpenSettings, PreviousTab, Pull, Push, QuickOpen, Quit,
-        RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace,
-        SetHeading, ShowAll, ShowDefaultSettings, ShowGitPanel, ShowHelp, StageFile,
-        SwapSplitSides, SwitchBranch, ToggleBold, ToggleBulletList, ToggleDiffLayout,
+        AbortMerge, About, AmendLastCommit, ClearRecentItems, CloseTab, CloseWindow, Commit,
+        CompareWithHead, CycleViewMode, DiscardChanges, Fetch, Find, FindAndReplace, FindNext,
+        FindPrevious, Hide, HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFile,
+        OpenFolder, OpenRecentFile, OpenRecentWorkspace, OpenSettings, PreviousTab, Pull, Push,
+        QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs,
+        SearchWorkspace, SetHeading, ShowAll, ShowDefaultSettings, ShowGitPanel, ShowHelp,
+        StageFile, SwapSplitSides, SwitchBranch, ToggleBold, ToggleBulletList, ToggleDiffLayout,
         ToggleFrameRate, ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList,
         ToggleQuote, ToggleScrollSync, ToggleSidebar, ToggleTaskList, UnstageFile, Zoom, ZoomIn,
         ZoomOut,
@@ -143,7 +143,8 @@ pub fn set_menus(cx: &mut App) {
 /// panel; Amend Last Commit has a checkmark while amend is on. Switch
 /// Branch… (#150) shows the branch picker of the repository of the status
 /// bar branch. Fetch, Pull and Push (#151) run on that repository; they are
-/// disabled while one of them runs there.
+/// disabled while one of them runs there. Abort Merge… is enabled while
+/// that repository has a merge or rebase in progress (#161 review).
 pub fn git_menu(checks: MenuChecks) -> Menu {
     Menu::new(strings::MENU_GIT).items([
         MenuItem::action(strings::MENU_SHOW_GIT_PANEL, ShowGitPanel),
@@ -161,6 +162,7 @@ pub fn git_menu(checks: MenuChecks) -> Menu {
         MenuItem::action(strings::MENU_FETCH, Fetch),
         MenuItem::action(strings::MENU_PULL, Pull),
         MenuItem::action(strings::MENU_PUSH, Push),
+        MenuItem::action(strings::MENU_ABORT_MERGE, AbortMerge),
     ])
 }
 

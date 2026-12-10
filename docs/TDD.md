@@ -1847,12 +1847,16 @@ and the status bar read from it.
     panel shows a bar above the list for each such repository: "Merge in
     progress" or "Rebase in progress", the repository, the hint "Resolve
     the conflicts, then finish in Terminal." and Abort. Continue and Skip
-    are G-20 (P2); the Conflicts group lists the files. Abort (also the
-    `AbortMerge` action, for the status bar repository) asks first
+    are G-20 (P2); the Conflicts group lists the files. Abort (also Git ▸
+    Abort Merge…, the `AbortMerge` action, for the status bar repository;
+    enabled while it has a merge or rebase, #161 review) asks first
     ("Abort the merge?" / "Abort the rebase?", Warning; Abort Merge or
     Abort Rebase, Cancel), then runs `git merge --abort` or `git rebase
     --abort` (`GitBackend::abort_merge`, `abort_rebase`) in the write
-    queue; a failure shows git's text.
+    queue; a failure shows git's text. When the user answers, the abort
+    runs only if the status still shows that merge or rebase: the user can
+    have ended it in Terminal meanwhile (#161 review). A failed lookup of
+    the git folder gives no operation; it does not fail the status.
   - **P-8:** nothing runs on a timer. The spinners animate only while a
     command runs; when it ends, its state goes and the window is idle
     again. Tests: `remote_flow_tests` (fake: each command from the menu,
@@ -1870,7 +1874,8 @@ and the status bar read from it.
   `MenuChecks::amend`), shows the panel and focuses the summary field; it
   is enabled when the target has a commit. Then Fetch, Pull and Push
   (#151), for the repository of the status bar branch; they are off while
-  a remote command of that repository runs.
+  a remote command of that repository runs. Last, Abort Merge… (#161
+  review), on while that repository has a merge or rebase in progress.
 - **F-11:** git runs with `GIT_OPTIONAL_LOCKS=0` (§10.3), so a status does
   not write the index, also when a file's time changed but its content did
   not (a plain `git status` writes the index then). Test:
