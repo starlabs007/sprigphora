@@ -666,6 +666,26 @@ fn a_click_on_text_or_esc_closes_the_popover(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_scroll_closes_the_popover(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    // Long enough to scroll.
+    let tail = "more\n".repeat(200);
+    fs::write(flow.root.join("doc.md"), format!("{}{tail}", FILES[1].1)).unwrap();
+    flow.open_doc_with_index(&format!("{DOC_INDEX}{tail}"), cx);
+    flow.click_at(flow.mark_point(1, cx), cx);
+    assert!(flow.popover_shows(cx));
+    let pane = flow.visual(cx).debug_bounds("editor-pane").unwrap();
+    flow.visual(cx).simulate_event(gpui::ScrollEvent {
+        position: pane.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-200.))),
+        ..gpui::ScrollEvent::default()
+    });
+    flow.draw(cx);
+    assert!(!flow.popover_shows(cx));
+    assert_eq!(flow.text(cx), format!("{}{tail}", FILES[1].1), "no revert");
+}
+
+#[gpui::test]
 fn a_click_on_an_equal_line_shows_no_popover(cx: &mut TestAppContext) {
     let flow = open(true, cx);
     flow.open_in_editor("doc.md", cx);
@@ -883,4 +903,104 @@ fn a_click_on_the_line_number_of_a_marked_line_opens_the_popover(cx: &mut TestAp
     flow.keys("escape", cx);
     flow.click_at(flow.gutter_point(0, GutterColumn::LineNumbers, cx), cx);
     assert!(!flow.popover_shows(cx));
+}
+
+/// Run git in `dir` with `args`; panic with its stderr on a failure.
+fn run_git(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+/// Smoke step 10.29 with the real git CLI: a committed CRLF file, a change
+/// of line 2, a revert and ⌘S give the committed bytes back, and
+/// `git diff` shows no change.
+#[gpui::test]
+fn a_reverted_crlf_file_saves_the_committed_bytes_with_real_git(cx: &mut TestAppContext) {
+    const CRLF: &[u8] = b"a\r\nb\r\n";
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let hooks = root.join("no-hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let work = root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    run_git(&work, &["init", "-q", "-b", "main"]);
+    // The user's own config must not change the test: identity, no
+    // signing, no hooks, no line ending conversion.
+    for (key, value) in [
+        ("user.name", "Test"),
+        ("user.email", "test@example.invalid"),
+        ("commit.gpgsign", "false"),
+        ("core.hooksPath", hooks.to_str().unwrap()),
+        ("core.autocrlf", "false"),
+    ] {
+        run_git(&work, &["config", key, value]);
+    }
+    let file = work.join("crlf.md");
+    fs::write(&file, CRLF).unwrap();
+    run_git(&work, &["add", "crlf.md"]);
+    run_git(&work, &["commit", "-q", "-m", "crlf"]);
+
+    let git_path = sprig_git::find_git(&sprig_git::FindOptions::new(None)).expect("git");
+    let watcher = FakeWatcher::new();
+    cx.update(|cx| {
+        init_with(
+            AppPaths {
+                settings: None,
+                default_settings: None,
+                session: None,
+            },
+            cx,
+        );
+        cx.set_global(FileWatcher(Arc::new(watcher.clone())));
+        cx.set_global(Git(Arc::new(sprig_git::CliGitBackend::new(git_path))));
+    });
+    let (handle, view) = cx
+        .update(|cx| open_workspace_window(None, cx))
+        .expect("the window opens");
+    cx.update(|cx| open_folders(vec![work.clone()], cx));
+    let flow = Flow {
+        _dir: dir,
+        settings: tempfile::tempdir().unwrap(),
+        handle,
+        view,
+        root: work.clone(),
+        watcher,
+        git: Arc::new(FakeGitBackend::new()),
+        repo: None,
+    };
+    flow.draw(cx);
+    flow.open_in_editor("crlf.md", cx);
+
+    // Change line 2 (`b` → `bX`), then save it, so the status and the
+    // marks see the change on disk too.
+    flow.cursor_to_line(1, cx);
+    flow.keys("end", cx);
+    flow.type_text("X", cx);
+    flow.keys("cmd-s", cx);
+    flow.watcher.send(vec![FsEvent::Modified(file.clone())]);
+    cx.executor().advance_clock(GUTTER_DIFF_DEBOUNCE);
+    flow.draw(cx);
+    assert_eq!(fs::read(&file).unwrap(), b"a\r\nbX\r\n", "saved with CRLF");
+    assert_eq!(flow.marks(cx), vec![(MarkKind::Modified, 2..5)]);
+
+    flow.cursor_to_line(1, cx);
+    flow.revert_at_cursor(cx);
+    assert_eq!(flow.text(cx), "a\nb\n");
+    flow.keys("cmd-s", cx);
+    assert_eq!(fs::read(&file).unwrap(), CRLF);
+    let diff = run_git(&work, &["diff", "--stat", "--", "crlf.md"]);
+    assert!(
+        diff.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&diff.stdout)
+    );
 }

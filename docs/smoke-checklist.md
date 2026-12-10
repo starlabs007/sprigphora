@@ -236,13 +236,16 @@ Real remotes, real credentials and the real menu bar only: the rest is in `sprig
 
 ### Revert a hunk (G-14, #152)
 
+The gpui tests in `crates/sprigphora/src/git_gutter_tests.rs` check the
+revert itself: each hunk kind, one undo, nothing written before ⌘S, the
+popover closes (Esc, click, scroll, focus), and a CRLF file with real git.
+These steps check only what the tests cannot see: the look of the popover
+and the real macOS menu.
+
 | # | Step | Expected |
 | --- | --- | --- |
-| 10.25 | In a test repo, open a tracked file in a split mode. Change one line, add a line and remove a line. Wait for the marks. Click the mark of the changed line. Press Esc, then click the line number of the changed line. Then click the line number of a line with no mark. | Each click on the marked line opens a popover at the click with the old line (no colors) and Revert. The click on a line with no mark opens no popover. |
-| 10.26 | Click Revert. Then press ⌘Z. | The line has its old text; the tab shows unsaved changes; the file on disk did not change (`git diff` in Terminal still shows the change). ⌘Z gives the changed line back. |
-| 10.27 | Put the cursor on the added line and use Edit ▸ Revert Hunk at Cursor. Then put the cursor on the line below the removed line and do it again. Press ⌘S. | The added line goes; the removed line comes back. After ⌘S, `git diff` shows only the changed line. |
-| 10.28 | Open the popover of a mark, then press Esc. Open it again and click in the text. Open it again and scroll. | Each time the popover closes and the text does not change. |
-| 10.29 | In a file with CRLF line endings (`printf 'a\r\nb\r\n' > crlf.md`, commit it), change line 2, revert it from the popover and press ⌘S. | `git diff crlf.md` shows no change; `file crlf.md` says "with CRLF line terminators". |
+| 10.25 | In a test repo, open a tracked file in a split mode. Change one line so it is long, and wait for the marks. Click the line number of the changed line. | A popover shows just below and right of the click: the old line in the editor font, no colors, a long line cut at the edge, and a Revert button. It is not cut off by the window edge. |
+| 10.26 | Put the cursor on the changed line and use Edit ▸ Revert Hunk at Cursor from the menu bar. Then open an untracked file in a split mode and open the Edit menu. | The line has its old text. In the untracked file, Revert Hunk at Cursor is disabled. |
 
 ## Before release
 
