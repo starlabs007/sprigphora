@@ -242,6 +242,12 @@ fn quit_and_start_restore_windows_tabs_modes_cursors_and_scroll(cx: &mut TestApp
         Some(1),
         "b.md is active"
     );
+    // The recent-tab order is not saved: the active tab first, then bar
+    // order (#180 OQ-4).
+    assert_eq!(
+        cx.read(|cx| view.read(cx).recent_tab_indices(cx)),
+        [1, 0, 2]
+    );
     let restored = view_states(&view, &cx);
     assert_eq!(restored[0].mode, ViewMode::SplitHorizontal);
     assert_eq!(restored[1].mode, ViewMode::Source);

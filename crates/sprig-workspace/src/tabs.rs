@@ -128,6 +128,13 @@ pub struct WorkspaceState {
     tabs: Vec<Tab>,
     active: Option<usize>,
     next_id: u64,
+    /// The ids of all tabs, most recently used first (⌃Tab, T-2, POL-05).
+    /// Outside a tab switch, the first one is the active tab.
+    recent: Vec<TabId>,
+    /// A ⌃Tab tab switch runs (⌃ is held). Its steps do not change
+    /// [`recent`](Self::recent); the switch end does
+    /// ([`end_tab_switch`](Self::end_tab_switch)).
+    switching: bool,
 }
 
 impl WorkspaceState {
@@ -211,15 +218,26 @@ impl WorkspaceState {
         self.next_id += 1;
         let ix = self.active.map_or(self.tabs.len(), |active| active + 1);
         self.tabs.insert(ix, Tab { id, path, diff });
-        self.active = Some(ix);
+        self.set_active(Some(ix));
         id
+    }
+
+    /// Make the tab at `ix` active, and the most recently used one. A
+    /// running ⌃Tab switch ends first, so that its tab keeps its place.
+    fn set_active(&mut self, ix: Option<usize>) {
+        self.end_tab_switch();
+        self.active = ix;
+        if let Some(id) = ix.map(|ix| self.tabs[ix].id) {
+            self.recent.retain(|recent| *recent != id);
+            self.recent.insert(0, id);
+        }
     }
 
     /// Make the tab with `id` active. Returns false if there is no such tab.
     pub fn activate(&mut self, id: TabId) -> bool {
         let ix = self.index_of(id);
         if ix.is_some() {
-            self.active = ix;
+            self.set_active(ix);
         }
         ix.is_some()
     }
@@ -229,31 +247,108 @@ impl WorkspaceState {
     /// (#47 Q2, as in Safari).
     pub fn close(&mut self, id: TabId) -> Option<Tab> {
         let ix = self.index_of(id)?;
+        self.end_tab_switch();
         let tab = self.tabs.remove(ix);
-        self.active = match self.active {
+        self.recent.retain(|recent| *recent != id);
+        let active = match self.active {
             _ if self.tabs.is_empty() => None,
             Some(active) if active > ix => Some(active - 1),
             Some(active) if active == ix => Some(ix.min(self.tabs.len() - 1)),
             active => active,
         };
+        self.set_active(active);
         Some(tab)
     }
 
-    /// Activate the next tab (⌃Tab, ⌘⇧]). After the last tab comes the
-    /// first.
+    /// Activate the next tab (⌘⇧]). After the last tab comes the first.
     pub fn activate_next(&mut self) {
         if let Some(active) = self.active {
-            self.active = Some((active + 1) % self.tabs.len());
+            self.set_active(Some((active + 1) % self.tabs.len()));
         }
     }
 
-    /// Activate the previous tab (⌃⇧Tab, ⌘⇧[). Before the first tab comes
-    /// the last.
+    /// Activate the previous tab (⌘⇧[). Before the first tab comes the
+    /// last.
     pub fn activate_previous(&mut self) {
         if let Some(active) = self.active {
             let count = self.tabs.len();
-            self.active = Some((active + count - 1) % count);
+            self.set_active(Some((active + count - 1) % count));
         }
+    }
+
+    /// The tab ids, most recently used first. During a ⌃Tab tab switch,
+    /// the order from before the switch.
+    pub fn recent_tabs(&self) -> &[TabId] {
+        &self.recent
+    }
+
+    /// One step of a ⌃Tab (`forward` true) or ⌃⇧Tab tab switch (POL-05,
+    /// #180). The first ⌃Tab step goes to the last used tab; each later
+    /// ⌃Tab step goes to the next tab on the right. ⌃⇧Tab steps go to the
+    /// tab on the left. Both wrap around. The steps do not change the
+    /// recent-tab order; the switch end does, so that after it the tab
+    /// that the switch started from is the last used one. Nothing happens
+    /// with fewer than two tabs.
+    pub fn switch_tab(&mut self, forward: bool) {
+        let count = self.tabs.len();
+        let Some(active) = self.active.filter(|_| count >= 2) else {
+            return;
+        };
+        let target = match (self.switching, forward) {
+            // `recent` has one id per tab; `get` only guards against a bug.
+            (false, true) => self.recent.get(1).and_then(|id| self.index_of(*id)),
+            (_, true) => Some((active + 1) % count),
+            (_, false) => Some((active + count - 1) % count),
+        };
+        if target.is_some() {
+            self.switching = true;
+            self.active = target;
+        }
+    }
+
+    /// A ⌃Tab or ⌃⇧Tab tap: one [`switch_tab`](Self::switch_tab) step
+    /// that ends at once. So ⌃Tab taps swap the last two tabs, and a ⌃⇧Tab
+    /// tap goes to the tab on the left. A switch that is still open (its
+    /// ⌃ release was missed, for example while a dialog had the focus)
+    /// ends first, so that the tap starts from the most recent tab.
+    pub fn tap_switch_tab(&mut self, forward: bool) {
+        self.end_tab_switch();
+        self.switch_tab(forward);
+        self.end_tab_switch();
+    }
+
+    /// Whether a ⌃Tab tab switch runs (⌃ is still held).
+    pub fn in_tab_switch(&self) -> bool {
+        self.switching
+    }
+
+    /// End a ⌃Tab tab switch (⌃ up, or the window is no longer active):
+    /// the tab that it shows becomes the most recently used one. Nothing
+    /// happens if no switch runs.
+    pub fn end_tab_switch(&mut self) {
+        if std::mem::take(&mut self.switching)
+            && let Some(id) = self.active_tab().map(|tab| tab.id)
+        {
+            self.recent.retain(|recent| *recent != id);
+            self.recent.insert(0, id);
+        }
+    }
+
+    /// Start the recent-tab order again: the active tab first, then the
+    /// other tabs in bar order. For session restore, which does not keep
+    /// the order (#180 OQ-4).
+    pub fn reset_recent(&mut self) {
+        self.switching = false;
+        let active = self.active_tab().map(|tab| tab.id);
+        self.recent = active
+            .into_iter()
+            .chain(
+                self.tabs
+                    .iter()
+                    .map(|tab| tab.id)
+                    .filter(|id| Some(*id) != active),
+            )
+            .collect();
     }
 
     /// Activate tab `number` (⌘1–⌘9), counted from 1. [`MAX_TAB_NUMBER`]
@@ -265,7 +360,7 @@ impl WorkspaceState {
             n => Some(n - 1).filter(|ix| *ix < self.tabs.len()),
         };
         if ix.is_some() {
-            self.active = ix;
+            self.set_active(ix);
         }
     }
 
@@ -474,6 +569,177 @@ mod tests {
         empty.activate_previous();
         empty.activate_number(MAX_TAB_NUMBER);
         assert_eq!(empty.active_index(), None);
+    }
+
+    fn recent(state: &WorkspaceState) -> Vec<&str> {
+        state
+            .recent_tabs()
+            .iter()
+            .map(|id| {
+                let ix = state.index_of(*id).unwrap();
+                state.tabs()[ix].path.as_deref().unwrap().to_str().unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ctrl_tab_taps_swap_the_last_two_tabs() {
+        let mut state = state(&["a", "b", "c"]);
+        assert_eq!(recent(&state), ["c", "b", "a"]);
+        state.tap_switch_tab(true);
+        assert_eq!(state.active_file(), Some(Path::new("b")));
+        assert!(!state.in_tab_switch());
+        assert_eq!(recent(&state), ["b", "c", "a"]);
+        state.tap_switch_tab(true);
+        assert_eq!(state.active_file(), Some(Path::new("c")));
+        assert_eq!(recent(&state), ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn a_held_switch_goes_to_the_last_used_tab_then_right() {
+        let mut state = state(&["a", "b", "c", "d"]);
+        state.activate_number(2);
+        assert_eq!(recent(&state), ["b", "d", "c", "a"]);
+        // First step: the last used tab. Then the next tab on the right,
+        // with wrap.
+        for expected in ["d", "a", "b", "c"] {
+            state.switch_tab(true);
+            assert_eq!(state.active_file(), Some(Path::new(expected)));
+        }
+        // The order changes only when the switch ends.
+        assert!(state.in_tab_switch());
+        assert_eq!(recent(&state), ["b", "d", "c", "a"]);
+        state.end_tab_switch();
+        assert!(!state.in_tab_switch());
+        assert_eq!(recent(&state), ["c", "b", "d", "a"]);
+        // A tap goes back to the tab the switch started from.
+        state.tap_switch_tab(true);
+        assert_eq!(state.active_file(), Some(Path::new("b")));
+    }
+
+    #[test]
+    fn ctrl_shift_tab_goes_left() {
+        let mut state = state(&["a", "b", "c", "d"]);
+        state.activate_number(2);
+        // Held: left, with wrap.
+        state.switch_tab(false);
+        assert_eq!(state.active_file(), Some(Path::new("a")));
+        state.switch_tab(false);
+        assert_eq!(state.active_file(), Some(Path::new("d")));
+        state.end_tab_switch();
+        assert_eq!(recent(&state), ["d", "b", "c", "a"]);
+        // A tap: the tab on the left.
+        state.tap_switch_tab(false);
+        assert_eq!(state.active_file(), Some(Path::new("c")));
+        assert_eq!(recent(&state), ["c", "d", "b", "a"]);
+        // After ⌃Tab in the same switch, ⌃⇧Tab goes left too.
+        state.switch_tab(true);
+        assert_eq!(state.active_file(), Some(Path::new("d")));
+        state.switch_tab(false);
+        assert_eq!(state.active_file(), Some(Path::new("c")));
+        state.end_tab_switch();
+        assert_eq!(recent(&state), ["c", "d", "b", "a"]);
+    }
+
+    #[test]
+    fn a_tap_after_a_missed_release_starts_from_the_most_recent_tab() {
+        let mut state = state(&["a", "b", "c", "d"]);
+        // A held switch to a whose ⌃ release was missed: it stays open.
+        for _ in 0..3 {
+            state.switch_tab(true);
+        }
+        assert_eq!(state.active_file(), Some(Path::new("a")));
+        assert!(state.in_tab_switch());
+        // The tap ends it (a is now the most recent tab), then goes to the
+        // last used tab: d. Without the end it would go right, to b.
+        state.tap_switch_tab(true);
+        assert!(!state.in_tab_switch());
+        assert_eq!(state.active_file(), Some(Path::new("d")));
+        assert_eq!(recent(&state), ["d", "a", "c", "b"]);
+    }
+
+    #[test]
+    fn a_switch_with_two_tabs_goes_back_and_forth() {
+        let mut state = state(&["a", "b"]);
+        // Held: the last used tab, then right (wrap), then left (wrap).
+        state.switch_tab(true);
+        assert_eq!(state.active_file(), Some(Path::new("a")));
+        state.switch_tab(true);
+        assert_eq!(state.active_file(), Some(Path::new("b")));
+        state.switch_tab(false);
+        assert_eq!(state.active_file(), Some(Path::new("a")));
+        state.end_tab_switch();
+        assert_eq!(recent(&state), ["a", "b"]);
+        // Taps swap the two tabs; a ⌃⇧Tab tap goes left (wrap).
+        state.tap_switch_tab(true);
+        assert_eq!(state.active_file(), Some(Path::new("b")));
+        state.tap_switch_tab(false);
+        assert_eq!(state.active_file(), Some(Path::new("a")));
+        assert_eq!(recent(&state), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_tab_switch_needs_two_tabs() {
+        let mut state = state(&["a"]);
+        state.switch_tab(true);
+        assert!(!state.in_tab_switch());
+        assert_eq!(state.active_file(), Some(Path::new("a")));
+        let mut empty = WorkspaceState::default();
+        empty.switch_tab(true);
+        empty.tap_switch_tab(false);
+        assert_eq!(empty.active_index(), None);
+    }
+
+    #[test]
+    fn each_activation_updates_the_recent_order() {
+        let mut state = state(&["a", "b", "c", "d"]);
+        state.activate_number(1);
+        assert_eq!(recent(&state), ["a", "d", "c", "b"]);
+        state.activate_next();
+        assert_eq!(recent(&state), ["b", "a", "d", "c"]);
+        state.activate_previous();
+        let c = state.tabs()[2].id;
+        state.activate(c);
+        assert_eq!(recent(&state), ["c", "a", "b", "d"]);
+        // Another activation during a switch ends the switch first.
+        state.switch_tab(true);
+        state.activate_number(MAX_TAB_NUMBER);
+        assert!(!state.in_tab_switch());
+        assert_eq!(recent(&state), ["d", "a", "c", "b"]);
+    }
+
+    #[test]
+    fn closed_tabs_leave_the_recent_order() {
+        let mut state = state(&["a", "b", "c"]);
+        let a = state.tabs()[0].id;
+        state.close(a);
+        assert_eq!(recent(&state), ["c", "b"]);
+        // Closing the active tab: the tab that becomes active is first.
+        state.activate_number(1);
+        let b = state.tabs()[0].id;
+        state.close(b);
+        assert_eq!(recent(&state), ["c"]);
+        // Closing during a switch ends it first.
+        let mut state = state_with_switch();
+        let c = state.tabs()[2].id;
+        state.close(c);
+        assert!(!state.in_tab_switch());
+        assert_eq!(state.active_file(), Some(Path::new("b")));
+        assert_eq!(recent(&state), ["b", "a"]);
+    }
+
+    fn state_with_switch() -> WorkspaceState {
+        let mut state = state(&["a", "b", "c"]);
+        state.switch_tab(true);
+        state
+    }
+
+    #[test]
+    fn reset_recent_puts_the_active_tab_first_then_bar_order() {
+        let mut state = state(&["a", "b", "c"]);
+        state.activate_number(2);
+        state.reset_recent();
+        assert_eq!(recent(&state), ["b", "a", "c"]);
     }
 
     #[test]

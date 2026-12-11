@@ -82,10 +82,17 @@ sprig_actions!(
     CloseAllTabs,
     /// Open the last closed tab again (⌘⇧T, T-1).
     ReopenClosedTab,
-    /// Activate the next tab (⌃Tab, ⌘⇧], T-2).
+    /// Activate the next tab in bar order (⌘⇧], T-2).
     NextTab,
-    /// Activate the previous tab (⌃⇧Tab, ⌘⇧[, T-2).
+    /// Activate the previous tab in bar order (⌘⇧[, T-2).
     PreviousTab,
+    /// ⌃Tab (T-2, POL-05): a tap goes to the last used tab, so taps swap
+    /// the last two tabs. With ⌃ held, the first Tab goes to the last
+    /// used tab and each next Tab to the tab on its right.
+    SwitchTabForward,
+    /// ⌃⇧Tab (T-2, POL-05): the tab on the left, also with ⌃ held after
+    /// ⌃Tab.
+    SwitchTabBackward,
     /// Show the find bar and focus its find field (⌘F, E-8). In Read mode
     /// the tab goes to its last split mode first (#51 Q1).
     Find,

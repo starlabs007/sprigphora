@@ -218,7 +218,7 @@ ready as soon as possible.
 | ID | Requirement | P |
 | --- | --- | --- |
 | T-1 | Open each document in a tab. Show a dirty dot. Close (⌘W), reopen closed (⌘⇧T). | P0 |
-| T-2 | Next/previous tab (⌃Tab, ⌘⇧[ / ⌘⇧]), go to tab 1–9 (⌘1–⌘9). | P0 |
+| T-2 | Next/previous tab in bar order (⌘⇧[ / ⌘⇧]), go to tab 1–9 (⌘1–⌘9). ⌃Tab (POL-05): a tap goes to the last used tab, so taps swap the last two tabs. With ⌃ held, the first Tab goes to the last used tab and each next Tab to the tab on the right. ⌃⇧Tab goes to the tab on the left (tap or held). Both wrap around. After ⌃ is released, the tab where the switch started is the last used tab. No switcher panel. The last-used order is per window and not saved with the session. | P0 |
 | T-3 | Reorder tabs with drag. Pin a tab. | v1.1 |
 | T-4 | Preview tab: a single click in the tree opens a temporary tab; edit or double click keeps it. | v1.1 |
 | T-5 | Split the editor area into two panes (left/right). Each pane can use Split mode. No free grid splits; add them only if users ask. | v1.1 |

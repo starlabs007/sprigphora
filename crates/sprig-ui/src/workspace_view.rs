@@ -8,10 +8,10 @@ use std::{
 
 use gpui::{
     App, AppContext as _, Context, Div, ElementId, Entity, ExternalPaths, FocusHandle,
-    Focusable as _, Global, InteractiveElement as _, IntoElement, ParentElement as _, PromptButton,
-    PromptLevel, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, WeakEntity, Window, WindowId, deferred, div,
-    prelude::FluentBuilder as _, px,
+    Focusable as _, Global, InteractiveElement as _, IntoElement, ModifiersChangedEvent,
+    ParentElement as _, PromptButton, PromptLevel, Render, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, WindowId,
+    deferred, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _, TitleBar,
@@ -38,8 +38,9 @@ use crate::{
         CycleViewMode, DiscardChanges, Fetch, Find, FindAndReplace, FindNext, FindPrevious,
         NewFile, NextTab, OpenFolder, OpenPaths, OpenSettings, PreviousTab, Pull, Push, QuickOpen,
         RefreshPreview, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace, ShowGitPanel,
-        StageFile, SwapSplitSides, SwitchBranch, ToggleDiffLayout, ToggleFrameRate,
-        ToggleScrollSync, ToggleSidebar, UnstageFile, ZoomIn, ZoomOut,
+        StageFile, SwapSplitSides, SwitchBranch, SwitchTabBackward, SwitchTabForward,
+        ToggleDiffLayout, ToggleFrameRate, ToggleScrollSync, ToggleSidebar, UnstageFile, ZoomIn,
+        ZoomOut,
     },
     assets::icons,
     branch_picker::{BranchPicker, BranchPickerEvent},
@@ -331,6 +332,10 @@ impl WorkspaceView {
                 // Another app (a terminal) may have changed the repository
                 // (TDD §9.4).
                 this.git.update(cx, |git, cx| git.refresh_all(cx));
+            } else {
+                // The ⌃ release goes to the other window: end the ⌃Tab
+                // tab switch now (POL-05).
+                this.end_tab_switch(cx);
             }
         });
         let git = cx.new(GitStore::new);
@@ -2143,6 +2148,76 @@ impl WorkspaceView {
         self.tab_changed(true, cx);
     }
 
+    fn switch_tab_forward(
+        &mut self,
+        _: &SwitchTabForward,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.switch_tab(true, window, cx);
+    }
+
+    fn switch_tab_backward(
+        &mut self,
+        _: &SwitchTabBackward,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.switch_tab(false, window, cx);
+    }
+
+    /// ⌃Tab / ⌃⇧Tab (POL-05): one step of a tab switch. While ⌃ is held
+    /// the switch goes on; the ⌃ release ends it (see
+    /// [`Self::on_modifiers_changed`]). macOS reports ⌃ down before the
+    /// Tab key; if ⌃ is not down now, the step is a tap and ends at once.
+    fn switch_tab(&mut self, forward: bool, window: &Window, cx: &mut Context<Self>) {
+        let held = window.modifiers().control;
+        self.update_state(cx, |state| {
+            if held {
+                state.switch_tab(forward);
+            } else {
+                state.tap_switch_tab(forward);
+            }
+        });
+        self.tab_changed(true, cx);
+    }
+
+    /// ⌃ released: the tab switch ends, and its tab becomes the most
+    /// recently used one (POL-05).
+    fn on_modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !event.modifiers.control {
+            self.end_tab_switch(cx);
+        }
+    }
+
+    /// End a running ⌃Tab tab switch (POL-05). Nothing happens if none
+    /// runs.
+    fn end_tab_switch(&mut self, cx: &mut Context<Self>) {
+        let switching = self.state(cx).is_some_and(WorkspaceState::in_tab_switch);
+        if switching {
+            self.update_state(cx, WorkspaceState::end_tab_switch);
+        }
+    }
+
+    /// The tab bar indices of the tabs, most recently used first
+    /// (POL-05). During a ⌃Tab switch, the order from before the switch.
+    pub fn recent_tab_indices(&self, cx: &App) -> Vec<usize> {
+        self.state(cx)
+            .map(|state| {
+                state
+                    .recent_tabs()
+                    .iter()
+                    .filter_map(|id| state.index_of(*id))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn activate_tab(&mut self, action: &ActivateTab, _: &mut Window, cx: &mut Context<Self>) {
         self.update_state(cx, |state| state.activate_number(action.number));
         self.tab_changed(true, cx);
@@ -2548,6 +2623,8 @@ impl WorkspaceView {
         if let Some(id) = user_active.or(active) {
             self.update_state(cx, |state| state.activate(id));
         }
+        // The session does not keep the recent-tab order (#180 OQ-4).
+        self.update_state(cx, WorkspaceState::reset_recent);
         if !missing.is_empty() {
             tracing::info!(
                 count = missing.len(),
@@ -3516,6 +3593,9 @@ impl Render for WorkspaceView {
                         .on_action(cx.listener(Self::close_all_tabs))
                         .on_action(cx.listener(Self::next_tab))
                         .on_action(cx.listener(Self::previous_tab))
+                        .on_action(cx.listener(Self::switch_tab_forward))
+                        .on_action(cx.listener(Self::switch_tab_backward))
+                        .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
                         .on_action(cx.listener(Self::activate_tab))
                 },
             )

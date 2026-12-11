@@ -83,7 +83,8 @@ Open Recent and Clear Menu, are in
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 5.1 | ⌘⇧] and ⌘⇧[, ⌃Tab and ⌃⇧Tab. | Next and previous tab. |
+| 5.1 | ⌘⇧] and ⌘⇧[. | Next and previous tab in bar order. |
+| 5.1a | Open 4 files. Tap ⌃Tab several times. Then hold ⌃, press Tab 3 times, release ⌃, and tap ⌃Tab. Tap ⌃⇧Tab. | Taps swap the last two tabs. With ⌃ held, the first Tab goes to the last used tab and each next Tab to the tab on the right. After the release, a tap goes to the tab you started from. ⌃⇧Tab goes to the tab on the left. |
 | 5.2 | ⌘+, ⌘-, ⌘0. | Zoom in, zoom out, actual size. |
 | 5.3 | Format keys: ⌘⇧8 (bullet list), ⌘⇧7 (numbered list), ⌘⇧9 (task list), ⌘⇧. (quote), ⌥⌘1 (heading 1), ⌥⌘0 (remove heading). | Each changes the selected lines. |
 | 5.4 | ⌘F, ⌘G, ⌘⇧G, ⌥⌘F, Esc. | The find bar finds, goes to next and previous, shows replace, closes. |
