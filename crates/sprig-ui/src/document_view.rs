@@ -55,6 +55,7 @@ use crate::{
     git_store::GitStore,
     highlighter,
     hunk_popover::{self, HunkPopover},
+    idle::EditorIdle,
     layout,
     preview::{Item, LoadedFile, PreviewDoc, PreviewEvent, PreviewView, load_file, parse_preview},
     settings::SettingsStore,
@@ -439,6 +440,12 @@ pub struct DocumentView {
     /// The source editor (C-1: the one live text buffer). Made when a split
     /// mode or Source mode is first used, kept while the document is open.
     editor: Option<Entity<EditorState>>,
+    /// Whether the cursor blink of the editor has stopped (P-8): the
+    /// "Idle" notice of the status bar.
+    editor_idle: Entity<EditorIdle>,
+    /// The editor cursor and selection at the last change of the editor:
+    /// a move starts the idle time again, as it starts the blink again.
+    editor_selection: (usize, Range<usize>),
     /// Text of a newly loaded file that the editor does not have yet. The
     /// next frame puts it in the editor (that needs the window).
     pending_text: Option<String>,
@@ -570,8 +577,11 @@ impl DocumentView {
     /// that start with `/`.
     pub fn new(root: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let preview = cx.new(PreviewView::new);
+        let editor_idle = cx.new(|_| EditorIdle::default());
         let subscriptions = vec![
             cx.subscribe(&preview, Self::on_preview_event),
+            // The "Idle" notice of the status bar.
+            cx.observe(&editor_idle, |_, _, cx| cx.notify()),
             // Editor settings (soft wrap, line numbers) apply on the next
             // frame. A stale preview of a file that is no longer over the
             // preview-on-save limit is parsed.
@@ -593,6 +603,8 @@ impl DocumentView {
             document: None,
             preview,
             editor: None,
+            editor_idle,
+            editor_selection: (0, 0..0),
             pending_text: None,
             editor_options: None,
             version: 0,
@@ -699,6 +711,34 @@ impl DocumentView {
     /// The source editor, once a split mode or Source mode was used.
     pub fn editor(&self) -> Option<&Entity<EditorState>> {
         self.editor.as_ref()
+    }
+
+    /// Whether the cursor of the editor has stopped blinking (P-8, TDD
+    /// §11.3): the editor shows and has the focus, the window is active,
+    /// and the idle time is over. Only then does the status bar show
+    /// "Idle" (#174 OQ-2).
+    pub fn editor_idle(&self, window: &Window, cx: &App) -> bool {
+        self.mode.shows_editor()
+            && window.is_window_active()
+            && self.editor_idle.read(cx).is_idle()
+            && self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
+    }
+
+    /// Input that starts the cursor blink again: start the idle time
+    /// again.
+    fn reset_idle(&self, cx: &mut App) {
+        self.editor_idle.update(cx, |idle, cx| idle.reset(cx));
+    }
+
+    /// Focus the editor. `EditorState::focus` starts the blink again, also
+    /// when the editor has the focus already (then no `Focus` event comes),
+    /// so the idle time starts again here too.
+    fn focus_editor(&self, editor: &Entity<EditorState>, window: &mut Window, cx: &mut App) {
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
+        self.reset_idle(cx);
     }
 
     /// The view mode.
@@ -1009,8 +1049,8 @@ impl DocumentView {
             editor.set_selected_range(hunk.range, cx);
             editor.replace(hunk.old_text, window, cx);
             editor.set_selected_range(start..start, cx);
-            editor.focus(window, cx);
         });
+        self.focus_editor(&editor, window, cx);
         self.hunk_popover = None;
         cx.notify();
     }
@@ -1227,7 +1267,7 @@ impl DocumentView {
         self.drop_find_bar(cx);
         match &self.editor {
             Some(editor) if side == Side::Editor && self.mode.shows_editor() => {
-                editor.update(cx, |editor, cx| editor.focus(window, cx));
+                self.focus_editor(editor, window, cx);
             }
             _ if self.mode.shows_preview() => window.focus(&self.preview.focus_handle(cx), cx),
             _ => {}
@@ -1580,9 +1620,7 @@ impl DocumentView {
     /// active).
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         match &self.editor {
-            Some(editor) if self.mode.shows_editor() => {
-                editor.update(cx, |editor, cx| editor.focus(window, cx))
-            }
+            Some(editor) if self.mode.shows_editor() => self.focus_editor(editor, window, cx),
             _ => window.focus(&self.preview.focus_handle(cx), cx),
         }
     }
@@ -2139,9 +2177,7 @@ impl DocumentView {
         self.prepare_editor(window, cx);
         self.move_find_bar(window, cx);
         match &self.editor {
-            Some(editor) if mode.shows_editor() => {
-                editor.update(cx, |editor, cx| editor.focus(window, cx))
-            }
+            Some(editor) if mode.shows_editor() => self.focus_editor(editor, window, cx),
             _ => window.focus(&self.preview.focus_handle(cx), cx),
         }
         cx.notify();
@@ -2382,18 +2418,53 @@ impl DocumentView {
             editor.set_readonly(read_only, cx);
             editor
         });
+        let idle = self.editor_idle.clone();
         self.editor_subscriptions = vec![
             cx.subscribe(&editor, |this, _, event: &InputEvent, cx| match event {
-                InputEvent::Change => this.text_changed(cx),
-                // The find bar, another tab or another window took the
-                // focus: the popover is for the editor only (#162 review).
-                InputEvent::Blur if this.hunk_popover.take().is_some() => cx.notify(),
+                InputEvent::Change => {
+                    this.reset_idle(cx);
+                    this.text_changed(cx);
+                }
+                InputEvent::Focus => this.reset_idle(cx),
+                InputEvent::Blur => {
+                    // gpui-base stops the blink.
+                    this.editor_idle.update(cx, |idle, cx| idle.stop(cx));
+                    // The find bar, another tab or another window took the
+                    // focus: the popover is for the editor only (#162
+                    // review).
+                    if this.hunk_popover.take().is_some() {
+                        cx.notify();
+                    }
+                }
                 _ => {}
             }),
             // Cursor moves (status bar) and scrolls (scroll sync).
             cx.observe(&editor, |this, _, cx| {
                 this.editor_changed(cx);
                 cx.notify();
+            }),
+            // Each keystroke in the focused editor, also one that a key
+            // binding takes, as gpui-base resets the blink.
+            cx.intercept_keystrokes({
+                let editor = editor.downgrade();
+                let idle = idle.clone();
+                move |_, window, cx| {
+                    if editor
+                        .upgrade()
+                        .is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
+                    {
+                        idle.update(cx, |idle, cx| idle.reset(cx));
+                    }
+                }
+            }),
+            // An active window starts the blink of its focused editor.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active()
+                    && let Some(editor) = &this.editor
+                    && editor.focus_handle(cx).is_focused(window)
+                {
+                    this.reset_idle(cx);
+                }
             }),
         ];
         self.editor = Some(editor.clone());
@@ -2533,9 +2604,19 @@ impl DocumentView {
 
     /// The editor state changed. If it scrolled, scroll the preview.
     fn editor_changed(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = &self.editor else {
+        let Some(editor) = self.editor.clone() else {
             return;
         };
+        // A cursor move (keys, a menu command, a click) starts the blink
+        // again, also when no key or click shows it to us.
+        let selection = {
+            let editor = editor.read(cx);
+            (editor.cursor(), editor.selected_range())
+        };
+        if selection != self.editor_selection {
+            self.editor_selection = selection;
+            self.reset_idle(cx);
+        }
         // The popover stands at the place of the click: a scroll closes it.
         if self
             .hunk_popover
@@ -2859,6 +2940,9 @@ impl DocumentView {
                     .min_h_0()
                     // Before the editor: a click on a git mark (G-14).
                     .capture_any_mouse_down(cx.listener(Self::gutter_mouse_down))
+                    // A click in the editor starts the blink again, also
+                    // when the cursor does not move.
+                    .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.reset_idle(cx)))
                     .child(
                         self.hidden_until_placed(
                             // No input box look (fill, border, corners): the pane is
@@ -3011,7 +3095,7 @@ impl DocumentView {
                         && !this.focus_handle.contains_focused(window, cx)
                         && let Some(editor) = &this.editor
                     {
-                        editor.update(cx, |editor, cx| editor.focus(window, cx));
+                        this.focus_editor(editor, window, cx);
                     }
                 }),
             )

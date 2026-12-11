@@ -9,7 +9,7 @@ use std::{
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, PathPromptOptions, PromptLevel,
     Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
-    component::{Theme, TitleBar, input::CursorBlink},
+    component::{Theme, TitleBar},
     point, px, size,
 };
 use sprig_ui::{
@@ -38,10 +38,6 @@ pub const MIN_WINDOW_SIZE: (f32, f32) = (layout::MIN_WINDOW_WIDTH, layout::MIN_W
 /// A new window opens this far right and down from the active window
 /// (points), so that it does not hide that window fully.
 const CASCADE_OFFSET: f32 = 24.;
-
-/// Stop the cursor blink after this time without input (C-12, P-8). The
-/// blink is the only timer in `Input` that redraws while the app is idle.
-const CURSOR_BLINK_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Paths of the files that the app reads and opens. Tests use a temporary
 /// folder, so that they do not read the settings of the user.
@@ -98,8 +94,9 @@ pub fn init_with(paths: AppPaths, cx: &mut App) {
     sprig_ui::code::init();
     // Bracket pairs and indent of the Markdown editor (E-7).
     sprig_ui::editor_commands::init(cx);
-    Theme::global_mut(cx).cursor_blink =
-        CursorBlink::default().with_idle_timeout(CURSOR_BLINK_IDLE_TIMEOUT);
+    // The blink stops after a time with no input (C-12, P-8); the "Idle"
+    // notice of the status bar uses the same policy (#174).
+    Theme::global_mut(cx).cursor_blink = sprig_ui::idle::cursor_blink();
     // Applies the fonts of the settings to the theme (and syncs it).
     SettingsStore::init(paths.settings.clone(), cx);
     // Needs the settings (`appearance`); re-applies the fonts.
@@ -806,8 +803,9 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use gpui::TestAppContext;
+    use gpui_kit::component::input::CursorBlink;
     use gpui_kit::{AnyWindowHandle, Entity, px, size};
-    use sprig_ui::{WorkspaceView, actions::OpenFolder};
+    use sprig_ui::{WorkspaceView, actions::OpenFolder, idle::CURSOR_BLINK_IDLE_TIMEOUT};
 
     use super::*;
 

@@ -7,10 +7,11 @@ use std::{
 };
 
 use gpui::{
-    App, AppContext as _, Context, ElementId, Entity, ExternalPaths, FocusHandle, Focusable as _,
-    Global, InteractiveElement as _, IntoElement, ParentElement as _, PromptButton, PromptLevel,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, WeakEntity, Window, WindowId, deferred, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Div, ElementId, Entity, ExternalPaths, FocusHandle,
+    Focusable as _, Global, InteractiveElement as _, IntoElement, ParentElement as _, PromptButton,
+    PromptLevel, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, WeakEntity, Window, WindowId, deferred, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _, TitleBar,
@@ -54,6 +55,7 @@ use crate::{
     git_panel::{GitPanel, GitPanelEvent},
     git_remote::RemoteKind,
     git_store::{GitGroup, GitStore, GitStoreEvent, branch_name_text, branch_status_text},
+    idle::CURSOR_BLINK_IDLE_TIMEOUT,
     layout,
     preview::PreviewView,
     quick_open::{FileIndexModel, QuickOpenEvent, QuickOpenView},
@@ -2542,10 +2544,7 @@ impl WorkspaceView {
             .collect();
         let tooltip: SharedString = strings::session_files_missing_tooltip(&paths).into();
         Some(
-            div()
-                .id("session-notice")
-                .debug_selector(|| "session-notice".into())
-                .text_color(cx.theme().warning)
+            status_warning("session-notice", cx)
                 .cursor_pointer()
                 .child(notice)
                 .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
@@ -3169,16 +3168,11 @@ impl WorkspaceView {
 
     fn render_settings_status(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let problem = SettingsStore::global(cx).problem()?;
-        let theme = cx.theme();
-        let color = match problem {
-            SettingsProblem::Error(_) => theme.danger,
-            SettingsProblem::Warnings(_) => theme.warning,
-        };
+        let error = matches!(problem, SettingsProblem::Error(_));
         Some(
-            div()
-                .id("settings-status")
-                .debug_selector(|| "settings-status".into())
-                .text_color(color)
+            status_warning("settings-status", cx)
+                // An error, not a warning.
+                .when(error, |item| item.text_color(cx.theme().danger))
                 .cursor_pointer()
                 .child(problem.message())
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
@@ -3235,7 +3229,12 @@ impl WorkspaceView {
 
     /// The status bar for the active tab (PRD §6): view mode, cursor, word
     /// count, unsaved state; line endings and encoding on the right.
-    fn render_status_bar(&self, status: StatusValues, cx: &Context<Self>) -> impl IntoElement {
+    fn render_status_bar(
+        &self,
+        status: StatusValues,
+        idle: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
         let StatusValues {
             mode,
@@ -3287,35 +3286,22 @@ impl WorkspaceView {
                         )
                     })
                     .when(dirty, |bar| {
-                        bar.child(
-                            div()
-                                .id("unsaved")
-                                .debug_selector(|| "unsaved".into())
-                                // A warning, as the settings warnings.
-                                .text_color(theme.warning)
-                                .child(strings::UNSAVED_CHANGES),
-                        )
+                        bar.child(status_warning("unsaved", cx).child(strings::UNSAVED_CHANGES))
                     })
+                    // Edits do not work: a warning too (#174 OQ-1).
                     .when(read_only, |bar| {
-                        bar.child(
-                            div()
-                                .id("read-only")
-                                .debug_selector(|| "read-only".into())
-                                .child(strings::READ_ONLY),
-                        )
+                        bar.child(status_warning("read-only", cx).child(strings::READ_ONLY))
                     })
                     .when_some(large_file, |bar, notice| {
-                        bar.child(
-                            div()
-                                .id("large-file")
-                                .debug_selector(|| "large-file".into())
-                                .child(notice),
-                        )
+                        bar.child(status_warning("large-file", cx).child(notice))
                     }),
             )
             .right(
                 h_flex()
                     .gap(px(layout::STATUS_ITEM_GAP))
+                    // About the app, not the document: first on the right
+                    // (#174 OQ-3).
+                    .when(idle, |bar| bar.child(render_idle(cx)))
                     .children(self.render_session_notice(cx))
                     .children(self.render_settings_status(cx))
                     .when_some(language, |bar, language| {
@@ -3336,10 +3322,40 @@ impl WorkspaceView {
             )
     }
 
+    /// Whether the status bar shows "Idle": the editor of the active tab
+    /// has stopped its cursor blink (P-8, #174).
+    fn editor_idle(&self, window: &Window, cx: &App) -> bool {
+        self.active_diff.is_none()
+            && self
+                .active_document
+                .as_ref()
+                .is_some_and(|document| document.read(cx).editor_idle(window, cx))
+    }
+
     /// The frame rate counter, last on the right (#140, TDD §11.3).
     fn render_frame_rate(&self, cx: &App) -> Option<impl IntoElement> {
         Some(frame_rate::counter(self.frame_rate()?, cx))
     }
+}
+
+/// A status bar item in the theme `warning` color: each warning notice
+/// uses this, so that a new one has the same color (#174). `id` is also
+/// its debug selector, for tests.
+fn status_warning(id: &'static str, cx: &App) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .text_color(cx.theme().warning)
+}
+
+/// "Idle": the cursor of the editor stopped blinking to save power (P-8,
+/// #174 OQ-4).
+fn render_idle(cx: &App) -> impl IntoElement {
+    let tooltip: SharedString =
+        strings::status_idle_tooltip(CURSOR_BLINK_IDLE_TIMEOUT.as_secs()).into();
+    status_warning("status-idle", cx)
+        .child(strings::STATUS_IDLE)
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
 }
 
 /// The name of a workspace, as the title bar and the window title show it:
@@ -3550,7 +3566,7 @@ impl Render for WorkspaceView {
                     })
                     .child(self.render_content(cx)),
             )
-            .child(self.render_status_bar(status, cx))
+            .child(self.render_status_bar(status, self.editor_idle(window, cx), cx))
             .when_some(self.quick_open.clone(), |this, panel| {
                 this.child(self.render_overlay("quick-open-backdrop", panel, cx))
             })
@@ -3717,4 +3733,21 @@ fn mode_button(
         (false, _) => element.tooltip(name),
     };
     div().debug_selector(move || id.into()).child(element)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Styled as _, TestAppContext};
+    use gpui_component::ActiveTheme as _;
+
+    use super::status_warning;
+
+    #[gpui::test]
+    fn a_status_warning_has_the_warning_color(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let mut item = status_warning("large-file", cx);
+            assert_eq!(item.style().text.color, Some(cx.theme().warning));
+        });
+    }
 }

@@ -2634,6 +2634,23 @@ submodule state.
   `CursorBlink::default().with_idle_timeout(5 s)` (C-12): idle CPU then
   0.01%, 0 frames/s, in all cases (focused, unfocused, not active,
   hidden, minimized, blurred backdrop).
+- "Idle" notice (#174, `sprig-ui/src/idle.rs`): while the cursor of the
+  editor does not blink, the status bar shows "Idle" (first on the right,
+  `warning` color, tooltip with the timeout), so that a stopped cursor
+  does not look like a bug. Only when the editor shows and has the focus
+  in the active window. The blink state is private in gpui-base
+  (`BlinkCursor` is `pub(crate)`), so `EditorIdle` keeps a copy: it starts
+  its time again on the events that start the blink again (a keystroke in
+  the focused editor, also one that a key binding takes; a mouse-down in
+  the editor; an edit; a cursor move; the editor focus, also
+  `EditorState::focus` on a focused editor; a window activation), and it
+  stops on blur. Its time is the idle timeout of `Theme::cursor_blink`
+  (`CURSOR_BLINK_IDLE_TIMEOUT`, the same value as the blink). One timer
+  that runs once: when "Idle" shows, nothing runs (P-8).
+- Status bar warning notices ("Unsaved changes", "Read-only", the
+  large-file notice, the session notice, settings warnings) use one
+  helper, `status_warning`, for the theme `warning` color (#174). A
+  settings error uses `danger`.
 - Our own code follows the same rule: no repeating timers, event-driven
   file watcher, animations stop when done. The Search panel takes results
   every `SEARCH_RESULTS_INTERVAL` only while a search runs (§8.4).
