@@ -34,12 +34,12 @@ use sprig_workspace::{
 
 use crate::{
     actions::{
-        AbortMerge, ActivateTab, AmendLastCommit, CloseTab, Commit, CompareWithHead, CycleViewMode,
-        DiscardChanges, Fetch, Find, FindAndReplace, FindNext, FindPrevious, NewFile, NextTab,
-        OpenFolder, OpenPaths, OpenSettings, PreviousTab, Pull, Push, QuickOpen, RefreshPreview,
-        ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace, ShowGitPanel, StageFile,
-        SwapSplitSides, SwitchBranch, ToggleDiffLayout, ToggleFrameRate, ToggleScrollSync,
-        ToggleSidebar, UnstageFile, ZoomIn, ZoomOut,
+        AbortMerge, ActivateTab, AmendLastCommit, CloseAllTabs, CloseTab, Commit, CompareWithHead,
+        CycleViewMode, DiscardChanges, Fetch, Find, FindAndReplace, FindNext, FindPrevious,
+        NewFile, NextTab, OpenFolder, OpenPaths, OpenSettings, PreviousTab, Pull, Push, QuickOpen,
+        RefreshPreview, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace, ShowGitPanel,
+        StageFile, SwapSplitSides, SwitchBranch, ToggleDiffLayout, ToggleFrameRate,
+        ToggleScrollSync, ToggleSidebar, UnstageFile, ZoomIn, ZoomOut,
     },
     assets::icons,
     branch_picker::{BranchPicker, BranchPickerEvent},
@@ -1866,6 +1866,28 @@ impl WorkspaceView {
         }
     }
 
+    /// ⌥⌘W: close all tabs of the window; the window stays open. The guard
+    /// (F-6) asks about each tab with unsaved changes first. On Cancel no
+    /// tab closes. The tabs go on the ⌘⇧T stack in tab order, so ⌘⇧T opens
+    /// the last tab first.
+    fn close_all_tabs(&mut self, _: &CloseAllTabs, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<TabId> = self
+            .state(cx)
+            .map(|state| state.tabs().iter().map(|tab| tab.id).collect())
+            .unwrap_or_default();
+        let guard = self.confirm_close(ids.clone(), 0, window, cx);
+        cx.spawn(async move |this, cx| {
+            if guard.await != GuardResult::Stop {
+                let _ = this.update(cx, |this, cx| {
+                    for id in ids {
+                        this.remove_tab(id, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Close the tab `id`. For a tab with unsaved changes the guard (F-6)
     /// asks first: Save, Don't Save or Cancel.
     pub fn close_tab_id(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
@@ -3478,6 +3500,7 @@ impl Render for WorkspaceView {
                 self.active_document.is_some() || self.active_diff.is_some(),
                 |this| {
                     this.on_action(cx.listener(Self::close_tab))
+                        .on_action(cx.listener(Self::close_all_tabs))
                         .on_action(cx.listener(Self::next_tab))
                         .on_action(cx.listener(Self::previous_tab))
                         .on_action(cx.listener(Self::activate_tab))

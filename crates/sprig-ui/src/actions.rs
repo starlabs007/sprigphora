@@ -77,6 +77,9 @@ sprig_actions!(
     ToggleFrameRate,
     /// Close the active tab (⌘W, T-1).
     CloseTab,
+    /// Close all tabs of the active window (⌥⌘W, T-1). The guard (F-6)
+    /// asks about each tab with unsaved changes. The window stays open.
+    CloseAllTabs,
     /// Open the last closed tab again (⌘⇧T, T-1).
     ReopenClosedTab,
     /// Activate the next tab (⌃Tab, ⌘⇧], T-2).

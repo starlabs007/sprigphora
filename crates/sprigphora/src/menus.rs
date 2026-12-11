@@ -13,9 +13,9 @@ use gpui_kit::{App, Menu, MenuItem, OsAction, SystemMenuType};
 use sprig_ui::{
     MAX_HEADING_LEVEL, MenuChecks, RecentItems,
     actions::{
-        AbortMerge, About, AmendLastCommit, ClearRecentItems, CloseTab, CloseWindow, Commit,
-        CompareWithHead, CycleViewMode, DiscardChanges, Fetch, Find, FindAndReplace, FindNext,
-        FindPrevious, Hide, HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFile,
+        AbortMerge, About, AmendLastCommit, ClearRecentItems, CloseAllTabs, CloseTab, CloseWindow,
+        Commit, CompareWithHead, CycleViewMode, DiscardChanges, Fetch, Find, FindAndReplace,
+        FindNext, FindPrevious, Hide, HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFile,
         OpenFolder, OpenRecentFile, OpenRecentWorkspace, OpenSettings, PreviousTab, Pull, Push,
         QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, RevertHunk,
         Save, SaveAs, SearchWorkspace, SetHeading, ShowAll, ShowDefaultSettings, ShowGitPanel,
@@ -83,6 +83,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action(strings::MENU_SAVE_AS, SaveAs),
             MenuItem::separator(),
             MenuItem::action(strings::MENU_CLOSE_TAB, CloseTab),
+            MenuItem::action(strings::MENU_CLOSE_ALL_TABS, CloseAllTabs),
             MenuItem::action(strings::MENU_REOPEN_CLOSED_TAB, ReopenClosedTab),
             MenuItem::action(strings::MENU_CLOSE_WINDOW, CloseWindow),
         ]),

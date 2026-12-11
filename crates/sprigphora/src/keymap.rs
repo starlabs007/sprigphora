@@ -8,15 +8,15 @@ use gpui_kit::{App, KeyBinding};
 use sprig_ui::{
     MAX_HEADING_LEVEL, MAX_TAB_NUMBER,
     actions::{
-        ActivateTab, CloseBranchPicker, CloseFindBar, CloseQuickOpen, CloseTab, CloseWindow,
-        CollapseSelected, CycleViewMode, DiscardChanges, ExpandSelected, Find, FindAndReplace,
-        FindNext, FindPrevious, FocusSearchField, FocusSearchResults, Hide, HideOthers, InsertLink,
-        Minimize, NewFile, NextTab, OpenFile, OpenFolder, OpenSelected, OpenSettings, PreviousTab,
-        QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs,
-        SearchWorkspace, SelectNext, SelectPrevious, SetHeading, ShowGitPanel, SwapSplitSides,
-        SwitchBranch, ToggleBold, ToggleBulletList, ToggleDiffLayout, ToggleFullScreen,
-        ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote, ToggleSidebar,
-        ToggleStaged, ToggleTaskList, ZoomIn, ZoomOut,
+        ActivateTab, CloseAllTabs, CloseBranchPicker, CloseFindBar, CloseQuickOpen, CloseTab,
+        CloseWindow, CollapseSelected, CycleViewMode, DiscardChanges, ExpandSelected, Find,
+        FindAndReplace, FindNext, FindPrevious, FocusSearchField, FocusSearchResults, Hide,
+        HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFile, OpenFolder, OpenSelected,
+        OpenSettings, PreviousTab, QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab,
+        ResetZoom, Save, SaveAs, SearchWorkspace, SelectNext, SelectPrevious, SetHeading,
+        ShowGitPanel, SwapSplitSides, SwitchBranch, ToggleBold, ToggleBulletList, ToggleDiffLayout,
+        ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote,
+        ToggleSidebar, ToggleStaged, ToggleTaskList, ZoomIn, ZoomOut,
     },
     branch_picker, diff_view, file_tree, find_bar, git_panel, quick_open, search_panel,
 };
@@ -38,6 +38,8 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
         // Tabs (T-1, T-2).
         KeyBinding::new("cmd-w", CloseTab, None),
+        // ⌥⌘W is "Close All" in macOS apps.
+        KeyBinding::new("alt-cmd-w", CloseAllTabs, None),
         KeyBinding::new("cmd-shift-t", ReopenClosedTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),

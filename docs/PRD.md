@@ -418,7 +418,7 @@ Default shortcuts (draft):
 | Find next / previous | ⌘G / ⌘⇧G |
 | Git panel / Diff current file | ⌃⇧G / ⌘D |
 | Save / Save As | ⌘S / ⌘⇧S |
-| Close tab / Reopen closed tab | ⌘W / ⌘⇧T |
+| Close tab / Close all tabs / Reopen closed tab | ⌘W / ⌥⌘W / ⌘⇧T |
 | Zoom in / out / reset | ⌘+ / ⌘- / ⌘0 |
 | Settings | ⌘, |
 | Bold / Italic / Inline code / Link | ⌘⇧B / ⌘I / ⌘⇧C / ⌘K |

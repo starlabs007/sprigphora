@@ -528,6 +528,8 @@ pub fn status_idle_tooltip(seconds: u64) -> String {
 
 /// File menu: Close Tab (⌘W, T-1).
 pub const MENU_CLOSE_TAB: &str = "Close Tab";
+/// File menu: Close All Tabs (⌥⌘W, T-1).
+pub const MENU_CLOSE_ALL_TABS: &str = "Close All Tabs";
 /// File menu: Reopen Closed Tab (⌘⇧T, T-1).
 pub const MENU_REOPEN_CLOSED_TAB: &str = "Reopen Closed Tab";
 /// Window menu: Show Next Tab (T-2).
