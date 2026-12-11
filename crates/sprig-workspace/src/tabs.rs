@@ -295,12 +295,15 @@ impl WorkspaceState {
             return;
         };
         let target = match (self.switching, forward) {
-            (false, true) => self.index_of(self.recent[1]),
+            // `recent` has one id per tab; `get` only guards against a bug.
+            (false, true) => self.recent.get(1).and_then(|id| self.index_of(*id)),
             (_, true) => Some((active + 1) % count),
             (_, false) => Some((active + count - 1) % count),
         };
-        self.switching = true;
-        self.active = target;
+        if target.is_some() {
+            self.switching = true;
+            self.active = target;
+        }
     }
 
     /// A ⌃Tab or ⌃⇧Tab tap: one [`switch_tab`](Self::switch_tab) step
@@ -653,6 +656,26 @@ mod tests {
         assert!(!state.in_tab_switch());
         assert_eq!(state.active_file(), Some(Path::new("d")));
         assert_eq!(recent(&state), ["d", "a", "c", "b"]);
+    }
+
+    #[test]
+    fn a_switch_with_two_tabs_goes_back_and_forth() {
+        let mut state = state(&["a", "b"]);
+        // Held: the last used tab, then right (wrap), then left (wrap).
+        state.switch_tab(true);
+        assert_eq!(state.active_file(), Some(Path::new("a")));
+        state.switch_tab(true);
+        assert_eq!(state.active_file(), Some(Path::new("b")));
+        state.switch_tab(false);
+        assert_eq!(state.active_file(), Some(Path::new("a")));
+        state.end_tab_switch();
+        assert_eq!(recent(&state), ["a", "b"]);
+        // Taps swap the two tabs; a ⌃⇧Tab tap goes left (wrap).
+        state.tap_switch_tab(true);
+        assert_eq!(state.active_file(), Some(Path::new("b")));
+        state.tap_switch_tab(false);
+        assert_eq!(state.active_file(), Some(Path::new("a")));
+        assert_eq!(recent(&state), ["a", "b"]);
     }
 
     #[test]

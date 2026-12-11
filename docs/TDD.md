@@ -887,9 +887,10 @@ Tabs (T-1, T-2; M1-02, issue #47):
   (`window.modifiers()`) is a tap: `tap_switch_tab` ends an open switch
   (a missed release), takes one step and ends. Another activation or a
   close during a switch ends it first. Session restore does not keep the
-  order: `reset_recent` puts the active tab first, then bar order. `ClosedTabs` is the ⌘⇧T
-  stack, at most `MAX_CLOSED_TABS` (10) per window. `tab_details` gives the
-  fewest last folder names that tell tabs with the same file name apart.
+  order: `reset_recent` puts the active tab first, then bar order.
+  `ClosedTabs` is the ⌘⇧T stack, at most `MAX_CLOSED_TABS` (10) per
+  window. `tab_details` gives the fewest last folder names that tell tabs
+  with the same file name apart.
 - `WorkspaceView` keeps one `DocumentView` per `TabId`, so mode, split
   layouts, editor and scroll stay per tab (PRD §7.4). A closed tab keeps a
   `ViewState` (mode, layouts, preview `ListOffset`, editor selection and
