@@ -402,6 +402,13 @@ impl<T> ClosedTabs<T> {
         self.stack.pop_back()
     }
 
+    /// The newest closed tab for which `matches` is true, removed from the
+    /// stack (POL-07: its file opens again in another way than ⌘⇧T).
+    pub fn take_newest(&mut self, matches: impl Fn(&T) -> bool) -> Option<T> {
+        let ix = self.stack.iter().rposition(matches)?;
+        self.stack.remove(ix)
+    }
+
     /// The number of closed tabs on the stack.
     pub fn len(&self) -> usize {
         self.stack.len()
@@ -819,6 +826,18 @@ mod tests {
         assert_eq!(closed.pop(), Some(MAX_CLOSED_TABS + 1));
         let rest: Vec<_> = std::iter::from_fn(|| closed.pop()).collect();
         assert_eq!(rest.last(), Some(&2));
+    }
+
+    #[test]
+    fn take_newest_removes_only_the_newest_match() {
+        let mut closed = ClosedTabs::default();
+        for entry in [("a", 1), ("b", 2), ("a", 3), ("c", 4)] {
+            closed.push(entry);
+        }
+        assert_eq!(closed.take_newest(|(path, _)| *path == "a"), Some(("a", 3)));
+        assert_eq!(closed.take_newest(|(path, _)| *path == "x"), None);
+        let rest: Vec<_> = std::iter::from_fn(|| closed.pop()).collect();
+        assert_eq!(rest, [("c", 4), ("b", 2), ("a", 1)]);
     }
 
     #[test]

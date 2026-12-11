@@ -895,6 +895,18 @@ Tabs (T-1, T-2; M1-02, issue #47):
   layouts, editor and scroll stay per tab (PRD §7.4). A closed tab keeps a
   `ViewState` (mode, layouts, preview `ListOffset`, editor selection and
   scroll) that ⌘⇧T gives back. Untitled tabs do not go on the stack.
+- Restore view state (POL-07, #182): a closed tab's entry is a `TabSession`
+  (a document `ViewState`, or a diff target and layout). It goes on the
+  ⌘⇧T stack and in `ViewStates`: per window, the newest first, one per
+  file and diff target, at most `MAX_VIEW_STATES` (50), kept in the
+  session (`WindowSession::view_states`, also for closed workspaces). Each
+  open of a new tab (`open_tab`, `open_diff`; ⌘⇧T goes through them) takes
+  the entries of its file out of both (`ClosedTabs::take_newest`,
+  `ViewStates::take`) and, if `view.restore_view_state` is on, restores
+  the state before the load. Off: the defaults (`view.open_file_mode`,
+  `diff.layout`). A search result still goes to its match, and a heading
+  anchor wins over the kept preview scroll. Session restore at launch uses
+  the saved tabs, not this list.
 - Own tab bar (not gpui-component `TabBar`: its tabs do not shrink and have
   no tooltip). Tabs shrink from `TAB_MAX_WIDTH` to `TAB_MIN_WIDTH`, then the
   bar scrolls; the active tab is scrolled into view.
@@ -2980,7 +2992,9 @@ pub struct TokenStyle {
   active window, tabs with a file (path,
   mode, both split layouts, cursor or selection as byte
   offsets, editor scroll, preview top block and offset), the active tab,
-  the recent lists (F-7), and the state of closed workspace windows (see
+  the view states of closed tabs (`view_states`, at most
+  `MAX_VIEW_STATES`, POL-07; a value of the wrong type gives an empty
+  list), the recent lists (F-7), and the state of closed workspace windows (see
   below). Untitled tabs are not kept.
 - Read: once at start, before the first window (a small file, as the
   settings; the windows need their frames). A missing file is the first

@@ -28,6 +28,11 @@ pub const DEFAULT_OPEN_FILE_MODE: OpenFileMode = OpenFileMode::Read;
 /// preview side by side, so the user can type at once and see the preview.
 pub const DEFAULT_NEW_FILE_MODE: NewFileMode = NewFileMode::SplitVertical;
 
+/// Default of `view.restore_view_state` (POL-07, #182): a file that opens
+/// again gets back the mode, split layouts, cursor and scroll that it had
+/// when its tab closed, as in VS Code.
+pub const DEFAULT_RESTORE_VIEW_STATE: bool = true;
+
 /// Default for a file outside all open workspaces (F-1): it opens as a tab,
 /// and no folder opens for it (#57 Q1).
 pub const DEFAULT_OPEN_OUTSIDE_WORKSPACE: OpenOutsideWorkspace = OpenOutsideWorkspace::Tab;
@@ -301,7 +306,7 @@ pub struct DiffSettings {
 }
 
 /// Settings of the view of a tab.
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewSettings {
     /// The mode of a Markdown file that opens in a new tab. Open tabs keep
@@ -310,6 +315,22 @@ pub struct ViewSettings {
     pub open_file_mode: OpenFileMode,
     /// The mode of a new untitled file (⌘N).
     pub new_file_mode: NewFileMode,
+    /// A file that opens again in a window (⌘⇧T, or any other open) gets
+    /// back the view state of its closed tab: mode, split layouts, cursor
+    /// and scroll; a diff tab its layout (POL-07). Off: these opens use
+    /// [`open_file_mode`](Self::open_file_mode) and the defaults. Session
+    /// restore at launch always keeps the saved state.
+    pub restore_view_state: bool,
+}
+
+impl Default for ViewSettings {
+    fn default() -> Self {
+        Self {
+            open_file_mode: OpenFileMode::default(),
+            new_file_mode: NewFileMode::default(),
+            restore_view_state: DEFAULT_RESTORE_VIEW_STATE,
+        }
+    }
 }
 
 /// Settings of the app UI: font and title bar.

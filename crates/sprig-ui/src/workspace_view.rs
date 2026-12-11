@@ -28,8 +28,8 @@ use gpui_kit::assets::IconName;
 use sprig_git::{BranchStatus, GitBackend, GitError, Head, Refusal, RepoId, RepoOperation};
 use sprig_settings::{DiffLayout, ModeSwitch, WordCountItem};
 use sprig_workspace::{
-    ClosedTabs, DiffTarget, FsEvent, Tab, TabId, TabSession, WindowFrame, WindowSession, Workspace,
-    WorkspaceState, changed_targets, same_file, tab_bar_details,
+    ClosedTabs, DiffTarget, FsEvent, Tab, TabId, TabSession, ViewStates, WindowFrame,
+    WindowSession, Workspace, WorkspaceState, changed_targets, same_file, tab_bar_details,
 };
 
 use crate::{
@@ -46,8 +46,7 @@ use crate::{
     branch_picker::{BranchPicker, BranchPickerEvent},
     diff_view::{self, BufferText, DiffView, DiffViewEvent},
     document_view::{
-        DocumentEvent, DocumentView, MatchTarget, OtherTabCheck, ViewMode, ViewState,
-        loading_spinner,
+        DocumentEvent, DocumentView, MatchTarget, OtherTabCheck, ViewMode, loading_spinner,
     },
     file_tree::{FileTreeEvent, FileTreeView},
     find_bar::FindMemory,
@@ -125,23 +124,6 @@ impl SidebarPanel {
             SidebarPanel::Git => "panel-git",
         }
     }
-}
-
-/// A tab that the user closed, for ⌘⇧T (T-1).
-struct ClosedTab {
-    path: PathBuf,
-    kind: ClosedKind,
-}
-
-/// What a closed tab showed.
-enum ClosedKind {
-    /// A document, with its mode, split layout, cursor and scroll.
-    Document(ViewState),
-    /// A diff (G-7, G-8).
-    Diff {
-        target: DiffTarget,
-        layout: DiffLayout,
-    },
 }
 
 /// The tabs of a session restore while it checks which files exist.
@@ -233,7 +215,12 @@ pub struct WorkspaceView {
     diffs: HashMap<TabId, Entity<DiffView>>,
     /// The diff view of the active tab, if it is a diff tab.
     active_diff: Option<Entity<DiffView>>,
-    closed_tabs: ClosedTabs<ClosedTab>,
+    /// The tabs that the user closed, for ⌘⇧T (T-1): the file and its
+    /// view state (a document) or its target and layout (a diff).
+    closed_tabs: ClosedTabs<TabSession>,
+    /// The view states of the tabs that closed, for a file that opens again
+    /// (POL-07). More than the ⌘⇧T stack, and the session keeps them.
+    view_states: ViewStates,
     /// The last find query and options, shared by the find bars of all
     /// tabs (E-8, #51 Q3).
     find_memory: FindMemory,
@@ -431,6 +418,7 @@ impl WorkspaceView {
             diffs: HashMap::new(),
             active_diff: None,
             closed_tabs: ClosedTabs::default(),
+            view_states: ViewStates::default(),
             find_memory: FindMemory::default(),
             tab_scroll: ScrollHandle::new(),
             guarding: false,
@@ -1532,30 +1520,59 @@ impl WorkspaceView {
     /// file opens in a new tab after the active tab (T-1). The file loads
     /// on the background executor; it is only read (F-11).
     pub fn open_file(&mut self, path: PathBuf, anchor: Option<String>, cx: &mut Context<Self>) {
-        self.open_tab(path, anchor, cx);
+        self.open_tab(path, anchor, false, cx);
     }
 
     /// [`Self::open_file`]; the tab of the file, if there is a workspace
-    /// state.
+    /// state. `focus` focuses the tab. A new tab of a file that closed in
+    /// this window gets back its view state (POL-07).
     fn open_tab(
         &mut self,
         path: PathBuf,
         anchor: Option<String>,
+        focus: bool,
         cx: &mut Context<Self>,
     ) -> Option<TabId> {
         let (id, new) = self.update_state(cx, |state| state.open_file(path.clone()))?;
         RecentItems::add_file(&path, cx);
         if new {
+            let view = self.take_view_state(&path, None, cx);
             let document = self.make_document(id, cx);
-            document.update(cx, |document, cx| document.open_file(path, anchor, cx));
+            document.update(cx, |document, cx| {
+                if let Some(view) = view {
+                    document.restore_view(session::view_state(&view), cx);
+                }
+                document.open_file(path, anchor, cx);
+            });
         } else if let Some(anchor) = anchor
             && let Some(document) = self.documents.get(&id)
         {
             let preview = document.read(cx).preview().clone();
             preview.update(cx, |preview, cx| preview.scroll_to_anchor(&anchor, cx));
         }
-        self.tab_changed(false, cx);
+        self.tab_changed(focus, cx);
         Some(id)
+    }
+
+    /// The view state for a new tab of the file at `path` (POL-07): of its
+    /// document tab if `target` is `None`, else of its diff tab with
+    /// `target`. Its entries leave the ⌘⇧T stack and the kept view states
+    /// (#182 OQ-2), also when `view.restore_view_state` is off: then the
+    /// tab opens as a new tab does, and this gives `None`.
+    fn take_view_state(
+        &mut self,
+        path: &Path,
+        target: Option<DiffTarget>,
+        cx: &App,
+    ) -> Option<TabSession> {
+        let closed = self.closed_tabs.take_newest(|tab| tab.is_for(path, target));
+        let kept = self.view_states.take(path, target);
+        // The kept entry is the newest: each close replaces it, while the
+        // stack can hold an older close of the same file (two tabs of one
+        // file). The stack holds fewer entries than the kept states, so an
+        // entry on it is also kept, unless an open took it.
+        kept.or(closed)
+            .filter(|_| SettingsStore::global(cx).settings().view.restore_view_state)
     }
 
     /// Open the file at `path` as [`Self::open_file`] does, and go to the
@@ -1565,7 +1582,7 @@ impl WorkspaceView {
     /// (#107 Q1).
     pub fn open_at_match(&mut self, path: PathBuf, target: MatchTarget, cx: &mut Context<Self>) {
         let Some(document) = self
-            .open_tab(path, None, cx)
+            .open_tab(path, None, false, cx)
             .and_then(|id| self.documents.get(&id).cloned())
         else {
             return;
@@ -1579,27 +1596,23 @@ impl WorkspaceView {
 
     /// Open the diff of the file at `path` with `target` (G-7, G-8). If a
     /// tab shows it, that tab becomes active; else a diff tab opens after
-    /// the active tab, in the `diff.layout` layout. The versions are only
-    /// read (F-11).
+    /// the active tab, in the `diff.layout` layout, or in the layout of
+    /// its closed tab in this window (POL-07). The versions are only read
+    /// (F-11).
     pub fn open_diff(
         &mut self,
         path: PathBuf,
         target: DiffTarget,
         cx: &mut Context<Self>,
     ) -> Option<TabId> {
-        let layout = SettingsStore::global(cx).settings().diff.layout;
-        self.open_diff_with(path, target, layout, cx)
-    }
-
-    fn open_diff_with(
-        &mut self,
-        path: PathBuf,
-        target: DiffTarget,
-        layout: DiffLayout,
-        cx: &mut Context<Self>,
-    ) -> Option<TabId> {
         let (id, new) = self.update_state(cx, |state| state.open_diff(path.clone(), target))?;
         if new {
+            let layout = self
+                .take_view_state(&path, Some(target), cx)
+                .and_then(|tab| tab.diff)
+                .map_or(SettingsStore::global(cx).settings().diff.layout, |diff| {
+                    session::diff_layout(diff.layout)
+                });
             self.make_diff(id, path, target, layout, cx);
         }
         self.tab_changed(true, cx);
@@ -2089,32 +2102,22 @@ impl WorkspaceView {
     /// [`Self::close_tab_now`] with no [`Self::tab_changed`]: the caller
     /// calls it. Returns `true` if the tab `id` was there and is closed.
     fn drop_tab(&mut self, id: TabId, remember: bool, cx: &mut Context<Self>) -> bool {
-        if let Some(diff) = self.diffs.remove(&id) {
-            let diff = diff.read(cx);
-            if remember && diff.target().in_session() {
-                self.closed_tabs.push(ClosedTab {
-                    path: diff.path().to_path_buf(),
-                    kind: ClosedKind::Diff {
-                        target: diff.target(),
-                        layout: diff.layout(),
-                    },
-                });
-            }
+        // The entry of the tab, while its view is there. The path is the
+        // one of the tab state: the document may still be loading. A
+        // Compare tab (F-5) has none.
+        let closed = self
+            .state(cx)
+            .and_then(|state| state.tabs().iter().find(|tab| tab.id == id))
+            .filter(|_| remember)
+            .and_then(|tab| self.tab_session(tab, cx));
+        if self.diffs.remove(&id).is_some() {
             self.update_state(cx, |state| state.close(id));
+            self.remember_closed(closed);
             return true;
         }
         let Some(document) = self.documents.get(&id).cloned() else {
             return false;
         };
-        // The path of the tab state: the document may still be loading.
-        let path = self
-            .state(cx)
-            .and_then(|state| state.tabs().iter().find(|tab| tab.id == id))
-            .and_then(|tab| tab.path.clone());
-        let closed = path.map(|path| ClosedTab {
-            path,
-            kind: ClosedKind::Document(document.read(cx).view_state(cx)),
-        });
         // The tab's unsaved text goes: the file has its disk text again.
         if document.read(cx).is_dirty() {
             self.search_text_changed(&document, cx);
@@ -2126,38 +2129,49 @@ impl WorkspaceView {
         if dirty {
             self.document_text_changed(&document, cx);
         }
-        if let Some(closed) = closed.filter(|_| remember) {
-            self.closed_tabs.push(closed);
-        }
+        self.remember_closed(closed);
         true
     }
 
-    /// ⌘⇧T: open the last closed tab again, with its mode, split layout,
-    /// cursor and scroll.
+    /// Put the entry of a closed tab on the ⌘⇧T stack and in the kept view
+    /// states (POL-07).
+    fn remember_closed(&mut self, closed: Option<TabSession>) {
+        if let Some(closed) = closed {
+            self.view_states.remember(closed.clone());
+            self.closed_tabs.push(closed);
+        }
+    }
+
+    /// ⌘⇧T: open the last closed tab again. With `view.restore_view_state`
+    /// on, it gets back its mode, split layout, cursor and scroll, or its
+    /// diff layout; off, it opens as a new tab does (#182 OQ-1).
     fn reopen_closed_tab(&mut self, _: &ReopenClosedTab, _: &mut Window, cx: &mut Context<Self>) {
         let Some(closed) = self.closed_tabs.pop() else {
             return;
         };
-        let view = match closed.kind {
-            ClosedKind::Diff { target, layout } => {
-                self.open_diff_with(closed.path, target, layout, cx);
-                return;
-            }
-            ClosedKind::Document(view) => view,
-        };
-        let path = closed.path.clone();
-        let Some((id, new)) = self.update_state(cx, |state| state.open_file(path)) else {
-            return;
-        };
-        RecentItems::add_file(&closed.path, cx);
-        if new {
-            let document = self.make_document(id, cx);
-            document.update(cx, |document, cx| {
-                document.restore_view(view, cx);
-                document.open_file(closed.path, None, cx);
-            });
+        let (path, target) = (closed.path.clone(), closed.diff.map(|diff| diff.target));
+        // A tab that shows the file already (it got the path by Save As)
+        // only becomes active: the entry is used up, and the kept state of
+        // the same close goes too (#182 OQ-2).
+        let open = self.state(cx).is_some_and(|state| match target {
+            Some(target) => state.find_diff(&path, target).is_some(),
+            None => state.find_path(&path).is_some(),
+        });
+        if open {
+            self.view_states.take(&path, target);
+        } else {
+            // The open takes the view state from the kept states. It
+            // replaces the entry of the same close there.
+            self.view_states.remember(closed);
         }
-        self.tab_changed(true, cx);
+        match target {
+            Some(target) => {
+                self.open_diff(path, target, cx);
+            }
+            None => {
+                self.open_tab(path, None, true, cx);
+            }
+        }
     }
 
     fn next_tab(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
@@ -2492,6 +2506,7 @@ impl WorkspaceView {
                 .map(|panel| panel.read(cx).session())
                 .unwrap_or_default(),
             git: self.git_panel.read(cx).session(cx),
+            view_states: self.view_states.clone(),
         }
     }
 
@@ -2540,8 +2555,10 @@ impl WorkspaceView {
             tree,
             search,
             git,
+            view_states,
             ..
         } = session;
+        self.view_states = view_states;
         self.git_panel
             .update(cx, |panel, cx| panel.restore(git, cx));
         if let Some(file_tree) = &self.file_tree {

@@ -223,7 +223,7 @@ ready as soon as possible.
 
 | ID | Requirement | P |
 | --- | --- | --- |
-| T-1 | Open each document in a tab. Show a dirty dot. Close (⌘W), reopen closed (⌘⇧T). | P0 |
+| T-1 | Open each document in a tab. Show a dirty dot. Close (⌘W), reopen closed (⌘⇧T). A file that closed in the window and opens again (⌘⇧T, the file tree, Quick Open, ⌘O, a search result, a link, Open Recent) gets back its view state: mode, split layouts, cursor and scroll; a diff tab its layout. The window keeps the last 50 of these states, also after a restart (session). Setting `view.restore_view_state` (default on); off, these opens are as for a new tab (POL-07). | P0 |
 | T-2 | Next/previous tab in bar order (⌘⇧[ / ⌘⇧]), go to tab 1–9 (⌘1–⌘9). ⌃Tab (POL-05): a tap goes to the last used tab, so taps swap the last two tabs. With ⌃ held, the first Tab goes to the last used tab and each next Tab to the tab on the right. ⌃⇧Tab goes to the tab on the left (tap or held). Both wrap around. After ⌃ is released, the tab where the switch started is the last used tab. No switcher panel. The last-used order is per window and not saved with the session. | P0 |
 | T-3 | Reorder tabs with drag. Pin a tab. | v1.1 |
 | T-4 | Preview tab: a single click in the tree opens a temporary tab; edit or double click keeps it. | v1.1 |
@@ -245,7 +245,10 @@ shows, or it is disabled. A file opens in a new tab in the default mode of
 opened files, and a new file (⌘N) in the default mode of new files, which
 shows the editor (K-2, settings `view.open_file_mode` and
 `view.new_file_mode`), except files that open in Source mode (F-3, P-3).
-A reopened or restored tab keeps its own mode (T-1, F-9). For example,
+A reopened or restored tab keeps its own mode (T-1, F-9). A reopened tab
+is a file that closed in the window and opens again, in any way; with the
+setting `view.restore_view_state` off, it opens as a new tab does. A tab
+restored at launch always keeps its mode. For example,
 find (E-8) works in the preview in Read mode, and in the editor in a split
 mode, where the preview marks the matches too.
 
