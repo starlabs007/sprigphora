@@ -1,10 +1,11 @@
 //! File state on disk and the atomic write (TDD §5.2, §5.4 steps 2 and 4).
 
 use std::{
-    fs::{self, File, OpenOptions, Permissions},
+    ffi::OsStr,
+    fs::{self, File, Metadata, OpenOptions, Permissions},
     hash::{BuildHasher as _, Hasher as _, RandomState},
     io::{self, Write as _},
-    os::unix::fs::OpenOptionsExt as _,
+    os::unix::{ffi::OsStrExt as _, fs::OpenOptionsExt as _},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::SystemTime,
@@ -133,18 +134,32 @@ const TEMP_MARK: &str = ".sprig-";
 const TEMP_RANDOM_DIGITS: usize = 16;
 
 /// Write `bytes` to `path` atomically (TDD §5.4 step 4): a temp file in the
-/// same folder (`.<name>.sprig-<random>`), `write_all`, `sync_all`, the file
-/// mode of the old file, then `rename` over it. If `path` is a symlink, the
+/// same folder (`.<name>.sprig-<random>`), `write_all`, the metadata of the
+/// source file, `sync_all`, then `rename` over it. If `path` is a symlink, the
 /// write goes to its target, so the link stays. On an error the temp file
 /// is removed and the old file does not change.
 ///
-/// Known limit: the rename breaks hard links, and extended attributes are
-/// not kept (README).
+/// `metadata_from` is the source file: the file that the document was
+/// opened from (#194 OQ-2). For Save it is `path`. For Save As it is the
+/// old path of the document, so the new file is a copy of it, the same as a
+/// Finder copy. It is `None` for an untitled document. The new file gets the
+/// file mode, the extended attributes and the creation date of the source.
+/// With no source (or if it is gone), the file mode comes from the file at
+/// `path` if there is one, and nothing else is copied. A metadata copy that
+/// fails is a warning in the log, not an error (#194 OQ-1): the text is
+/// written.
+///
+/// Known limit: the rename breaks hard links, and ACLs are not kept
+/// (README).
 ///
 /// Returns the new state of the file. Blocks on file I/O.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<DiskState> {
+pub fn write_atomic(
+    path: &Path,
+    bytes: &[u8],
+    metadata_from: Option<&Path>,
+) -> io::Result<DiskState> {
     let target = resolve_symlinks(path)?;
-    let permissions = match fs::metadata(&target) {
+    let old_permissions = match fs::metadata(&target) {
         Ok(metadata) => {
             // The rename needs only the folder, so check that we may write
             // the file itself. This open does not change it.
@@ -154,8 +169,15 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<DiskState> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => return Err(err),
     };
+    let source = metadata_from.and_then(Source::open);
+    let permissions = source
+        .as_ref()
+        .map(|source| source.metadata.permissions())
+        .or(old_permissions);
     let (temp_path, file) = create_temp(&target)?;
-    match write_temp(file, bytes, permissions).and_then(|()| fs::rename(&temp_path, &target)) {
+    match write_temp(file, bytes, permissions, source.as_ref())
+        .and_then(|()| fs::rename(&temp_path, &target))
+    {
         Ok(()) => DiskState::of(&target, bytes),
         Err(err) => {
             let _ = fs::remove_file(&temp_path);
@@ -164,13 +186,129 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<DiskState> {
     }
 }
 
-fn write_temp(mut file: File, bytes: &[u8], permissions: Option<Permissions>) -> io::Result<()> {
+/// The source file of the metadata of a save (see [`write_atomic`]).
+struct Source {
+    file: File,
+    metadata: Metadata,
+}
+
+impl Source {
+    /// Open the source file. `None` if it is gone or is not a file, or
+    /// (with a warning) if it cannot be read.
+    fn open(path: &Path) -> Option<Self> {
+        // Check the type first: an open of a FIFO blocks.
+        let opened = fs::metadata(path).and_then(|metadata| {
+            if !metadata.is_file() {
+                return Ok(None);
+            }
+            let file = File::open(path)?;
+            let metadata = file.metadata()?;
+            Ok(Some(Self { file, metadata }))
+        });
+        match opened {
+            Ok(source) => source,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    %err,
+                    "save: cannot read the source file, so its metadata is not copied"
+                );
+                None
+            }
+        }
+    }
+}
+
+fn write_temp(
+    mut file: File,
+    bytes: &[u8],
+    permissions: Option<Permissions>,
+    source: Option<&Source>,
+) -> io::Result<()> {
     file.write_all(bytes)?;
+    // Copy the metadata before the mode: a read-only mode stops the write of
+    // extended attributes.
+    if let Some(source) = source {
+        copy_xattrs(&source.file, &file);
+        copy_created(&source.metadata, &file);
+    }
     if let Some(permissions) = permissions {
         file.set_permissions(permissions)?;
     }
     file.sync_all()
 }
+
+/// Copy all extended attributes (Finder tags and comments, `FinderInfo`,
+/// quarantine, the attributes of other apps) from `from` to `to`. A failure
+/// is a warning; the other attributes are still copied. ACLs are not
+/// extended attributes on macOS, so they are not copied (#194 OQ-3).
+fn copy_xattrs(from: &File, to: &File) {
+    let names = match xattr_names(from) {
+        Ok(names) => names,
+        Err(err) => {
+            tracing::warn!(%err, "save: cannot list the extended attributes of the source file");
+            return;
+        }
+    };
+    for name in names {
+        if let Err(err) = copy_xattr(from, to, OsStr::from_bytes(&name)) {
+            tracing::warn!(
+                name = %String::from_utf8_lossy(&name),
+                %err,
+                "save: cannot copy an extended attribute"
+            );
+        }
+    }
+}
+
+/// The names of the extended attributes of `file`.
+fn xattr_names(file: &File) -> io::Result<Vec<Vec<u8>>> {
+    let len = rustix::fs::flistxattr_query(file)?;
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let mut list = vec![0; len];
+    let len = rustix::fs::flistxattr(file, &mut list)?;
+    list.truncate(len);
+    // The list is names that each end with a NUL byte.
+    Ok(list
+        .split(|&byte| byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect())
+}
+
+fn copy_xattr(from: &File, to: &File, name: &OsStr) -> io::Result<()> {
+    let len = rustix::fs::fgetxattr_query(from, name)?;
+    let mut value = vec![0; len];
+    // A size of 0 is a size query, so read only a value that is not empty.
+    if len > 0 {
+        let len = rustix::fs::fgetxattr(from, name, &mut value)?;
+        value.truncate(len);
+    }
+    rustix::fs::fsetxattr(to, name, &value, rustix::fs::XattrFlags::empty())?;
+    Ok(())
+}
+
+/// Copy the creation date. The modification time stays the time of the
+/// save.
+#[cfg(target_os = "macos")]
+fn copy_created(from: &Metadata, to: &File) {
+    use std::{fs::FileTimes, os::macos::fs::FileTimesExt as _};
+
+    let result = from
+        .created()
+        .and_then(|created| to.set_times(FileTimes::new().set_created(created)));
+    if let Err(err) = result {
+        tracing::warn!(%err, "save: cannot copy the creation date of the source file");
+    }
+}
+
+/// Other systems: no creation date to set. The app ships for macOS only;
+/// CI also builds on Linux (TDD §4).
+#[cfg(not(target_os = "macos"))]
+fn copy_created(_from: &Metadata, _to: &File) {}
 
 /// Follow symlinks until the path is not a link.
 fn resolve_symlinks(path: &Path) -> io::Result<PathBuf> {
@@ -233,6 +371,52 @@ fn random() -> u64 {
     hasher.finish()
 }
 
+/// Extended attributes and creation dates in tests (`disk.rs` and
+/// `document.rs`).
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) mod test_metadata {
+    use std::{
+        fs::{File, FileTimes},
+        os::macos::fs::FileTimesExt as _,
+        path::Path,
+        time::{Duration, SystemTime},
+    };
+
+    /// A creation date long before the test runs.
+    pub(crate) fn old_date() -> SystemTime {
+        // A literal: any date well in the past.
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)
+    }
+
+    /// A Finder tags value: binary, with NUL bytes in it.
+    pub(crate) const TAGS_NAME: &str = "com.apple.metadata:_kMDItemUserTags";
+
+    pub(crate) fn set_xattr(path: &Path, name: &str, value: &[u8]) {
+        let file = File::open(path).unwrap();
+        rustix::fs::fsetxattr(&file, name, value, rustix::fs::XattrFlags::empty()).unwrap();
+    }
+
+    pub(crate) fn xattr(path: &Path, name: &str) -> Option<Vec<u8>> {
+        let file = File::open(path).unwrap();
+        let len = rustix::fs::fgetxattr_query(&file, name).ok()?;
+        let mut value = vec![0; len];
+        if len > 0 {
+            let len = rustix::fs::fgetxattr(&file, name, &mut value).unwrap();
+            value.truncate(len);
+        }
+        Some(value)
+    }
+
+    pub(crate) fn set_created(path: &Path, date: SystemTime) {
+        let file = File::options().write(true).open(path).unwrap();
+        file.set_times(FileTimes::new().set_created(date)).unwrap();
+    }
+
+    pub(crate) fn created(path: &Path) -> SystemTime {
+        std::fs::metadata(path).unwrap().created().unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -255,7 +439,7 @@ mod tests {
         fs::write(&path, b"old").unwrap();
         fs::set_permissions(&path, Permissions::from_mode(0o640)).unwrap();
 
-        let state = write_atomic(&path, b"new text").unwrap();
+        let state = write_atomic(&path, b"new text", Some(&path)).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new text");
         let metadata = fs::metadata(&path).unwrap();
         assert_eq!(metadata.permissions().mode() & 0o777, 0o640);
@@ -267,7 +451,7 @@ mod tests {
     fn write_makes_a_new_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new.md");
-        write_atomic(&path, b"x").unwrap();
+        write_atomic(&path, b"x", None).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"x");
         // The umask applies, but the owner can always read and write.
         let mode = fs::metadata(&path).unwrap().permissions().mode();
@@ -286,7 +470,7 @@ mod tests {
         let link2 = dir.path().join("link2.md");
         symlink(&link, &link2).unwrap();
 
-        write_atomic(&link2, b"new").unwrap();
+        write_atomic(&link2, b"new", Some(&link2)).unwrap();
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         assert!(fs::symlink_metadata(&link2).unwrap().is_symlink());
         assert_eq!(fs::read(&target).unwrap(), b"new");
@@ -301,7 +485,7 @@ mod tests {
         fs::create_dir(&path).unwrap();
         fs::write(path.join("inside"), b"x").unwrap();
 
-        assert!(write_atomic(&path, b"text").is_err());
+        assert!(write_atomic(&path, b"text", Some(&path)).is_err());
         assert_eq!(files_in(dir.path()), ["folder.md"]);
     }
 
@@ -309,7 +493,7 @@ mod tests {
     fn write_to_a_missing_folder_fails() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gone/a.md");
-        let err = write_atomic(&path, b"x").unwrap_err();
+        let err = write_atomic(&path, b"x", None).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 
@@ -317,7 +501,7 @@ mod tests {
     fn check_disk_finds_changes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.md");
-        let state = write_atomic(&path, b"one").unwrap();
+        let state = write_atomic(&path, b"one", None).unwrap();
         assert_eq!(
             check_disk(&path, Some(&state)).unwrap(),
             DiskCheck::Unchanged
@@ -351,7 +535,7 @@ mod tests {
     fn disk_change_for_the_watcher() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.md");
-        let state = write_atomic(&path, b"one").unwrap();
+        let state = write_atomic(&path, b"one", None).unwrap();
         assert_eq!(disk_change(&path, &state).unwrap(), DiskChange::Same);
 
         let later = state.mtime + std::time::Duration::from_secs(5);
@@ -370,5 +554,114 @@ mod tests {
 
         fs::remove_file(&path).unwrap();
         assert_eq!(disk_change(&path, &state).unwrap(), DiskChange::Missing);
+    }
+
+    #[cfg(target_os = "macos")]
+    mod metadata {
+        use super::super::test_metadata::*;
+        use super::*;
+
+        const TAGS: &[u8] = b"bplist00\xa1\x01UGreen\n2\0\x01";
+        const NOTE_NAME: &str = "org.example.note";
+
+        #[test]
+        fn save_keeps_xattrs_and_the_creation_date() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("a.md");
+            fs::write(&path, b"old").unwrap();
+            set_xattr(&path, TAGS_NAME, TAGS);
+            set_xattr(&path, NOTE_NAME, b"");
+            set_created(&path, old_date());
+
+            write_atomic(&path, b"new", Some(&path)).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"new");
+            assert_eq!(xattr(&path, TAGS_NAME).as_deref(), Some(TAGS));
+            assert_eq!(xattr(&path, NOTE_NAME).as_deref(), Some(&b""[..]));
+            assert_eq!(created(&path), old_date());
+            let modified = fs::metadata(&path).unwrap().modified().unwrap();
+            assert!(modified > old_date());
+            assert_eq!(files_in(dir.path()), ["a.md"]);
+        }
+
+        #[test]
+        fn save_through_a_symlink_keeps_the_xattrs_of_the_target() {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("doc.md");
+            fs::write(&target, b"old").unwrap();
+            set_xattr(&target, TAGS_NAME, TAGS);
+            let link = dir.path().join("link.md");
+            symlink("doc.md", &link).unwrap();
+
+            write_atomic(&link, b"new", Some(&link)).unwrap();
+            assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+            assert_eq!(xattr(&target, TAGS_NAME).as_deref(), Some(TAGS));
+        }
+
+        #[test]
+        fn save_as_copies_the_metadata_of_the_source() {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("a.md");
+            fs::write(&source, b"a").unwrap();
+            set_xattr(&source, TAGS_NAME, TAGS);
+            set_created(&source, old_date());
+            fs::set_permissions(&source, Permissions::from_mode(0o640)).unwrap();
+            let other = dir.path().join("b.md");
+            fs::write(&other, b"b").unwrap();
+            set_xattr(&other, TAGS_NAME, b"tags of b");
+            set_xattr(&other, NOTE_NAME, b"note of b");
+            fs::set_permissions(&other, Permissions::from_mode(0o600)).unwrap();
+
+            write_atomic(&other, b"a", Some(&source)).unwrap();
+            assert_eq!(xattr(&other, TAGS_NAME).as_deref(), Some(TAGS));
+            assert_eq!(xattr(&other, NOTE_NAME), None);
+            assert_eq!(created(&other), old_date());
+            let mode = fs::metadata(&other).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o640);
+            // The source does not change.
+            assert_eq!(fs::read(&source).unwrap(), b"a");
+            assert_eq!(xattr(&source, TAGS_NAME).as_deref(), Some(TAGS));
+        }
+
+        #[test]
+        fn a_read_only_source_still_gives_its_xattrs() {
+            let dir = tempfile::tempdir().unwrap();
+            let source = dir.path().join("a.md");
+            fs::write(&source, b"a").unwrap();
+            set_xattr(&source, TAGS_NAME, TAGS);
+            fs::set_permissions(&source, Permissions::from_mode(0o444)).unwrap();
+            let other = dir.path().join("b.md");
+
+            write_atomic(&other, b"a", Some(&source)).unwrap();
+            assert_eq!(xattr(&other, TAGS_NAME).as_deref(), Some(TAGS));
+            let mode = fs::metadata(&other).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o444);
+        }
+
+        #[test]
+        fn no_source_keeps_the_old_mode_and_copies_nothing() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("b.md");
+            fs::write(&path, b"b").unwrap();
+            set_xattr(&path, NOTE_NAME, b"note of b");
+            fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+
+            write_atomic(&path, b"new", None).unwrap();
+            assert_eq!(xattr(&path, NOTE_NAME), None);
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        #[test]
+        fn a_missing_source_is_like_no_source() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("b.md");
+            fs::write(&path, b"b").unwrap();
+            fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+
+            write_atomic(&path, b"new", Some(&dir.path().join("gone.md"))).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"new");
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 }
