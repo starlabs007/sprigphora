@@ -1567,9 +1567,11 @@ impl WorkspaceView {
     ) -> Option<TabSession> {
         let closed = self.closed_tabs.take_newest(|tab| tab.is_for(path, target));
         let kept = self.view_states.take(path, target);
-        // The ⌘⇧T entry is the newest: a close puts it in both.
-        closed
-            .or(kept)
+        // The kept entry is the newest: each close replaces it, while the
+        // stack can hold an older close of the same file (two tabs of one
+        // file). The stack holds fewer entries than the kept states, so an
+        // entry on it is also kept, unless an open took it.
+        kept.or(closed)
             .filter(|_| SettingsStore::global(cx).settings().view.restore_view_state)
     }
 
@@ -2148,9 +2150,20 @@ impl WorkspaceView {
             return;
         };
         let (path, target) = (closed.path.clone(), closed.diff.map(|diff| diff.target));
-        // The open takes the view state from the kept states. It replaces
-        // the entry of the same close there.
-        self.view_states.remember(closed);
+        // A tab that shows the file already (it got the path by Save As)
+        // only becomes active: the entry is used up, and the kept state of
+        // the same close goes too (#182 OQ-2).
+        let open = self.state(cx).is_some_and(|state| match target {
+            Some(target) => state.find_diff(&path, target).is_some(),
+            None => state.find_path(&path).is_some(),
+        });
+        if open {
+            self.view_states.take(&path, target);
+        } else {
+            // The open takes the view state from the kept states. It
+            // replaces the entry of the same close there.
+            self.view_states.remember(closed);
+        }
         match target {
             Some(target) => {
                 self.open_diff(path, target, cx);

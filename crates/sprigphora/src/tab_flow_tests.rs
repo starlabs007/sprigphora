@@ -868,40 +868,57 @@ fn close_all_tabs_keeps_the_last_closed_tabs_up_to_the_limit(cx: &mut TestAppCon
     assert_eq!(flow.tabs(cx), [names.last().unwrap().as_str()]);
 }
 
+/// The editor part of the vertical split that [`set_view_state`] sets: not
+/// the default (50 %).
+const EDITOR_FRACTION: f32 = 0.6;
+/// The width of the split that [`set_view_state`] resizes.
+const SPLIT_WIDTH: f32 = 800.;
+/// The cursor offset that [`set_view_state`] sets: inside the first
+/// paragraph of [`long_text`], not at the start.
+const CURSOR: usize = 12;
+/// The preview block that [`set_view_state`] scrolls to: far from the top
+/// of [`long_text`].
+const PREVIEW_ITEM: usize = 20;
+
 /// The settings text with `view.restore_view_state` set to `on`.
 fn restore_view_state(on: bool) -> String {
     format!(r#"{{"view": {{"restore_view_state": {on}}}}}"#)
 }
 
-/// Make the active tab Split V with the editor at 60 %, the cursor at
-/// `cursor`, and the preview scrolled down. Returns the preview top and the
+/// Make the active tab Split V with the editor at [`EDITOR_FRACTION`], the
+/// cursor at [`CURSOR`], and the preview at [`PREVIEW_ITEM`]. Returns the preview top and the
 /// editor scroll.
-fn set_view_state(flow: &Flow, cursor: usize, cx: &mut TestAppContext) -> (usize, f64) {
+fn set_view_state(flow: &Flow, cx: &mut TestAppContext) -> (usize, f64) {
     flow.keys("cmd-e", cx);
     assert_eq!(flow.mode(cx), ViewMode::SplitVertical);
     let document = flow.document(cx);
-    document.update(cx, |d, cx| d.resize_split(0.6, px(800.), cx));
+    document.update(cx, |d, cx| {
+        d.resize_split(EDITOR_FRACTION, px(SPLIT_WIDTH), cx)
+    });
     let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
     editor.update(cx, |editor, cx| {
-        editor.set_selected_range(cursor..cursor, cx)
+        editor.set_selected_range(CURSOR..CURSOR, cx)
     });
-    flow.scroll_preview_to(20, cx);
+    flow.scroll_preview_to(PREVIEW_ITEM, cx);
     let top = flow.preview_top(cx);
     assert!(top > 0);
     (top, cx.read(|cx| editor.read(cx).scroll_y_f64()))
 }
 
 /// The active tab has the view state of [`set_view_state`].
-fn assert_view_state(flow: &Flow, cursor: usize, top: usize, scroll: f64, cx: &TestAppContext) {
+fn assert_view_state(flow: &Flow, top: usize, scroll: f64, cx: &TestAppContext) {
     assert_eq!(flow.mode(cx), ViewMode::SplitVertical);
     let document = flow.document(cx);
     let fraction = cx.read(|cx| document.read(cx).vertical_layout().editor_fraction);
-    assert!((fraction - 0.6).abs() < f32::EPSILON, "fraction {fraction}");
+    assert!(
+        (fraction - EDITOR_FRACTION).abs() < f32::EPSILON,
+        "fraction {fraction}"
+    );
     assert_eq!(flow.preview_top(cx), top);
     let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
     assert_eq!(
         cx.read(|cx| editor.read(cx).selected_range()),
-        cursor..cursor
+        CURSOR..CURSOR
     );
     assert_eq!(cx.read(|cx| editor.read(cx).scroll_y_f64()), scroll);
 }
@@ -929,7 +946,7 @@ fn a_file_opened_again_from_the_tree_gets_its_view_state(cx: &mut TestAppContext
     flow.open_file("a.md", cx);
     flow.open_file("b.md", cx);
     flow.keys("cmd-1", cx);
-    let (top, scroll) = set_view_state(&flow, 12, cx);
+    let (top, scroll) = set_view_state(&flow, cx);
     flow.keys("cmd-w", cx);
     assert_eq!(closed_tab_count(&flow, cx), 1);
 
@@ -937,7 +954,7 @@ fn a_file_opened_again_from_the_tree_gets_its_view_state(cx: &mut TestAppContext
     // entry leaves the ⌘⇧T stack (#182 OQ-2).
     flow.open_file("a.md", cx);
     assert_eq!(flow.active_name(cx), "a.md");
-    assert_view_state(&flow, 12, top, scroll, cx);
+    assert_view_state(&flow, top, scroll, cx);
     assert_eq!(closed_tab_count(&flow, cx), 0);
     flow.keys("cmd-shift-t", cx);
     assert_eq!(flow.tabs(cx), ["b.md", "a.md"]);
@@ -954,7 +971,7 @@ fn a_search_result_of_a_closed_file_keeps_the_mode_and_goes_to_the_match(cx: &mu
     let a = long_text("A");
     let flow = open(&[("a.md", &a)], cx);
     flow.open_file("a.md", cx);
-    set_view_state(&flow, 12, cx);
+    set_view_state(&flow, cx);
     flow.keys("cmd-w", cx);
     let path = flow.root.join("a.md");
     // `long_text`: line 33 is "## Part 7"; "Part" is at bytes 3..7.
@@ -969,7 +986,10 @@ fn a_search_result_of_a_closed_file_keeps_the_mode_and_goes_to_the_match(cx: &mu
     assert_eq!(flow.mode(cx), ViewMode::SplitVertical);
     let document = flow.document(cx);
     let fraction = cx.read(|cx| document.read(cx).vertical_layout().editor_fraction);
-    assert!((fraction - 0.6).abs() < f32::EPSILON, "fraction {fraction}");
+    assert!(
+        (fraction - EDITOR_FRACTION).abs() < f32::EPSILON,
+        "fraction {fraction}"
+    );
     // The match wins over the kept cursor.
     let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
     let text = cx.read(|cx| editor.read(cx).text().to_string());
@@ -986,7 +1006,7 @@ fn with_the_setting_off_files_open_as_new_tabs_do(cx: &mut TestAppContext) {
     let a = long_text("A");
     let flow = open_with_settings(&[("a.md", &a)], Some(&restore_view_state(false)), cx);
     flow.open_file("a.md", cx);
-    set_view_state(&flow, 12, cx);
+    set_view_state(&flow, cx);
 
     // ⌘⇧T: the last closed tab, as a new tab (#182 OQ-1).
     flow.keys("cmd-w", cx);
@@ -995,7 +1015,7 @@ fn with_the_setting_off_files_open_as_new_tabs_do(cx: &mut TestAppContext) {
     assert_new_view(&flow, cx);
 
     // Other opens too.
-    set_view_state(&flow, 12, cx);
+    set_view_state(&flow, cx);
     flow.keys("cmd-w", cx);
     flow.open_file("a.md", cx);
     assert_new_view(&flow, cx);
@@ -1007,15 +1027,37 @@ fn a_change_of_the_setting_applies_at_the_next_open(cx: &mut TestAppContext) {
     let a = long_text("A");
     let flow = open_with_settings(&[("a.md", &a)], Some(&restore_view_state(false)), cx);
     flow.open_file("a.md", cx);
-    let (top, scroll) = set_view_state(&flow, 12, cx);
+    let (top, scroll) = set_view_state(&flow, cx);
     flow.keys("cmd-w", cx);
     // The close keeps the state also with the setting off.
     flow.change_settings(&restore_view_state(true), cx);
     flow.keys("cmd-shift-t", cx);
-    assert_view_state(&flow, 12, top, scroll, cx);
+    assert_view_state(&flow, top, scroll, cx);
 
     flow.change_settings(&restore_view_state(false), cx);
     flow.keys("cmd-w", cx);
     flow.open_file("a.md", cx);
     assert_new_view(&flow, cx);
+}
+
+#[gpui::test]
+fn reopen_of_a_file_that_a_tab_shows_uses_up_its_entry(cx: &mut TestAppContext) {
+    let flow = open(&[("a.md", "# A\n"), ("c.md", "# C\n")], cx);
+    flow.open_file("a.md", cx);
+    flow.open_file("c.md", cx);
+    flow.keys("cmd-w", cx);
+    let kept = |cx: &TestAppContext| cx.read(|cx| flow.view.read(cx).session(cx).view_states);
+    assert_eq!(kept(cx).tabs().len(), 1);
+    // Save As gives the tab of a.md the path of the closed c.md.
+    let c = flow.root.join("c.md");
+    flow.keys("cmd-shift-s", cx);
+    cx.simulate_new_path_selection(|_| Some(c.clone()));
+    flow.draw(cx);
+    assert_eq!(flow.tabs(cx), ["c.md"]);
+
+    // ⌘⇧T only makes that tab active; the entry and its kept state go.
+    flow.keys("cmd-shift-t", cx);
+    assert_eq!(flow.tabs(cx), ["c.md"]);
+    assert_eq!(closed_tab_count(&flow, cx), 0);
+    assert!(kept(cx).tabs().is_empty());
 }
