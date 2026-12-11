@@ -534,6 +534,9 @@ pub struct DocumentView {
     other_tab: Option<OtherTabCheck>,
     /// A change of the file on disk that the tab shows (F-5).
     disk_notice: Option<DiskNotice>,
+    /// The notice of the file: read-only (C-5, F-10) or cannot open. It
+    /// shows above the panes in all modes (POL-09).
+    notice: Option<gpui::SharedString>,
     /// The running disk check of a watch event.
     disk_task: Option<Task<()>>,
     /// The "Discard your changes?" dialog of the bar's Reload.
@@ -646,6 +649,7 @@ impl DocumentView {
             pending_editor_view: None,
             other_tab: None,
             disk_notice: None,
+            notice: None,
             disk_task: None,
             disk_recheck: false,
             reload_prompt: None,
@@ -1368,6 +1372,12 @@ impl DocumentView {
         Some(bar)
     }
 
+    /// The notice of the file (read-only or cannot open), if any. It shows
+    /// above the panes in all modes (POL-09).
+    pub fn notice(&self) -> Option<&gpui::SharedString> {
+        self.notice.as_ref()
+    }
+
     /// The change on disk that the tab shows, if any (F-5).
     pub fn disk_notice(&self) -> Option<DiskNotice> {
         self.disk_notice
@@ -1803,7 +1813,7 @@ impl DocumentView {
         let reopened = top.is_some() || self.pending_editor_view.is_some();
         let reload = self.path() == Some(loaded.path.as_path());
         self.preview.update(cx, |preview, cx| {
-            preview.set_document(loaded.path.clone(), loaded.doc, loaded.notice, cx);
+            preview.set_document(loaded.path.clone(), loaded.doc, cx);
             if let Some(anchor) = anchor {
                 preview.scroll_to_anchor(&anchor, cx);
             } else if let Some(top) = top {
@@ -1821,6 +1831,7 @@ impl DocumentView {
                 .unwrap_or_default(),
         );
         self.document = loaded.document;
+        self.notice = loaded.notice;
         // A new document starts at version 0 again, and `self.version` can
         // be the one of the load: a size read during the load would stay.
         self.file_size.set(None);
@@ -1887,12 +1898,13 @@ impl DocumentView {
         self.leave_save();
         self.preview_stale = false;
         self.document = Some(Document::untitled());
+        self.notice = None;
         self.file_size.set(None);
         self.kind = FileKind::Markdown;
         self.binary = None;
         let path = self.parse_path();
         self.preview.update(cx, |preview, cx| {
-            preview.set_document(path, PreviewDoc::default(), None, cx);
+            preview.set_document(path, PreviewDoc::default(), cx);
         });
         self.pending_text = Some(String::new());
         let mode = ViewMode::from(SettingsStore::global(cx).settings().view.new_file_mode);
@@ -2998,6 +3010,27 @@ impl DocumentView {
             )
     }
 
+    /// The notice of the file (read-only or cannot open), full width above
+    /// the panes, in all modes (POL-09).
+    fn render_notice_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let notice = self.notice.clone()?;
+        let theme = cx.theme();
+        Some(
+            div()
+                .id("notice-bar")
+                .debug_selector(|| "notice-bar".into())
+                .w_full()
+                .flex_none()
+                .px(px(layout::BAR_PADDING_X))
+                .py(px(layout::BAR_GAP))
+                .bg(theme.warning.opacity(NOTICE_BACKGROUND_OPACITY))
+                .border_b_1()
+                .border_color(theme.border)
+                .text_color(theme.foreground)
+                .child(notice),
+        )
+    }
+
     /// The bar for a change of the file on disk (F-5, TDD §8.3): changed
     /// with unsaved changes (Compare, Reload, Keep Mine), or deleted.
     fn render_disk_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -3188,7 +3221,8 @@ impl Render for DocumentView {
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
-            .children(self.render_disk_bar(cx));
+            .children(self.render_disk_bar(cx))
+            .children(self.render_notice_bar(cx));
         let body = |content: gpui::AnyElement| div().flex_1().min_h_0().w_full().child(content);
         if let Some(path) = &self.binary {
             return root
@@ -3297,3 +3331,7 @@ fn byte_at(text: &Rope, (line, column): (usize, usize)) -> usize {
     };
     text.floor_char_boundary((start + column).min(end))
 }
+
+/// How strong the warning color is behind the notice text of the notice
+/// bar: light enough that the text stays easy to read in both themes.
+const NOTICE_BACKGROUND_OPACITY: f32 = 0.15;

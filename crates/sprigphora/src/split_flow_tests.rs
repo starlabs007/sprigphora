@@ -1138,7 +1138,7 @@ fn without_measure_all_the_scroll_height_is_estimated(cx: &mut TestAppContext) {
     preview.update(cx, |preview, cx| {
         let path = preview.path().unwrap().to_path_buf();
         let doc = preview.document().clone();
-        preview.set_document(path, doc, None, cx);
+        preview.set_document(path, doc, cx);
     });
     flow.draw(cx);
     assert!(!cx.read(|cx| preview.read(cx).measures_all()));

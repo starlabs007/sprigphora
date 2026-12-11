@@ -13,13 +13,14 @@ use sprig_ui::{
         FindAndReplace, FindNext, FindPrevious, FocusSearchField, FocusSearchResults, Hide,
         HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFile, OpenFolder, OpenSelected,
         OpenSettings, PreviousTab, QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab,
-        ResetZoom, Save, SaveAs, SearchWorkspace, SelectNext, SelectPrevious, SetHeading,
+        ResetZoom, Save, SaveAs, ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp,
+        ScrollToBottom, ScrollToTop, SearchWorkspace, SelectNext, SelectPrevious, SetHeading,
         ShowGitPanel, SwapSplitSides, SwitchBranch, SwitchTabBackward, SwitchTabForward,
         ToggleBold, ToggleBulletList, ToggleDiffLayout, ToggleFullScreen, ToggleInlineCode,
         ToggleItalic, ToggleNumberedList, ToggleQuote, ToggleSidebar, ToggleStaged, ToggleTaskList,
         ZoomIn, ZoomOut,
     },
-    branch_picker, diff_view, file_tree, find_bar, git_panel, quick_open, search_panel,
+    branch_picker, diff_view, file_tree, find_bar, git_panel, preview, quick_open, search_panel,
 };
 
 /// Bind the default keys.
@@ -81,6 +82,17 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("left", CollapseSelected, Some(file_tree::KEY_CONTEXT)),
         KeyBinding::new("right", ExpandSelected, Some(file_tree::KEY_CONTEXT)),
         KeyBinding::new("enter", OpenSelected, Some(file_tree::KEY_CONTEXT)),
+        // Read mode scroll keys (POL-09): the preview has the focus.
+        KeyBinding::new("cmd-up", ScrollToTop, Some(preview::KEY_CONTEXT)),
+        KeyBinding::new("home", ScrollToTop, Some(preview::KEY_CONTEXT)),
+        KeyBinding::new("cmd-down", ScrollToBottom, Some(preview::KEY_CONTEXT)),
+        KeyBinding::new("end", ScrollToBottom, Some(preview::KEY_CONTEXT)),
+        KeyBinding::new("pageup", ScrollPageUp, Some(preview::KEY_CONTEXT)),
+        KeyBinding::new("shift-space", ScrollPageUp, Some(preview::KEY_CONTEXT)),
+        KeyBinding::new("pagedown", ScrollPageDown, Some(preview::KEY_CONTEXT)),
+        KeyBinding::new("space", ScrollPageDown, Some(preview::KEY_CONTEXT)),
+        KeyBinding::new("up", ScrollLineUp, Some(preview::KEY_CONTEXT)),
+        KeyBinding::new("down", ScrollLineDown, Some(preview::KEY_CONTEXT)),
         // Quick Open (T-6). ⏎ is the field's own enter event.
         KeyBinding::new("cmd-p", QuickOpen, None),
         KeyBinding::new("escape", CloseQuickOpen, Some(quick_open::KEY_CONTEXT)),

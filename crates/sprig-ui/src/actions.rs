@@ -60,6 +60,22 @@ sprig_actions!(
     /// Enabled only for a large file, where the preview updates only on
     /// save.
     RefreshPreview,
+    /// Read mode: scroll the preview to the start of the document (⌘↑,
+    /// Home; POL-09).
+    ScrollToTop,
+    /// Read mode: scroll the preview to the end of the document (⌘↓, End;
+    /// POL-09).
+    ScrollToBottom,
+    /// Read mode: scroll the preview up by one page (Page Up, ⇧Space;
+    /// POL-09).
+    ScrollPageUp,
+    /// Read mode: scroll the preview down by one page (Page Down, Space;
+    /// POL-09).
+    ScrollPageDown,
+    /// Read mode: scroll the preview up by a small step (↑, POL-09).
+    ScrollLineUp,
+    /// Read mode: scroll the preview down by a small step (↓, POL-09).
+    ScrollLineDown,
     /// Make the editor and preview fonts of the window one step larger
     /// (⌘+, E-12). Enabled below the largest zoom.
     ZoomIn,

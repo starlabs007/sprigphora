@@ -213,6 +213,10 @@ the notice. A mixed file shows its preview (`"\r"` and `"\r\n"` become
 `"\n"`) with a read-only notice. Load and parse run on the background
 executor.
 
+The notice (read-only, or "cannot open") is a bar of the document view
+(`notice-bar`), full width above the panes and under the disk bar, in all
+view modes (POL-09, #188). The status bar also shows "Read-only".
+
 ### 5.4 Save (F-4, F-11)
 
 1. If the document is clean, ⌘S does nothing. It does not write and it does
@@ -1388,6 +1392,11 @@ Structure:
   scroll to the heading (GitHub slug rules). URL → `open` in the browser.
 - Raw HTML (v1.0): show it as dim source text. No HTML rendering, no
   scripts (M-4 is v1.1).
+- Scroll keys (POL-09, #188): key context `Preview` on the preview, which
+  has the focus in Read mode. ⌘↑ / Home go to the start, ⌘↓ / End to the
+  end, Page Up / ⇧Space and Page Down / Space scroll the view height less
+  2 lines, ↑ / ↓ scroll 2 lines of body text (at the preview font size
+  and zoom). In a split mode the editor has the focus and its own keys.
 
 On a new `MdDoc`, the list keeps its scroll anchor (the block at the top +
 offset inside the block), so the view does not jump. Block ids are new in

@@ -1,7 +1,7 @@
 //! UI flow of Read mode (issue #26, TDD §13.2 flow 1): open workspace →
 //! open a file from the tree → the preview shows the blocks → no write to
-//! disk (F-11). Also links (M-6), the scroll anchor, front matter and the
-//! read-only notices (F-10, C-5).
+//! disk (F-11). Also links (M-6), the scroll anchor, front matter, the
+//! read-only notices (F-10, C-5) and the Read mode scroll keys (POL-09).
 
 use std::{
     fs,
@@ -13,9 +13,9 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_ui::{
-    FileTreeView, PreviewView, ThemeStore, WorkspaceView,
+    DocumentView, FileTreeView, PreviewView, SettingsStore, ThemeStore, ViewMode, WorkspaceView,
     code::{self, CodeKey},
-    preview::{LinkTarget, Node},
+    preview::{self, LinkTarget, Node},
     strings,
 };
 use tempfile::TempDir;
@@ -118,6 +118,82 @@ impl Flow {
     fn visual(&self, cx: &TestAppContext) -> VisualTestContext {
         VisualTestContext::from_window(self.handle, cx)
     }
+
+    fn document(&self, cx: &TestAppContext) -> Entity<DocumentView> {
+        cx.read(|cx| self.view.read(cx).document().cloned())
+            .expect("a file is open")
+    }
+
+    /// The notice of the active document (read-only or cannot open).
+    fn notice(&self, cx: &TestAppContext) -> Option<String> {
+        let document = self.document(cx);
+        cx.read(|cx| document.read(cx).notice().map(|n| n.to_string()))
+    }
+
+    fn set_mode(&self, mode: ViewMode, cx: &mut TestAppContext) {
+        let document = self.document(cx);
+        document.update_in(&mut self.visual(cx), |document, window, cx| {
+            document.set_mode(mode, window, cx);
+        });
+        self.draw(cx);
+    }
+
+    fn bounds(
+        &self,
+        selector: &'static str,
+        cx: &TestAppContext,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.visual(cx).debug_bounds(selector)
+    }
+
+    /// Give the preview the focus, as in Read mode after a click.
+    fn focus_preview(&self, cx: &mut TestAppContext) {
+        let preview = self.preview(cx);
+        cx.update(|cx| {
+            self.handle.update(cx, |_, window, cx| {
+                let handle = gpui::Focusable::focus_handle(preview.read(cx), cx);
+                window.focus(&handle, cx);
+            })
+        })
+        .unwrap();
+    }
+
+    fn mode(&self, cx: &TestAppContext) -> ViewMode {
+        let document = self.document(cx);
+        cx.read(|cx| document.read(cx).mode())
+    }
+
+    fn keys(&self, keys: &str, cx: &mut TestAppContext) {
+        cx.simulate_keystrokes(self.handle, keys);
+        self.draw(cx);
+    }
+
+    fn scroll_offset(&self, cx: &TestAppContext) -> gpui::Pixels {
+        let preview = self.preview(cx);
+        cx.read(|cx| preview.read(cx).scroll_offset())
+    }
+
+    /// One line of body text in the preview, at its font size and zoom.
+    fn text_line(&self, cx: &TestAppContext) -> gpui::Pixels {
+        let preview = self.preview(cx);
+        cx.read(|cx| {
+            let font_size = px(SettingsStore::global(cx).settings().preview.font_size);
+            preview::text_line_height(preview.read(cx).zoom().apply(font_size))
+        })
+    }
+
+    fn editor_text(&self, cx: &TestAppContext) -> String {
+        let document = self.document(cx);
+        cx.read(|cx| {
+            let editor = document.read(cx).editor().expect("the editor exists");
+            editor.read(cx).text().to_string()
+        })
+    }
+
+    fn max_scroll_offset(&self, cx: &TestAppContext) -> gpui::Pixels {
+        let preview = self.preview(cx);
+        cx.read(|cx| preview.read(cx).max_scroll_offset())
+    }
 }
 
 /// Paragraphs to put below a link target, so that the list can scroll the
@@ -176,7 +252,6 @@ fn open_from_tree_shows_the_preview_and_writes_nothing(cx: &mut TestAppContext) 
     let preview = flow.preview(cx);
     cx.read(|cx| {
         let preview = preview.read(cx);
-        assert_eq!(preview.notice(), None);
         assert_eq!(
             kinds(preview),
             [
@@ -371,10 +446,7 @@ fn read_only_notices(cx: &mut TestAppContext) {
     ]);
     let before = disk_state(dir.path());
     let flow = open(&dir, cx);
-    let notice = |flow: &Flow, cx: &TestAppContext| {
-        let preview = flow.preview(cx);
-        cx.read(|cx| preview.read(cx).notice().map(|n| n.to_string()))
-    };
+    let notice = |flow: &Flow, cx: &TestAppContext| flow.notice(cx);
     let items = |flow: &Flow, cx: &TestAppContext| {
         let preview = flow.preview(cx);
         cx.read(|cx| preview.read(cx).document().items.len())
@@ -436,4 +508,145 @@ fn a_code_block_gets_colors_a_label_and_a_copy_button(cx: &mut TestAppContext) {
     flow.draw(cx);
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some(code));
+}
+
+/// The read-only notice shows full width above the panes in all view
+/// modes, not in the preview only (POL-09).
+#[gpui::test]
+fn read_only_notice_shows_in_all_modes(cx: &mut TestAppContext) {
+    let dir = workspace(&[("mixed.md", b"# Mixed\r\n\ntext\n")]);
+    let flow = open(&dir, cx);
+    flow.open_file("mixed.md", cx);
+    assert_eq!(
+        flow.notice(cx).as_deref(),
+        Some(strings::READ_ONLY_MIXED_LINE_ENDINGS)
+    );
+    for mode in [
+        ViewMode::Read,
+        ViewMode::SplitVertical,
+        ViewMode::SplitHorizontal,
+        ViewMode::Source,
+    ] {
+        flow.set_mode(mode, cx);
+        let bar = flow.bounds("notice-bar", cx);
+        assert!(bar.is_some(), "{mode:?}: the notice shows");
+        if mode == ViewMode::SplitVertical {
+            // Full width: wider than the preview pane at its side.
+            let list = flow.bounds("preview-list", cx).unwrap();
+            assert!(bar.unwrap().size.width > list.size.width, "{mode:?}");
+        }
+    }
+
+    // A file that is not read-only shows no notice.
+    flow.open_file("other.md", cx);
+    assert_eq!(flow.notice(cx), None);
+    assert!(flow.bounds("notice-bar", cx).is_none());
+}
+
+/// Read mode scroll keys (POL-09): ⌘↓ / End to the end, ⌘↑ / Home to the
+/// start, page and line steps.
+#[gpui::test]
+fn read_mode_scroll_keys(cx: &mut TestAppContext) {
+    let long = format!("# Long\n\n{}", filler().repeat(3));
+    let dir = workspace(&[("long.md", long.as_bytes())]);
+    let flow = open(&dir, cx);
+    flow.open_file("long.md", cx);
+    flow.set_mode(ViewMode::Read, cx);
+    flow.focus_preview(cx);
+    assert_eq!(flow.scroll_offset(cx), px(0.));
+
+    flow.keys("cmd-down", cx);
+    let max = flow.max_scroll_offset(cx);
+    assert!(max > px(0.));
+    assert_eq!(flow.scroll_offset(cx), max, "⌘↓ goes to the end");
+
+    flow.keys("cmd-up", cx);
+    assert_eq!(flow.scroll_offset(cx), px(0.), "⌘↑ goes to the start");
+
+    flow.keys("end", cx);
+    assert_eq!(flow.scroll_offset(cx), max, "End goes to the end");
+    flow.keys("home", cx);
+    assert_eq!(flow.scroll_offset(cx), px(0.), "Home goes to the start");
+
+    // ↓ scrolls LINE_SCROLL_LINES lines of body text.
+    let text_line = flow.text_line(cx);
+    flow.keys("down", cx);
+    let line = flow.scroll_offset(cx);
+    assert_near(
+        line,
+        text_line * preview::LINE_SCROLL_LINES,
+        "↓ scrolls a line step",
+    );
+    flow.keys("up", cx);
+    assert_eq!(flow.scroll_offset(cx), px(0.), "↑ scrolls back");
+
+    // Page Down scrolls the view height less PAGE_OVERLAP_LINES lines.
+    flow.keys("pagedown", cx);
+    let page = flow.scroll_offset(cx);
+    let view = flow.bounds("preview-list", cx).unwrap().size.height;
+    assert_near(
+        page,
+        view - text_line * preview::PAGE_OVERLAP_LINES,
+        "Page Down scrolls a page",
+    );
+    flow.keys("pageup", cx);
+    assert_eq!(flow.scroll_offset(cx), px(0.), "Page Up scrolls back");
+
+    flow.keys("space", cx);
+    assert_eq!(flow.scroll_offset(cx), page, "Space is Page Down");
+    flow.keys("shift-space", cx);
+    assert_eq!(flow.scroll_offset(cx), px(0.), "⇧Space is Page Up");
+
+    // At the start, keys up stay there.
+    flow.keys("up pageup cmd-up", cx);
+    assert_eq!(flow.scroll_offset(cx), px(0.));
+    // At the end, keys down stay there.
+    flow.keys("cmd-down down pagedown space", cx);
+    assert_eq!(flow.scroll_offset(cx), max);
+
+    // In the find field, the keys edit the field: the preview stays.
+    flow.keys("cmd-up cmd-f", cx);
+    assert!(
+        flow.bounds("find-status", cx).is_some(),
+        "the find bar shows"
+    );
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+    flow.keys("space down end", cx);
+    assert_eq!(flow.scroll_offset(cx), px(0.));
+    flow.keys("escape", cx);
+
+    // The line step grows with the zoom (E-12).
+    flow.focus_preview(cx);
+    flow.keys("cmd-=", cx);
+    let zoomed_line = flow.text_line(cx);
+    assert!(zoomed_line > text_line, "the zoom changed");
+    flow.keys("down", cx);
+    assert_near(
+        flow.scroll_offset(cx),
+        zoomed_line * preview::LINE_SCROLL_LINES,
+        "↓ at a zoom",
+    );
+}
+
+/// In Source mode the editor has the focus: the scroll keys of the
+/// preview do not take its keys (POL-09).
+#[gpui::test]
+fn scroll_keys_are_for_the_preview_only(cx: &mut TestAppContext) {
+    let dir = workspace(&[("short.md", b"text\n")]);
+    let flow = open(&dir, cx);
+    flow.open_file("short.md", cx);
+    flow.set_mode(ViewMode::Source, cx);
+    // ⌘↓ goes to the end of the text in the editor; Space types a space.
+    flow.keys("cmd-down space", cx);
+    assert_eq!(flow.editor_text(cx), "text\n ");
+}
+
+/// `actual` is `expected`, less a rounding error of the layout.
+fn assert_near(actual: gpui::Pixels, expected: gpui::Pixels, what: &str) {
+    // Half a pixel: the list adds item heights that are rounded to pixels.
+    let tolerance = px(0.5);
+    assert!(
+        (actual - expected).abs() < tolerance,
+        "{what}: {actual:?}, expected {expected:?}"
+    );
 }

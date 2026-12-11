@@ -138,7 +138,7 @@ fn main() {
             let (handle, view) = cx
                 .update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(PreviewView::new)))
                 .expect("window opens");
-            cx.update(|cx| view.update(cx, |v, cx| v.set_document(path.clone(), doc, None, cx)));
+            cx.update(|cx| view.update(cx, |v, cx| v.set_document(path.clone(), doc, cx)));
             let first = render(&mut cx, handle);
             let height = cx.update(|cx| view.read(cx).max_scroll_offset());
 
