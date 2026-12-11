@@ -57,7 +57,16 @@ fn list_open_windows(cx: &mut App) {
 /// Set the menu bar of the app, with the checkmarks of the active window.
 pub fn set_menus(cx: &mut App) {
     let checks = cx.try_global::<MenuChecks>().copied().unwrap_or_default();
-    cx.set_menus([
+    let menus = menu_bar(checks, recent_items(cx));
+    cx.set_menus(menus);
+}
+
+/// The menu bar: the menus in order, with the checkmarks `checks` and the
+/// File ▸ Open Recent items `recent`. A pure function, so a test can check
+/// the menus (#164): gpui's test platform drops the menus that
+/// [`set_menus`] gives it.
+pub fn menu_bar(checks: MenuChecks, recent: Vec<MenuItem>) -> Vec<Menu> {
+    vec![
         Menu::new(strings::APP_NAME).items([
             MenuItem::action(strings::menu_about(), About),
             MenuItem::separator(),
@@ -76,7 +85,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action(strings::MENU_NEW_FILE, NewFile),
             MenuItem::action(strings::MENU_OPEN_FILE, OpenFile),
             MenuItem::action(strings::MENU_OPEN_FOLDER, OpenFolder),
-            MenuItem::submenu(Menu::new(strings::MENU_OPEN_RECENT).items(recent_items(cx))),
+            MenuItem::submenu(Menu::new(strings::MENU_OPEN_RECENT).items(recent)),
             MenuItem::action(strings::MENU_QUICK_OPEN, QuickOpen),
             MenuItem::separator(),
             MenuItem::action(strings::MENU_SAVE, Save),
@@ -154,7 +163,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action(strings::MENU_NEXT_TAB, NextTab),
         ]),
         Menu::new(strings::MENU_HELP).items([MenuItem::action(strings::menu_help(), ShowHelp)]),
-    ]);
+    ]
 }
 
 /// The Git menu (#148 OQ-5), between View and Window. Its file items act
