@@ -348,9 +348,17 @@ fn real_watcher_reports_a_new_file() {
 // that those tests send: the tree changes as in the tests above, and the
 // paths that the tab and the git store look for are in a batch (#164 OQ-1).
 
-/// The file that [`Real::sync`] writes in the workspace root. Its event
-/// comes after the events of all earlier changes, so when it shows, no
-/// late batch of an earlier step is left.
+/// The name prefix of the files that [`Real::sync`] writes in the workspace
+/// root. Each write uses a new file (`.sprig-test-sync-<n>`). The event of
+/// the last file comes after the events of all earlier changes, so when it
+/// shows, no late batch of an earlier step is left.
+///
+/// A new file for each write (#198): `notify` 9 starts the FSEvents stream
+/// at a fixed event id, so FSEvents first sends a history replay and then
+/// the live events. Events from just before the stream start (the setup)
+/// and the first marker event can come two times: in the replay, and again
+/// live, about one `DEBOUNCE_WINDOW` later. A late event of an older marker
+/// write must not end the sync, so the sync waits for the last file only.
 const SYNC_MARKER: &str = ".sprig-test-sync";
 
 /// How long [`Real::sync`] waits for the marker event before it writes the
@@ -396,7 +404,8 @@ struct Real {
     /// All events of the batches of the step.
     events: Vec<FsEvent>,
     _handle: Option<WatchHandle>,
-    /// How many times [`Real::sync`] wrote its marker.
+    /// How many marker files [`Real::sync`] wrote; also the number in the
+    /// name of the last one.
     syncs: usize,
 }
 
@@ -437,17 +446,22 @@ impl Real {
             syncs: 0,
         };
         // The stream runs, and the late batches of the setup are taken.
+        // Two syncs (#198): the first can stop at the replay copy of its
+        // marker. The second marker is written after the replay, so its
+        // event comes after the live copies of the setup events.
+        real.sync();
         real.sync();
         real
     }
 
-    /// Write [`SYNC_MARKER`] (again after each [`SYNC_RETRY`]) until its
-    /// event shows, then forget the events so far.
+    /// Write a new [`SYNC_MARKER`] file (a new one again after each
+    /// [`SYNC_RETRY`]) until the event of the last file shows, then forget
+    /// the events so far. Events of older marker files do not end the sync.
     fn sync(&mut self) {
-        let marker = self.path(SYNC_MARKER);
         let deadline = std::time::Instant::now() + REAL_WATCH_TIMEOUT;
         loop {
             self.syncs += 1;
+            let marker = self.path(&format!("{SYNC_MARKER}-{}", self.syncs));
             fs::write(&marker, self.syncs.to_string()).unwrap();
             let retry = std::time::Instant::now() + SYNC_RETRY;
             while std::time::Instant::now() < retry {

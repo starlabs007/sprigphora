@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.74 (V1.0-13: a rename just after a write keeps the node, #196) |
+| Status | Draft v0.75 (V1.0-14: real-watcher test sync with a new marker file for each write, #198) |
 | Date | 2026-12-11 |
 | Based on | `docs/PRD.md` v0.25 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1051,6 +1051,14 @@ debug builds), and a child lookup is a binary search.
 
 Known limit: FSEvents does not report changes that another computer
 makes on a network volume (README).
+
+Known limit (V1.0-14, #198): events of changes made just before a watch
+starts (about 100 ms, more when the Mac is busy) can come two times.
+`notify` 9 starts the FSEvents stream at a fixed event id, so FSEvents
+first sends a history replay and then the live events; a late event of
+`fseventsd` can be in both. Each batch handler reads the disk state, so a
+second copy is expected to cause only a second read or git refresh (not
+checked by a test).
 
 ### 8.3 External changes to open files (F-5)
 
@@ -3500,7 +3508,10 @@ gpui's test platform drops the menus), tooltips (a tooltip of
 submodule section in the Git panel, signed commits with an SSH key (`sprig-git/tests/write.rs`,
 skipped before git 2.34), and the dark git views, gutter marks and hunk
 popover (goldens, §13.5). The steps, expected results and results are in
-`docs/smoke-checklist.md`.
+`docs/smoke-checklist.md`. The real-watcher tests sync before each step:
+they write a new marker file and wait for its event. `Real::new` syncs two
+times, because the first marker event can come from the history replay of
+the stream (§8.2, #198).
 
 ### 13.8 CI (GitHub Actions)
 
