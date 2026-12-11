@@ -109,6 +109,9 @@ pub struct PreviewView {
     reveal: Option<Reveal>,
     /// Where the renderer saw the current match in the last frame.
     reveal_point: RevealCell,
+    /// Where the last scroll to the current match ended
+    /// ([`Self::shows_revealed_current`]).
+    revealed: Option<Revealed>,
     /// Whether a click gives the preview the focus. Off in a split mode:
     /// the editor keeps the focus (owner, PR #167). The document view sets
     /// it when it draws.
@@ -126,6 +129,21 @@ pub struct PreviewView {
 struct Reveal {
     /// Frames in which the match was not drawn.
     misses: u8,
+    /// The scroll ends a place (open at match): it is not a user scroll,
+    /// so it sends no [`PreviewEvent::Scrolled`] and scroll sync does not
+    /// move the editor from its place (V1.0-09).
+    quiet: bool,
+}
+
+/// Where a scroll to the current match ended: the match (its text and
+/// bytes), the scroll top and the width of the view. At another width the
+/// blocks wrap differently, so the match can be elsewhere.
+#[derive(Debug, Clone)]
+struct Revealed {
+    text: Arc<PreviewText>,
+    range: Range<usize>,
+    top: ListOffset,
+    width: Pixels,
 }
 
 /// The key context of the preview, for its scroll keys (POL-09).
@@ -185,6 +203,7 @@ impl PreviewView {
             find: None,
             reveal: None,
             reveal_point: Rc::default(),
+            revealed: None,
             focus_on_click: Rc::new(Cell::new(true)),
             find_place: None,
             focus_handle: cx.focus_handle(),
@@ -445,14 +464,20 @@ impl PreviewView {
             Rc::make_mut(find).current = current;
         }
         self.reveal = (reveal && current.is_some()).then(Reveal::default);
+        self.forget_revealed_of_other_match();
         cx.notify();
     }
 
     /// Scroll to the current match again, if there is one (after a place
-    /// that moved the view, open at match).
+    /// that moved the view, open at match). Not a user scroll: no
+    /// [`PreviewEvent::Scrolled`].
     pub fn reveal_current(&mut self, cx: &mut Context<Self>) {
         if self.find.as_ref().and_then(|find| find.current).is_some() {
-            self.reveal = Some(Reveal::default());
+            self.reveal = Some(Reveal {
+                misses: 0,
+                quiet: true,
+            });
+            self.forget_revealed_of_other_match();
             cx.notify();
         }
     }
@@ -461,6 +486,7 @@ impl PreviewView {
     pub fn clear_find(&mut self, cx: &mut Context<Self>) {
         self.find = None;
         self.reveal = None;
+        self.revealed = None;
         self.find_place = None;
         cx.notify();
     }
@@ -501,6 +527,51 @@ impl PreviewView {
         match_at(matches, &shown)
     }
 
+    /// The current match: the text it is in and its bytes.
+    fn current_match(&self) -> Option<(Arc<PreviewText>, Range<usize>)> {
+        let find = self.current_marks()?;
+        let found = find.matches.get(find.current?)?;
+        Some((find.text.clone(), found.clone()))
+    }
+
+    /// Whether the view is where the last scroll to the current match
+    /// put it: the same match, and no scroll since. A search result that
+    /// shows already then does not move the view (V1.0-09).
+    pub fn shows_revealed_current(&self) -> bool {
+        let Some(revealed) = &self.revealed else {
+            return false;
+        };
+        self.current_match().is_some_and(|(text, range)| {
+            Arc::ptr_eq(&revealed.text, &text) && revealed.range == range
+        }) && self.list.logical_scroll_top() == revealed.top
+            && self.list.viewport_bounds().size.width == revealed.width
+    }
+
+    /// The current match changed: the place of the last reveal is not
+    /// its place. For the same match the record stays: a scroll since then
+    /// (also one of a reveal that did not find the match) changes the
+    /// scroll top, and [`Self::shows_revealed_current`] checks that.
+    fn forget_revealed_of_other_match(&mut self) {
+        let same = self.revealed.as_ref().is_some_and(|revealed| {
+            self.current_match().is_some_and(|(text, range)| {
+                Arc::ptr_eq(&revealed.text, &text) && revealed.range == range
+            })
+        });
+        if !same {
+            self.revealed = None;
+        }
+    }
+
+    /// A scroll to the current match ended: remember where.
+    fn reveal_ended(&mut self) {
+        self.revealed = self.current_match().map(|(text, range)| Revealed {
+            text,
+            range,
+            top: self.list.logical_scroll_top(),
+            width: self.list.viewport_bounds().size.width,
+        });
+    }
+
     /// The item that holds the current match.
     fn current_match_item(&self) -> Option<usize> {
         let find = self.current_marks()?;
@@ -532,6 +603,7 @@ impl PreviewView {
                 let view = self.list.viewport_bounds();
                 let in_view = y >= view.top() && y + line_height <= view.bottom();
                 if in_view && reveal.misses == 0 {
+                    self.reveal_ended();
                     return;
                 }
                 let Some(item) = self.list.bounds_for_item(item_ix) else {
@@ -552,6 +624,8 @@ impl PreviewView {
                 if offset < px(0.) {
                     self.list.scroll_by(offset);
                 }
+                self.scrolled_by_reveal(reveal);
+                self.reveal_ended();
                 cx.notify();
             }
             None if reveal.misses < MAX_REVEAL_MISSES => {
@@ -568,8 +642,17 @@ impl PreviewView {
             item_ix,
             offset_in_item: px(0.),
         });
+        self.scrolled_by_reveal(reveal);
         self.reveal = Some(reveal);
         cx.notify();
+    }
+
+    /// After a scroll of `reveal`: a quiet one is not a user scroll, so
+    /// the next frame sends no [`PreviewEvent::Scrolled`].
+    fn scrolled_by_reveal(&mut self, reveal: Reveal) {
+        if reveal.quiet {
+            self.last_scroll_top = self.list.logical_scroll_top();
+        }
     }
 
     /// Whether a click gives the preview the focus (on by default).

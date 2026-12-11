@@ -10,8 +10,9 @@ use std::ops::Range;
 
 use gpui::{Focusable as _, TestAppContext, VisualTestContext};
 use gpui_kit::Entity;
+use sprig_document::find::FindQuery;
 use sprig_ui::{
-    DocumentView, ViewMode,
+    DocumentView, MatchTarget, ViewMode,
     document_view::{MATCH_CONTEXT_LINES, PARSE_DEBOUNCE},
     search_panel::ResultRow,
 };
@@ -106,6 +107,13 @@ impl Flow {
     /// With the results in the list: select the first line row of `path`
     /// with the keys, and press ⏎.
     fn open_result(&self, path: &str, cx: &mut TestAppContext) {
+        self.press_result(path, cx);
+        // The place applies after the layout of the panes.
+        self.draw(cx);
+    }
+
+    /// As [`Self::open_result`], but no frame is drawn after ⏎.
+    fn press_result(&self, path: &str, cx: &mut TestAppContext) {
         let results = self.results(cx);
         let (rows, _) = self.rows(cx);
         let ix = rows
@@ -113,14 +121,28 @@ impl Flow {
             .position(|row| matches!(row, ResultRow::Line(file, _) if results[*file].0 == path))
             .expect("a line row of the file");
         self.keys("cmd-shift-f", cx);
-        // ↓ from the field selects row 0.
-        for _ in 0..=ix {
-            self.keys("down", cx);
+        // ↓ from the field goes into the list (⏎ in the field starts the
+        // search again). The list keeps its selection from an earlier ⏎.
+        self.keys("down", cx);
+        let key = if self.rows(cx).1.is_some_and(|selected| selected > ix) {
+            "up"
+        } else {
+            "down"
+        };
+        for _ in 0..rows.len() {
+            if self.rows(cx).1 == Some(ix) {
+                break;
+            }
+            self.keys(key, cx);
         }
-        assert_eq!(self.rows(cx).1, Some(ix));
-        self.keys("enter", cx);
-        // The place applies after the layout of the panes.
-        self.draw(cx);
+        assert_eq!(
+            self.rows(cx).1,
+            Some(ix),
+            "{key} did not select row {ix} of {} rows",
+            rows.len()
+        );
+        cx.simulate_keystrokes(self.handle, "enter");
+        cx.run_until_parked();
     }
 
     fn editor_focused(&self, document: &Entity<DocumentView>, cx: &mut TestAppContext) -> bool {
@@ -590,4 +612,330 @@ fn a_result_far_into_a_long_block_is_in_view_in_read_mode(cx: &mut TestAppContex
         top.offset_in_item > gpui::px(0.),
         "into the block, not its top"
     );
+}
+
+/// How many frames drew `document` with its panes hidden.
+fn hidden_frames(document: &Entity<DocumentView>, cx: &TestAppContext) -> u64 {
+    cx.read(|cx| document.read(cx).hidden_frames())
+}
+
+/// How many frames drew `document` while a place waited.
+fn waiting_frames(document: &Entity<DocumentView>, cx: &TestAppContext) -> u64 {
+    cx.read(|cx| document.read(cx).waiting_frames())
+}
+
+/// V1.0-09: a click on a result in a tab that shows the file, twice, goes
+/// to the match in the next frame: no frame draws while the place waits
+/// (hidden or with the old view), and the find bar is open in that frame.
+fn check_one_frame(mode: ViewMode, cx: &mut TestAppContext) {
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let before = disk_of(&flow.root, &files);
+    let document = flow.open_tab("long.md", mode, cx);
+    draw_frames(flow.handle, cx);
+    flow.search("needle", cx);
+    for click in ["first", "second"] {
+        let hidden = hidden_frames(&document, cx);
+        let waiting = waiting_frames(&document, cx);
+        flow.open_result("long.md", cx);
+        draw_frames(flow.handle, cx);
+        assert_eq!(
+            hidden_frames(&document, cx),
+            hidden,
+            "{click} click in {mode:?}: hidden"
+        );
+        assert_eq!(
+            waiting_frames(&document, cx),
+            waiting,
+            "{click} click in {mode:?}: waited"
+        );
+        assert_eq!(
+            bar_state(&document, cx).map(|(query, _, _)| query),
+            Some("needle".into())
+        );
+        assert_eq!(selection(&document, cx), match_selection(&long));
+        if mode.shows_editor() {
+            let top = (MATCH_LINE - 1) as f64 - MATCH_CONTEXT_LINES;
+            assert_eq!(editor_top_row(&document, cx), top as usize);
+        }
+        if mode.shows_preview() {
+            assert!(near_preview_top(&document, MATCH_LINE, cx));
+        }
+    }
+    assert_eq!(disk_of(&flow.root, &files), before, "F-11");
+}
+
+#[gpui::test]
+fn a_result_in_a_shown_file_moves_in_one_frame_in_read_mode(cx: &mut TestAppContext) {
+    check_one_frame(ViewMode::Read, cx);
+}
+
+#[gpui::test]
+fn a_result_in_a_shown_file_moves_in_one_frame_in_split_vertical_mode(cx: &mut TestAppContext) {
+    check_one_frame(ViewMode::SplitVertical, cx);
+}
+
+#[gpui::test]
+fn a_result_in_a_shown_file_moves_in_one_frame_in_split_horizontal_mode(cx: &mut TestAppContext) {
+    check_one_frame(ViewMode::SplitHorizontal, cx);
+}
+
+#[gpui::test]
+fn a_result_in_a_shown_file_moves_in_one_frame_in_source_mode(cx: &mut TestAppContext) {
+    check_one_frame(ViewMode::Source, cx);
+}
+
+#[gpui::test]
+fn a_result_in_a_new_tab_hides_the_panes_until_the_place(cx: &mut TestAppContext) {
+    // M1-17: the panes of a file that loads are hidden until they have
+    // their place, then show at the match.
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    flow.search("needle", cx);
+    flow.open_result("long.md", cx);
+    draw_frames(flow.handle, cx);
+    let document = flow.active(cx);
+    let hidden = hidden_frames(&document, cx);
+    assert!(hidden > 0, "hidden until the place applies");
+    assert!(near_preview_top(&document, MATCH_LINE, cx));
+    draw_frames(flow.handle, cx);
+    assert_eq!(hidden_frames(&document, cx), hidden, "then shown");
+}
+
+#[gpui::test]
+fn a_mode_change_and_a_zoom_still_hide_the_panes(cx: &mut TestAppContext) {
+    // M1-17: a new width or line height wraps the lines differently.
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let document = flow.open_tab("long.md", ViewMode::Source, cx);
+    draw_frames(flow.handle, cx);
+    let hidden = hidden_frames(&document, cx);
+    document.update_in(
+        &mut VisualTestContext::from_window(flow.handle, cx),
+        |document, window, cx| document.set_mode(ViewMode::SplitVertical, window, cx),
+    );
+    draw_frames(flow.handle, cx);
+    let after_mode = hidden_frames(&document, cx);
+    assert!(after_mode > hidden, "mode change");
+
+    let zoom = cx.read(|cx| document.read(cx).zoom()).zoomed_in();
+    document.update(cx, |document, cx| document.set_zoom(zoom, cx));
+    draw_frames(flow.handle, cx);
+    assert!(hidden_frames(&document, cx) > after_mode, "zoom");
+}
+
+#[gpui::test]
+fn a_zoom_before_the_place_of_a_result_hides_the_panes(cx: &mut TestAppContext) {
+    // A zoom before the place of a result applies: the place needs the
+    // new line height, so the panes hide.
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let document = flow.open_tab("long.md", ViewMode::SplitVertical, cx);
+    draw_frames(flow.handle, cx);
+    let hidden = hidden_frames(&document, cx);
+    let zoom = cx.read(|cx| document.read(cx).zoom()).zoomed_in();
+    // No frame between the two.
+    document.update_in(
+        &mut VisualTestContext::from_window(flow.handle, cx),
+        |document, window, cx| {
+            document.go_to_match(needle_target(), true, window, cx);
+            document.set_zoom(zoom, cx);
+        },
+    );
+    draw_frames(flow.handle, cx);
+    assert!(hidden_frames(&document, cx) > hidden);
+    let top = (MATCH_LINE - 1) as f64 - MATCH_CONTEXT_LINES;
+    assert_eq!(editor_top_row(&document, cx), top as usize);
+}
+
+/// A result in a shown file, for [`DocumentView::go_to_match`].
+fn needle_target() -> MatchTarget {
+    MatchTarget {
+        line: MATCH_LINE,
+        range: MATCH_RANGE,
+        query: FindQuery::new("needle"),
+    }
+}
+
+#[gpui::test]
+fn a_result_before_the_place_of_a_mode_change_keeps_the_panes_hidden(cx: &mut TestAppContext) {
+    // The place of the result replaces the place of the mode change; the
+    // new width still needs the panes hidden.
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let document = flow.open_tab("long.md", ViewMode::Source, cx);
+    draw_frames(flow.handle, cx);
+    let hidden = hidden_frames(&document, cx);
+    // No frame between the two.
+    document.update_in(
+        &mut VisualTestContext::from_window(flow.handle, cx),
+        |document, window, cx| {
+            document.set_mode(ViewMode::SplitVertical, window, cx);
+            document.go_to_match(needle_target(), true, window, cx);
+        },
+    );
+    draw_frames(flow.handle, cx);
+    assert!(hidden_frames(&document, cx) > hidden);
+    let top = (MATCH_LINE - 1) as f64 - MATCH_CONTEXT_LINES;
+    assert_eq!(editor_top_row(&document, cx), top as usize);
+    assert!(preview_top_holds(&document, MATCH_LINE, cx));
+}
+
+#[gpui::test]
+fn a_reload_still_hides_the_panes(cx: &mut TestAppContext) {
+    // OQ-2: the new text can wrap differently.
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let before = disk_of(&flow.root, &files);
+    let document = flow.open_tab("long.md", ViewMode::SplitVertical, cx);
+    draw_frames(flow.handle, cx);
+    let hidden = hidden_frames(&document, cx);
+    document.update(cx, |document, cx| document.reload(cx));
+    draw_frames(flow.handle, cx);
+    assert!(hidden_frames(&document, cx) > hidden);
+    assert_eq!(disk_of(&flow.root, &files), before, "F-11");
+}
+
+#[gpui::test]
+fn a_result_in_a_tab_that_is_not_active_hides_the_panes_until_the_place(cx: &mut TestAppContext) {
+    // The last layout of that tab can be at another window size, so its
+    // lines can wrap differently (V1.0-09).
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let document = flow.open_tab("long.md", ViewMode::SplitVertical, cx);
+    flow.open_tab("other.md", ViewMode::Source, cx);
+    draw_frames(flow.handle, cx);
+    let hidden = hidden_frames(&document, cx);
+    flow.search("needle", cx);
+    flow.open_result("long.md", cx);
+    draw_frames(flow.handle, cx);
+    assert_eq!(flow.active(cx), document);
+    assert!(hidden_frames(&document, cx) > hidden);
+    let top = (MATCH_LINE - 1) as f64 - MATCH_CONTEXT_LINES;
+    assert_eq!(editor_top_row(&document, cx), top as usize);
+    assert!(preview_top_holds(&document, MATCH_LINE, cx));
+}
+
+/// 40 paragraphs, a paragraph of hard-broken lines with "needle" on its
+/// fourth line and long lines after it, and 40 paragraphs. The long lines
+/// wrap to many rows, so the place of the match line by its fraction of
+/// the block is below the match, and the reveal moves the preview up.
+fn uneven_block_text() -> (String, usize) {
+    let mut text = String::from("# Uneven\n\n");
+    for i in 0..40 {
+        text.push_str(&format!("Paragraph {i} is plain text.\n\n"));
+    }
+    let match_line = text.lines().count() + 4;
+    for i in 0..3 {
+        text.push_str(&format!("Short line {i}.\\\n"));
+    }
+    text.push_str("This line has a needle.\\\n");
+    for i in 0..12 {
+        let long = "word ".repeat(120);
+        text.push_str(&format!("Long line {i}: {long}\\\n"));
+    }
+    text.push_str("End of the block.\n\n");
+    for i in 40..80 {
+        text.push_str(&format!("Paragraph {i} is plain text.\n\n"));
+    }
+    (text, match_line)
+}
+
+/// How many times a pane of `document` moved from one frame to the next.
+fn pane_moves(document: &Entity<DocumentView>, cx: &TestAppContext) -> u64 {
+    cx.read(|cx| document.read(cx).pane_moves())
+}
+
+/// V1.0-09: in a block where the place by the line fraction is wrong, the
+/// reveal moves the preview after the place. The editor keeps its place,
+/// and a second and third click move no pane.
+fn check_uneven_block(mode: ViewMode, cx: &mut TestAppContext) {
+    let (text, match_line) = uneven_block_text();
+    let files = files(&text);
+    let flow = open_with(&files, cx);
+    let before = disk_of(&flow.root, &files);
+    let document = flow.open_tab("long.md", mode, cx);
+    draw_frames(flow.handle, cx);
+    flow.search("needle", cx);
+    flow.open_result("long.md", cx);
+    draw_frames(flow.handle, cx);
+    // The reveal of the preview does not drive the editor.
+    let top = ((match_line - 1) as f64 - MATCH_CONTEXT_LINES) as usize;
+    if mode.shows_editor() {
+        assert_eq!(editor_top_row(&document, cx), top);
+    }
+    assert!(preview_match_in_view(flow.handle, &document, cx));
+
+    for click in ["second", "third"] {
+        let moves = pane_moves(&document, cx);
+        flow.open_result("long.md", cx);
+        draw_frames(flow.handle, cx);
+        assert_eq!(
+            pane_moves(&document, cx),
+            moves,
+            "{click} click in {mode:?}"
+        );
+        if mode.shows_editor() {
+            assert_eq!(editor_top_row(&document, cx), top);
+        }
+        assert!(preview_match_in_view(flow.handle, &document, cx));
+    }
+    assert_eq!(disk_of(&flow.root, &files), before, "F-11");
+}
+
+#[gpui::test]
+fn a_second_click_in_an_uneven_block_moves_no_pane_in_split_mode(cx: &mut TestAppContext) {
+    check_uneven_block(ViewMode::SplitVertical, cx);
+}
+
+#[gpui::test]
+fn a_second_click_in_an_uneven_block_moves_no_pane_in_read_mode(cx: &mut TestAppContext) {
+    check_uneven_block(ViewMode::Read, cx);
+}
+
+/// The window width after a resize, as a part of the old width.
+const RESIZED_WIDTH: f32 = 0.75;
+
+#[gpui::test]
+fn a_click_after_a_resize_goes_to_the_match_again(cx: &mut TestAppContext) {
+    // Review of PR #190: at another width the blocks wrap differently, so
+    // the place of the last reveal is not known to show the match.
+    let (text, _) = uneven_block_text();
+    let files = files(&text);
+    let flow = open_with(&files, cx);
+    let document = flow.open_tab("long.md", ViewMode::SplitVertical, cx);
+    draw_frames(flow.handle, cx);
+    flow.search("needle", cx);
+    flow.open_result("long.md", cx);
+    draw_frames(flow.handle, cx);
+    let shows = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            document
+                .read(cx)
+                .preview()
+                .read(cx)
+                .shows_revealed_current()
+        })
+    };
+    assert!(shows(cx));
+
+    let window = cx
+        .update(|cx| flow.handle.update(cx, |_, window, _| window.bounds().size))
+        .unwrap();
+    VisualTestContext::from_window(flow.handle, cx)
+        .simulate_resize(gpui::size(window.width * RESIZED_WIDTH, window.height));
+    draw_frames(flow.handle, cx);
+    assert!(!shows(cx), "another width");
+
+    flow.open_result("long.md", cx);
+    draw_frames(flow.handle, cx);
+    assert!(preview_match_in_view(flow.handle, &document, cx));
+    assert!(shows(cx));
 }

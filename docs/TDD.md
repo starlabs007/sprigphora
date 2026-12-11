@@ -1273,7 +1273,11 @@ started, not a newer one in the field). `WorkspaceView::open_at_match`:
   mode) or before it has the text, the selection waits in the tab view
   state (`pending_editor_view`), and the editor shows it when the mode
   changes.
-- Scroll: a `Place` after the next layout, as for a mode change. The
+- Scroll: a `Place`. In the active tab (`go_to_match` with `shown`) it
+  applies at once, after the find bar opens, so the next frame shows the
+  match with the bar and nothing moves after it (V1.0-09). Else (a tab
+  that was not active, a file that loads, a place that waits) it applies
+  after the next layout, with the panes hidden until then (§9.2). The
   editor gets the match line with `MATCH_CONTEXT_LINES` (3) lines above it
   at the top; the preview gets the block that holds the match line at the
   top. Only the panes that show scroll. In a split mode with scroll sync
@@ -1281,8 +1285,19 @@ started, not a newer one in the field). `WorkspaceView::open_at_match`:
   (`Place::preview` is `None`, no reveal), as find does (owner, PR #167);
   a file that loads (a new tab) has no place to keep, so both panes go
   to the match.
+- The preview place is a fraction of the block (`item_fraction_at_line`).
+  In a block whose lines wrap to very different row counts, that is not
+  where the match is, so the reveal after the place moves the preview
+  again. That reveal is not a user scroll (`Reveal::quiet`): it sends no
+  `PreviewEvent::Scrolled`, so scroll sync does not move the editor from
+  its place. A second click on the same result, with no scroll and no
+  new width since the reveal (`PreviewView::shows_revealed_current`), does
+  not move the preview (V1.0-09). At another width the blocks wrap
+  differently, so the click places and reveals again.
 - Marks (owner, PR #112): if the editor shows, the find bar opens with
-  the query, at the next frame (it needs the window). It marks all
+  the query. It needs the window: in the active tab it opens in the
+  Search panel's event handler (`subscribe_in`), else at the next frame
+  (OQ-1 of V1.0-09). It marks all
   matches as ⌘F does; the clicked match is the current one (the stronger
   fill). The bar does not move the selection (`FindBar::new` with
   `keep_selection`, `FindBar::set_query`): the current match is the
@@ -1473,7 +1488,11 @@ Implementation (M0, issue #26), in `sprig-ui/src/preview/`:
   (`window.defer`): no scroll if the match is in view, else the match line
   with 3 lines above it at the top. If the match was not drawn (far away,
   maybe not measured), its block goes to the top first, and the next frame
-  tries again (at most 3 times). The wrapper of the piece with the match
+  tries again (at most 3 times). The reveal after a place (open at match)
+  is quiet: its scroll is not a user scroll, so scroll sync does not
+  follow it. When a reveal ends, the preview keeps the current match, the
+  scroll top and the view width (`Revealed`); a new current match clears
+  it. The wrapper of the piece with the match
   must not change its layout: a gpui test compares the block height with
   and without it, in a table cell and a list item.
 
@@ -1621,6 +1640,22 @@ Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
   the line of the other. The lines are read before the switch and set after
   the next layout (`Place`), because a new width wraps the lines
   differently.
+- Until a `Place` applies, the panes can be hidden (`hidden_until_placed`:
+  they get their layout but do not paint; the parent paints the
+  background). `Place::hide_panes` says if they are. Hidden: a mode
+  change, a zoom, a file that loads (a new tab, a reopened tab) and a
+  reload (F-5), because the width, the line height or the text changes,
+  so the first frame would show other text. Also a search result in a
+  tab that was not active: its last layout can be at another window
+  size. A search result in the active tab does not wait (V1.0-09): its
+  panes have their layout at the same width, so the place applies in the
+  click handler and the next frame shows the match. A place that hides
+  stays hidden if a result comes before it applies, and a zoom before the
+  place of a result hides the panes.
+- Until the editor's next layout applies a place, it still has its old
+  scroll: `editor_top_line` gives the line of the place
+  (`placing_editor_line`), so a zoom or a mode change in that frame keeps
+  it.
 - With scroll sync off, a hidden pane remembers its place (`Remembered`)
   and returns to it, unless the user scrolled the other pane after it was
   hidden: the pane scrolled last decides. Memory is per tab, and a new

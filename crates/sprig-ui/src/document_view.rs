@@ -412,6 +412,22 @@ struct Place {
     editor: Option<f64>,
     /// `None`: the preview keeps its position.
     preview: Option<f64>,
+    /// Hide the panes until the place applies ([`DocumentView::panes_hidden`]):
+    /// their last layout can have another width or text, so the first
+    /// frame would show other text. Not for a search result in a file that
+    /// shows at the same width: the old view stays for that frame (V1.0-09).
+    hide_panes: bool,
+}
+
+impl Place {
+    /// A place that hides the panes until it applies.
+    fn hidden(editor: Option<f64>, preview: Option<f64>) -> Self {
+        Self {
+            editor,
+            preview,
+            hide_panes: true,
+        }
+    }
 }
 
 /// With scroll sync off, the place of a hidden pane. It is forgotten when
@@ -517,6 +533,14 @@ pub struct DocumentView {
     editor_scroll_y: f64,
     /// The place that the panes get after the next layout.
     pending_place: Option<Place>,
+    /// The frames drawn with the panes hidden ([`Self::hidden_frames`]).
+    hidden_frames: u64,
+    /// The frames drawn while a place waited ([`Self::waiting_frames`]).
+    waiting_frames: u64,
+    /// The editor and preview scroll of the last frame, and how many
+    /// frames moved a pane ([`Self::pane_moves`]).
+    drawn_scroll: Option<(Option<f64>, ListOffset)>,
+    pane_moves: u64,
     remembered: Remembered,
     /// The pending place waits for the next render. A layout callback that
     /// an earlier frame queued would see the old layout: after a zoom, the
@@ -525,6 +549,10 @@ pub struct DocumentView {
     /// The editor got its place, which its next layout applies: that
     /// scroll is not one of the user.
     placing_editor: bool,
+    /// The top line of that place. Until the layout, the editor still
+    /// has its old scroll, so a zoom or a mode change in that frame reads
+    /// this line ([`Self::editor_top_line`], V1.0-09).
+    placing_editor_line: Option<f64>,
     /// Preview scroll of a reopened tab, for when its file is loaded.
     pending_preview_top: Option<ListOffset>,
     /// Editor cursor and scroll of a reopened tab, for when the editor
@@ -642,9 +670,14 @@ impl DocumentView {
             scroll_driver_task: None,
             editor_scroll_y: 0.,
             pending_place: None,
+            hidden_frames: 0,
+            waiting_frames: 0,
+            drawn_scroll: None,
+            pane_moves: 0,
             remembered: Remembered::default(),
             place_waits_for_render: false,
             placing_editor: false,
+            placing_editor_line: None,
             pending_preview_top: None,
             pending_editor_view: None,
             other_tab: None,
@@ -1157,14 +1190,43 @@ impl DocumentView {
                 .then(|| self.preview_top_line(cx))
                 .flatten();
             if editor.is_some() || preview.is_some() {
-                self.pending_place = Some(Place { editor, preview });
+                self.pending_place = Some(Place::hidden(editor, preview));
             }
+        } else if let Some(place) = &mut self.pending_place {
+            // The new line height wraps the lines differently.
+            place.hide_panes = true;
         }
         // Also a place that was pending: it needs the new line height.
         self.place_waits_for_render = self.pending_place.is_some();
         self.preview
             .update(cx, |preview, cx| preview.set_zoom(zoom, cx));
         cx.notify();
+    }
+
+    /// Whether the next frame hides the panes: a place waits for their
+    /// layout and needs them hidden ([`Self::hidden_until_placed`]).
+    fn panes_hidden(&self) -> bool {
+        self.pending_place.is_some_and(|place| place.hide_panes)
+    }
+
+    /// How many frames drew the document with the panes hidden. Tests
+    /// read it: a hidden frame shows as a flash (V1.0-09).
+    pub fn hidden_frames(&self) -> u64 {
+        self.hidden_frames
+    }
+
+    /// How many frames drew the document while a place waited, hidden or
+    /// not: such a frame shows the panes before they move (V1.0-09).
+    /// Tests read it.
+    pub fn waiting_frames(&self) -> u64 {
+        self.waiting_frames
+    }
+
+    /// How many times a pane moved from one frame to the next (editor or
+    /// preview scroll). Tests read it: a result that shows already must
+    /// not move a pane (V1.0-09).
+    pub fn pane_moves(&self) -> u64 {
+        self.pane_moves
     }
 
     /// The find bar, while it is open.
@@ -1463,14 +1525,13 @@ impl DocumentView {
                 line_and_column(text, range.end),
             )
         });
-        let place = Place {
-            editor: self
-                .editor_top_line(cx)
+        // The new text can wrap differently (OQ-2 of V1.0-09).
+        let place = Place::hidden(
+            self.editor_top_line(cx)
                 .filter(|_| self.mode.shows_editor()),
-            preview: self
-                .preview_top_line(cx)
+            self.preview_top_line(cx)
                 .filter(|_| self.mode.shows_preview()),
-        };
+        );
         self.pending_reload = Some(ReloadPlace { selection, place });
         self.disk_notice = None;
         self.open_file(path, None, cx);
@@ -1568,20 +1629,63 @@ impl DocumentView {
     /// In a split mode with scroll sync off, the preview of a file that
     /// already shows keeps its place and only marks the match, as for find
     /// (owner, PR #167).
-    pub fn go_to_match(&mut self, target: MatchTarget, cx: &mut Context<Self>) {
+    ///
+    /// `shown`: the tab was the active tab before, so its panes have their
+    /// layout at the width they show at. Then the panes go to the match
+    /// and the find bar opens now, so the next frame shows the match with
+    /// no frame between (V1.0-09). Else the panes are hidden until the
+    /// place applies after their layout.
+    pub fn go_to_match(
+        &mut self,
+        target: MatchTarget,
+        shown: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.load_task.is_some() || self.loaded.is_some() || self.document.is_none() {
             self.pending_match = Some(target);
-        } else {
-            let keep_preview = self.mode.is_split() && !self.scroll_sync;
-            self.place_at_match(target, keep_preview, cx);
+            return;
+        }
+        let keep_preview = self.mode.is_split() && !self.scroll_sync;
+        // A place that waits (a mode change, a zoom) or text that an
+        // editor that shows has not got yet needs the next layout.
+        let now = shown
+            && self.pending_place.is_none()
+            && (self.pending_text.is_none() || !self.mode.shows_editor())
+            && !self.place_waits_for_render;
+        self.place_at_match(target, keep_preview, !now, cx);
+        if now {
+            // The bar first: in Read mode the reveal needs its current
+            // match.
+            if let Some(pending) = self.pending_find.take() {
+                self.show_match_query(pending, window, cx);
+            }
+            // The preview shows this match where its last reveal put it (a
+            // second click): the place by the fraction of the block would
+            // move it, and the reveal back (V1.0-09).
+            if self.mode.shows_preview() && self.preview.read(cx).shows_revealed_current() {
+                if let Some(place) = &mut self.pending_place {
+                    place.preview = None;
+                }
+                self.reveal_after_place = false;
+            }
+            self.apply_place(cx);
         }
     }
 
     /// Select the match of `target` in the text, or put the cursor at the
     /// start of its line if the text there is not a match now, and give the
     /// panes the match line as their place. Never selects text that is not
-    /// a match. With `keep_preview` the preview does not move.
-    fn place_at_match(&mut self, target: MatchTarget, keep_preview: bool, cx: &mut Context<Self>) {
+    /// a match. With `keep_preview` the preview does not move. With
+    /// `hide_panes` the panes are hidden until the place applies, as for a
+    /// file that loads.
+    fn place_at_match(
+        &mut self,
+        target: MatchTarget,
+        keep_preview: bool,
+        hide_panes: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(document) = &self.document else {
             return;
         };
@@ -1617,9 +1721,13 @@ impl DocumentView {
             }
         }
         let line = line as f64;
+        // A file that shows keeps its view until the place applies, with
+        // no empty frame (V1.0-09); a place that waits keeps its hiding.
+        let hide_panes = hide_panes || self.pending_place.is_some_and(|place| place.hide_panes);
         self.pending_place = Some(Place {
             editor: Some((line - MATCH_CONTEXT_LINES).max(0.)),
             preview: (!keep_preview).then_some(line),
+            hide_panes,
         });
         self.remembered = Remembered::default();
         // In Read mode the preview bar opens (V1.0-06): its current match
@@ -1850,7 +1958,10 @@ impl DocumentView {
         }
         // The editor follows the preview. A reopened tab brings its own
         // editor scroll.
-        self.pending_place = self.pending_editor_view.is_none().then(Place::default);
+        self.pending_place = self
+            .pending_editor_view
+            .is_none()
+            .then(|| Place::hidden(None, None));
         if let Some(kept) = self.pending_reload.take().filter(|_| reload) {
             if let (Some((start, end)), Some(document)) = (kept.selection, &self.document) {
                 let text = document.text();
@@ -1867,7 +1978,7 @@ impl DocumentView {
         }
         if let Some(target) = self.pending_match.take() {
             // A file that loads has no preview place to keep.
-            self.place_at_match(target, false, cx);
+            self.place_at_match(target, false, true, cx);
         }
         self.first_parse_pending = !parsed && !self.kind.source_only();
         if self.first_parse_pending {
@@ -2288,16 +2399,15 @@ impl DocumentView {
                     let (ix, same) = doc.find_item(item);
                     doc.line_at_item_fraction(ix, if same { *fraction } else { 0. })
                 });
-        Place {
-            editor: mode
-                .shows_editor()
+        // The panes of the new mode can have another width.
+        Place::hidden(
+            mode.shows_editor()
                 .then(|| editor.or(own_editor).or(preview))
                 .flatten(),
-            preview: mode
-                .shows_preview()
+            mode.shows_preview()
                 .then(|| preview.or(own_preview).or(editor))
                 .flatten(),
-        }
+        )
     }
 
     /// The preview block at source line `line`, and how far into it that is.
@@ -2704,6 +2814,7 @@ impl DocumentView {
             self.apply_place(cx);
         } else if self.placing_editor {
             self.placing_editor = false;
+            self.placing_editor_line = None;
             if let Some(editor) = &self.editor {
                 self.editor_scroll_y = editor.read(cx).scroll_y_f64();
             }
@@ -2747,10 +2858,16 @@ impl DocumentView {
                 .update(cx, |preview, cx| preview.reveal_current(cx));
         }
         if editor.is_some() {
-            if let Some(line) = place.editor.or_else(|| self.preview_top_line(cx)) {
+            let line = place.editor.or_else(|| self.preview_top_line(cx));
+            if let Some(line) = line {
                 self.scroll_editor_to_line(line, cx);
             }
             self.placing_editor = true;
+            self.placing_editor_line = line;
+        } else {
+            // No editor shows: no layout of it to wait for.
+            self.placing_editor = false;
+            self.placing_editor_line = None;
         }
         // Draw again: the panes are hidden until now
         // (`hidden_until_placed`). Also if nothing scrolled, as for a new
@@ -2821,6 +2938,9 @@ impl DocumentView {
     /// The source position (a line number with a fraction) at the top of
     /// the editor, once it has a layout.
     fn editor_top_line(&self, cx: &App) -> Option<f64> {
+        if let Some(line) = self.placing_editor_line.filter(|_| self.placing_editor) {
+            return Some(line);
+        }
         let editor = self.editor.as_ref()?.read(cx);
         let line_height = editor.line_height()?;
         let top = (-editor.scroll_y_f64()).max(0.) / f64::from(f32::from(line_height));
@@ -3190,7 +3310,7 @@ impl DocumentView {
     /// but it does not paint. The parent paints the background.
     fn hidden_until_placed(&self, pane: impl IntoElement) -> gpui::Div {
         let wrapper = div().size_full();
-        let wrapper = if self.pending_place.is_some() {
+        let wrapper = if self.panes_hidden() {
             wrapper.invisible()
         } else {
             wrapper
@@ -3214,6 +3334,25 @@ impl Render for DocumentView {
         self.prepare_editor(window, cx);
         if let Some(pending) = self.pending_find.take() {
             self.show_match_query(pending, window, cx);
+        }
+        if self.panes_hidden() {
+            self.hidden_frames += 1;
+        }
+        if self.pending_place.is_some() {
+            self.waiting_frames += 1;
+        }
+        let scroll = (
+            self.editor
+                .as_ref()
+                .map(|editor| editor.read(cx).scroll_y_f64()),
+            self.preview.read(cx).scroll_top(),
+        );
+        if self
+            .drawn_scroll
+            .replace(scroll)
+            .is_some_and(|last| last != scroll)
+        {
+            self.pane_moves += 1;
         }
         // The disk bar above the panes; the panes take the rest.
         let root = v_flex()

@@ -501,7 +501,9 @@ impl WorkspaceView {
         let open_texts = self.open_texts(root.clone());
         let search_panel =
             cx.new(|cx| SearchPanel::new(root.clone(), file_index.clone(), open_texts, window, cx));
-        cx.subscribe(&search_panel, Self::on_search_panel_event)
+        // With the window: a result opens with its find bar in the same
+        // frame (V1.0-09).
+        cx.subscribe_in(&search_panel, window, Self::on_search_panel_event)
             .detach();
         self.search_panel = Some(search_panel);
         self.watches.watch_root(&root, cx);
@@ -1245,8 +1247,9 @@ impl WorkspaceView {
 
     fn on_search_panel_event(
         &mut self,
-        _: Entity<SearchPanel>,
+        _: &Entity<SearchPanel>,
         event: &SearchPanelEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -1261,7 +1264,7 @@ impl WorkspaceView {
                     range: range.clone(),
                     query: query.clone(),
                 };
-                self.open_at_match(path.clone(), target, cx);
+                self.open_at_match(path.clone(), target, window, cx);
             }
             // The query is part of the session.
             SearchPanelEvent::SessionChanged => cx.notify(),
@@ -1580,7 +1583,14 @@ impl WorkspaceView {
     /// bars get the query (#107 Q2), so ⌘G goes to the next match. The
     /// focus goes to the tab: its editor if it shows, else its preview
     /// (#107 Q1).
-    pub fn open_at_match(&mut self, path: PathBuf, target: MatchTarget, cx: &mut Context<Self>) {
+    pub fn open_at_match(
+        &mut self,
+        path: PathBuf,
+        target: MatchTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active = self.active_document.clone();
         let Some(document) = self
             .open_tab(path, None, false, cx)
             .and_then(|id| self.documents.get(&id).cloned())
@@ -1589,7 +1599,11 @@ impl WorkspaceView {
         };
         // Only when a tab opens: else ⌘G would get a query with no file.
         *self.find_memory.borrow_mut() = target.query.clone();
-        document.update(cx, |document, cx| document.go_to_match(target, cx));
+        // A tab that was active shows at its width now (V1.0-09).
+        let shown = active.as_ref() == Some(&document);
+        document.update(cx, |document, cx| {
+            document.go_to_match(target, shown, window, cx)
+        });
         self.focus_active = true;
         cx.notify();
     }

@@ -980,8 +980,10 @@ fn a_search_result_of_a_closed_file_keeps_the_mode_and_goes_to_the_match(cx: &mu
         range: 3..7,
         query: FindQuery::new("Part"),
     };
-    flow.view
-        .update(cx, |view, cx| view.open_at_match(path, target, cx));
+    flow.view.update_in(
+        &mut VisualTestContext::from_window(flow.handle, cx),
+        |view, window, cx| view.open_at_match(path, target, window, cx),
+    );
     flow.draw(cx);
     assert_eq!(flow.mode(cx), ViewMode::SplitVertical);
     let document = flow.document(cx);
