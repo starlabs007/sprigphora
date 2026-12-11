@@ -3248,7 +3248,7 @@ impl WorkspaceView {
             })
             .cursor_pointer()
             .when_some(tooltip, |tab, path| {
-                tab.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+                tab.tooltip(crate::tooltips::text_tooltip(path))
             })
             .on_click(cx.listener(move |this, _, _, cx| this.activate_tab_id(id, cx)))
             .child(label)

@@ -6,16 +6,16 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_document::find::FindQuery;
 use sprig_ui::{
     DocumentView, MAX_CLOSED_TABS, MatchTarget, SettingsStore, SplitLayout, ViewMode,
-    WorkspaceView, strings,
+    WorkspaceView, strings, tooltips,
 };
 use tempfile::TempDir;
 
@@ -1062,4 +1062,57 @@ fn reopen_of_a_file_that_a_tab_shows_uses_up_its_entry(cx: &mut TestAppContext) 
     assert_eq!(flow.tabs(cx), ["c.md"]);
     assert_eq!(closed_tab_count(&flow, cx), 0);
     assert!(kept(cx).tabs().is_empty());
+}
+
+/// How long a test waits with the pointer still for a tooltip: past gpui's
+/// tooltip delay (500 ms, private to gpui).
+const TOOLTIP_WAIT: Duration = Duration::from_secs(1);
+
+/// Move the pointer to `at` in `handle`, wait for the tooltip delay, and
+/// say whether the tooltip with `text` shows (#164).
+pub(crate) fn tooltip_shows(
+    handle: AnyWindowHandle,
+    at: Point<Pixels>,
+    text: &str,
+    cx: &mut TestAppContext,
+) -> bool {
+    let mut visual = VisualTestContext::from_window(handle, cx);
+    visual.simulate_mouse_move(at, None::<MouseButton>, Modifiers::none());
+    visual.run_until_parked();
+    cx.executor().advance_clock(TOOLTIP_WAIT);
+    cx.run_until_parked();
+    cx.update(|cx| {
+        handle
+            .update(cx, |_, window, cx| window.render_frame(cx))
+            .unwrap()
+    });
+    let selector: &'static str = Box::leak(tooltips::selector(text).into_boxed_str());
+    VisualTestContext::from_window(handle, cx)
+        .debug_bounds(selector)
+        .is_some()
+}
+
+/// Smoke 6.1 (#164): the pointer on a tab shows the tooltip with the path,
+/// also on the tab of a binary file (#170).
+#[gpui::test]
+fn a_tab_shows_its_path_in_a_tooltip(cx: &mut TestAppContext) {
+    let flow = open(&[("a.md", "# A\n"), ("data.bin", "\0\0binary")], cx);
+    flow.open_file("a.md", cx);
+    flow.open_file("data.bin", cx);
+    for (ix, name) in ["a.md", "data.bin"].into_iter().enumerate() {
+        let selector: &'static str = Box::leak(format!("tab-{ix}").into_boxed_str());
+        let tab = flow.visual(cx).debug_bounds(selector).unwrap();
+        let path = flow.root.join(name).to_string_lossy().into_owned();
+        assert!(!tooltip_shows_now(&flow, &path, cx), "no tooltip before");
+        assert!(
+            tooltip_shows(flow.handle, tab.center(), &path, cx),
+            "the tooltip of {name} shows"
+        );
+    }
+}
+
+/// Whether the tooltip with `text` shows now, with no hover.
+fn tooltip_shows_now(flow: &Flow, text: &str, cx: &TestAppContext) -> bool {
+    let selector: &'static str = Box::leak(tooltips::selector(text).into_boxed_str());
+    flow.visual(cx).debug_bounds(selector).is_some()
 }

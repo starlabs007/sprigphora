@@ -65,6 +65,7 @@ use crate::{
     layout,
     quick_open::FileIndexModel,
     strings,
+    tooltips::text_tooltip,
 };
 
 /// The key context of the panel.
@@ -1123,16 +1124,20 @@ impl SearchPanel {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let on = self.option(option);
-        div().debug_selector(move || id.into()).child(
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .icon(icon)
-                .selected(on)
-                .tooltip(tooltip)
-                .accessibility_label(tooltip)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_option(option, !on, cx))),
-        )
+        // The tooltip is on the wrapper, so a test can find it (#164).
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .tooltip(text_tooltip(tooltip))
+            .child(
+                Button::new(id)
+                    .ghost()
+                    .xsmall()
+                    .icon(icon)
+                    .selected(on)
+                    .accessibility_label(tooltip)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_option(option, !on, cx))),
+            )
     }
 
     fn render_fields(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1185,18 +1190,21 @@ impl SearchPanel {
                             ),
                     )
                     .child(
-                        div().debug_selector(|| "search-filters".into()).child(
-                            Button::new("search-filters")
-                                .ghost()
-                                .xsmall()
-                                .icon(icons::SEARCH_FILTERS)
-                                .selected(filters_shown)
-                                .tooltip(strings::SEARCH_TOGGLE_FILTERS)
-                                .accessibility_label(strings::SEARCH_TOGGLE_FILTERS)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_filters_shown(!filters_shown, cx)
-                                })),
-                        ),
+                        div()
+                            .id("search-filters-wrapper")
+                            .debug_selector(|| "search-filters".into())
+                            .tooltip(text_tooltip(strings::SEARCH_TOGGLE_FILTERS))
+                            .child(
+                                Button::new("search-filters")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(icons::SEARCH_FILTERS)
+                                    .selected(filters_shown)
+                                    .accessibility_label(strings::SEARCH_TOGGLE_FILTERS)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_filters_shown(!filters_shown, cx)
+                                    })),
+                            ),
                     ),
             )
             .when(filters_shown, |this| {
