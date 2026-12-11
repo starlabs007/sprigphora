@@ -88,7 +88,8 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action(strings::MENU_CLOSE_WINDOW, CloseWindow),
         ]),
         // The text input of gpui-component handles these actions; they are
-        // enabled when a text field has focus.
+        // enabled when a text field has focus. The preview handles Copy and
+        // Select All too (#166): enabled when the preview has the focus.
         Menu::new(strings::MENU_EDIT).items([
             MenuItem::os_action(strings::MENU_UNDO, Undo, OsAction::Undo),
             MenuItem::os_action(strings::MENU_REDO, Redo, OsAction::Redo),

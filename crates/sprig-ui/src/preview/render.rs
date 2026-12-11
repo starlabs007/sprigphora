@@ -21,9 +21,10 @@ use sprig_theme::{MdToken, Theme};
 
 use super::{
     PreviewView, ViewImages,
+    hit::{HitPiece, Hits},
     marks::{FindMarks, MarkStyles, RevealCell, RevealPoint, merge},
     model::{ImageRef, ImageSource, LinkTarget, ListItem, Marker, Node, RichText, Segment},
-    text::table_columns,
+    text::{PreviewText, table_columns},
 };
 use crate::{
     assets::icons,
@@ -129,6 +130,17 @@ pub(super) struct Ctx {
     /// Counts the pieces of one list item, in the order of
     /// [`super::text::for_each_piece`].
     next_piece: usize,
+    /// The text model of the shown document.
+    text: Arc<PreviewText>,
+    /// The selected bytes of `text` (#166), if any.
+    selection: Option<Range<usize>>,
+    /// The style of selected text: the theme selection color.
+    selection_style: HighlightStyle,
+    /// The text layouts that the frame draws, for hit-testing (#166).
+    hits: Hits,
+    /// The text layouts of the list item that is being made, with the
+    /// bytes of their pieces.
+    item_hits: Vec<HitPiece>,
 }
 
 /// The text runs of one piece: its own style runs, then the find marks on
@@ -137,6 +149,8 @@ struct PieceRuns {
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     /// The bytes of the current match in the piece, if it is in it.
     current: Option<Range<usize>>,
+    /// The bytes of the piece in the text model.
+    range: Option<Range<usize>>,
 }
 
 impl Ctx {
@@ -149,6 +163,9 @@ impl Ctx {
         images: Rc<RefCell<ViewImages>>,
         find: Option<Rc<FindMarks>>,
         reveal: Option<RevealCell>,
+        text: Arc<PreviewText>,
+        selection: Option<Range<usize>>,
+        hits: Hits,
         cx: &App,
     ) -> Self {
         let settings = SettingsStore::global(cx);
@@ -176,33 +193,65 @@ impl Ctx {
             mark_styles: MarkStyles::new(ui.warning, ui.background),
             reveal,
             next_piece: 0,
+            text,
+            selection: selection.filter(|range| !range.is_empty()),
+            selection_style: HighlightStyle {
+                background_color: Some(ui.selection),
+                ..HighlightStyle::default()
+            },
+            hits,
+            item_hits: Vec::new(),
         }
     }
 
     /// The next piece of the item, with the text `text`: `runs` (in order,
-    /// with no overlap) with the find marks of the piece on top.
+    /// with no overlap) with the find marks of the piece on top, and the
+    /// selection on top of them.
     fn piece(&mut self, text: &str, runs: &[(Range<usize>, HighlightStyle)]) -> PieceRuns {
         let n = self.next_piece;
         self.next_piece += 1;
-        let marks = self.find.as_ref().and_then(|find| {
-            let range = find.text.piece_range(self.item_ix, n)?;
+        let range = self.text.piece_range(self.item_ix, n);
+        if let Some(range) = &range {
             debug_assert_eq!(
                 range.len(),
                 text.len(),
                 "piece {n} of item {} is not the piece of the text model",
                 self.item_ix
             );
+        }
+        // The find marks are for the text that the view shows (the view
+        // checks it), so the piece has the same bytes in both.
+        let marks = self.find.as_ref().and_then(|find| {
+            let range = find.text.piece_range(self.item_ix, n)?;
             Some(find.for_piece(&range, self.mark_styles))
         });
-        match marks {
-            Some((marks, current)) => PieceRuns {
-                highlights: merge(runs, &marks),
-                current,
-            },
-            None => PieceRuns {
-                highlights: runs.to_vec(),
-                current: None,
-            },
+        let (mut highlights, current) = match marks {
+            Some((marks, current)) => (merge(runs, &marks), current),
+            None => (runs.to_vec(), None),
+        };
+        if let (Some(selected), Some(piece)) = (&self.selection, &range) {
+            let start = selected.start.max(piece.start);
+            let end = selected.end.min(piece.end);
+            if start < end {
+                let local = start - piece.start..end - piece.start;
+                highlights = merge(&highlights, &[(local, self.selection_style)]);
+            }
+        }
+        PieceRuns {
+            highlights,
+            current,
+            range,
+        }
+    }
+
+    /// Keep the layout of the piece with the bytes `range`, for
+    /// hit-testing once it is drawn.
+    fn hit_piece(&mut self, range: Option<Range<usize>>, layout: &gpui::TextLayout) {
+        if let Some(range) = range {
+            self.item_hits.push(HitPiece {
+                range,
+                layout: layout.clone(),
+            });
         }
     }
 
@@ -281,7 +330,19 @@ impl Ctx {
         self.next_id = 0;
         self.next_piece = 0;
         self.item_ix = ix;
+        self.item_hits.clear();
         let content = self.node(node, window, cx);
+        // The text layouts have their place after the content prepaint: an
+        // element after the content gives them to the view then. An item
+        // that is only measured has no prepaint, so it gives none.
+        let item_hits = std::mem::take(&mut self.item_hits);
+        let hits = self.hits.clone();
+        let register = canvas(
+            move |_, _, _| hits.borrow_mut().extend(item_hits),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0();
         let pad_y = px(layout::PREVIEW_PADDING_Y);
         div()
             .id(("preview-item", ix))
@@ -305,8 +366,10 @@ impl Ctx {
                     .text_size(self.size)
                     .line_height(relative(LINE_HEIGHT))
                     .text_color(self.foreground)
+                    .cursor_text()
                     .child(content),
             )
+            .child(register)
             .into_any_element()
     }
 
@@ -376,11 +439,13 @@ impl Ctx {
         let PieceRuns {
             highlights,
             current,
+            range,
         } = self.piece(&text.text, &highlights);
         let styled = StyledText::new(SharedString::from(text.text.clone()))
             .with_highlights(highlights)
             .with_font_family_overrides(fonts);
         let layout = styled.layout().clone();
+        self.hit_piece(range, &layout);
         if text.links.is_empty() {
             return self.with_reveal(styled.into_any_element(), layout, current);
         }
@@ -402,10 +467,12 @@ impl Ctx {
         let PieceRuns {
             highlights,
             current,
+            range,
         } = self.piece(text, &[]);
         let styled =
             StyledText::new(SharedString::from(text.to_owned())).with_highlights(highlights);
         let layout = styled.layout().clone();
+        self.hit_piece(range, &layout);
         self.with_reveal(styled.into_any_element(), layout, current)
     }
 
@@ -583,10 +650,12 @@ impl Ctx {
         let PieceRuns {
             highlights,
             current,
+            range,
         } = self.piece(code, &runs);
         let styled =
             StyledText::new(SharedString::from(code.to_owned())).with_highlights(highlights);
         let layout = styled.layout().clone();
+        self.hit_piece(range, &layout);
         let styled = self.with_reveal(styled.into_any_element(), layout, current);
         let copied = code.to_owned();
         let copy = div()
@@ -682,6 +751,10 @@ impl Ctx {
         // A piece also when it is collapsed: the pieces after it keep
         // their numbers.
         let content = self.plain_piece(text.trim_end_matches('\n'));
+        if !open {
+            // Not drawn: no layout to hit-test (it would have no place).
+            self.item_hits.pop();
+        }
         let view = self.view.clone();
         let header = h_flex()
             .id("front-matter-header")
@@ -936,7 +1009,7 @@ fn alt_or_default(alt: &str) -> &str {
 }
 
 /// The label and the icon of an alert (the GitHub icons).
-fn alert_label(kind: AlertKind) -> (&'static str, IconName) {
+pub(super) fn alert_label(kind: AlertKind) -> (&'static str, IconName) {
     match kind {
         AlertKind::Note => (strings::ALERT_NOTE, icons::ALERT_NOTE),
         AlertKind::Tip => (strings::ALERT_TIP, icons::ALERT_TIP),

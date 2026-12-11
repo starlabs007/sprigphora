@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.70 (V1.0-06: find in the preview, preview text model, split-mode marks, #81) |
+| Status | Draft v0.71 (V1.0-07: select and copy in the preview, #166) |
 | Date | 2026-12-10 |
 | Based on | `docs/PRD.md` v0.25 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -441,7 +441,8 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
     the next match only. The last query and options are kept per window
     (`FindMemory`); find history is E-13 (v1.1). ⌘F and ⌥⌘F put the selected editor text in the find
     field (no Use Selection for Find command): only when the editor shows
-    and has the focus, the selection is on one line, and it is not a match
+    and has the focus (or the preview, with its plain text, #166 OQ-5),
+    the selection is on one line, and it is not a match
     of the last query (so ⌘F after ⌘G or Esc keeps a regex query). In regex
     mode the text is escaped (`find::literal_query`). Else the field keeps
     the last query.
@@ -488,7 +489,8 @@ line numbers, soft wrap and current line highlight (E-7). It adds:
     text that it shows, but only for the same query: a new query removes
     them until its marks are ready. The preview does not scroll for find: with scroll
     sync on it follows the editor (§9.2); with it off it only marks.
-  - The preview has no selection, so the bar keeps `current_shown`: the
+  - Find does not use the preview selection (only ⌘F takes its text), so
+    the bar keeps `current_shown`: the
     preview showed the current match (a step, a new query, open at match),
     so the next step goes one further. A scan that only marks the first
     match from a place (a new text, a bar that moved) does not show it,
@@ -1373,7 +1375,7 @@ M2-04 (#108). The results stay correct when files change, file by file
 
 ## 9. Rendering
 
-### 9.1 Preview (E-1 to E-4, M-1 to M-6, M-10)
+### 9.1 Preview (E-1 to E-4, E-14, M-1 to M-6, M-10)
 
 **[Decided] C-3.** Our own preview renderer, built from the
 block model with gpui elements, not gpui-component `TextView`. Reasons:
@@ -1444,8 +1446,7 @@ Implementation (M0, issue #26), in `sprig-ui/src/preview/`:
   frame where gpui clears the hints for a new width. The estimate has no
   line wraps: 98 % of the measured height for dense text, about 77 % for
   normal text, so the thumb gets a little smaller while the user scrolls.
-- Links: ⌘-click only (a plain click does nothing, so text selection can
-  come later). Schemes `http`, `https`, `mailto`, `ftp`, `xmpp` open with
+- Links: ⌘-click only (a plain click selects text, #166). Schemes `http`, `https`, `mailto`, `ftp`, `xmpp` open with
   the system; other schemes do nothing. A relative path with a Markdown
   extension (`md`, `markdown`, `mdown`, `mkd`) opens in the content area,
   at `#anchor` if given (M0 has no tabs: it replaces the open file); other
@@ -1466,8 +1467,51 @@ Implementation (M0, issue #26), in `sprig-ui/src/preview/`:
   lengths). All pieces are in one string with a line break between them,
   so one scan finds all matches; positions are bytes of that string, and
   a piece knows its item. Not in it: image alt text in a paragraph, list
-  markers, alert titles, footnote labels (#81 OQ-3). Find (§7.1) uses it
-  now; select and copy in the preview (V1.0-07) later.
+  markers, alert titles, footnote labels (#81 OQ-3). Find (§7.1) and
+  select and copy (V1.0-07, below) use it. A piece of source text (code,
+  HTML, front matter) is marked `code`: a triple-click selects one line
+  of it.
+- Select and copy (V1.0-07, #166, E-14), `selection.rs` and `hit.rs`:
+  gpui `StyledText` has no selection, so the preview has its own. A
+  `Selection` is two bytes of the `PreviewText` string (anchor and head),
+  not screen positions, so ⌘A and copy need no layout: they work also for
+  blocks that are not measured. After an edit each end moves with its
+  block (`PreviewText::place_in`), as the find place does.
+  - Hit-testing: each frame, the renderer keeps the `TextLayout` of each
+    drawn piece with its bytes; an empty `canvas` after each list item
+    gives them to the view in its prepaint, when they have their place
+    (a measured block that is not drawn gives none). A mouse event finds
+    the drawn piece nearest to the point (first by height, then by side),
+    then the nearest character edge in it.
+  - Mouse: a press puts the place, a double-click selects a word (Unicode
+    word edges), a triple-click a piece (a line of source text);
+    shift-click extends from the anchor; a drag goes on in the unit of the
+    press. While a drag is on, a `canvas` adds window mouse listeners, so
+    the drag follows the mouse also out of the view. Past the top or the
+    bottom of the view, a timer scrolls every 16 ms by the distance past
+    the edge (1 to 3 lines) and extends the selection. ⌘-click is for
+    links: the selection does not change. The I-beam shows over text.
+  - The selection draws as one more highlight run (the theme `selection`
+    color), merged over the style runs and the find marks.
+  - Keys and menus: ⌘C and ⌘A in the `Preview` key context, bound to the
+    text field actions `Copy` and `SelectAll`, so Edit ▸ Copy and Select
+    All are enabled when the preview has the focus. A right-click menu has
+    Copy and Select All (#166 OQ-6); its actions go to the preview.
+  - Focus: in Read mode a click gives the preview the focus. In a split
+    mode a plain click does not (#167); a press that selects text (a drag,
+    a double- or triple-click, shift-click) and Select All do, so ⌘C copies
+    the preview.
+  - Plain text (`plain_text`), as browsers do for `text/plain`: the shown
+    text (no Markdown markers); a blank line between blocks; list items
+    with `-` or their number, nested items indented under the marker
+    (#166 OQ-2); task items with `[ ]` / `[x]` (OQ-3); table cells with a
+    tab, rows with a line break; code with its lines; the alt text of an
+    image in a paragraph (OQ-4); the alert title and the footnote label.
+    Collapsed front matter is left out. Text between two pieces (breaks,
+    markers, alt text) is in the copy when the selection covers the line
+    break between them in the model; text before the first piece or after
+    the last only with all the text selected. The clipboard gets only
+    plain text. "Copy as Markdown" is v1.1 (#166 OQ-1).
 - Source runs (#81 OQ-5): each piece has `SourceRun`s, from the source
   range of each inline (`Inline::range`). A run is exact if the source
   holds the shown text as it is (plain text, the code of a code span, a

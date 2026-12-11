@@ -52,6 +52,8 @@ mod preview_find_tests;
 #[cfg(test)]
 mod preview_flow_tests;
 #[cfg(test)]
+mod preview_select_tests;
+#[cfg(test)]
 mod quick_open_flow_tests;
 #[cfg(test)]
 mod remote_flow_tests;

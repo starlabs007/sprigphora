@@ -4,11 +4,16 @@
 //! variable item heights, so only the visible blocks are laid out (P-4).
 //! One list item is one top-level block. The view only reads: it never
 //! writes to disk (F-11).
+//!
+//! The user can select text with the mouse and ⌘A, and copy it as plain
+//! text (#166, E-14): see [`selection`].
 
+mod hit;
 mod load;
 mod marks;
 mod model;
 mod render;
+mod selection;
 mod text;
 
 use std::{
@@ -18,14 +23,22 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ListAlignment, ListOffset, ListState, MouseButton, ParentElement as _, Pixels, Render,
-    RenderImage, Styled as _, Subscription, Window, canvas, div, list, px,
+    App, ClipboardItem, Context, DispatchPhase, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
+    RenderImage, Styled as _, Subscription, Task, Window, canvas, div, list, point, px,
 };
-use gpui_component::{ActiveTheme as _, scroll::ScrollableElement as _, v_flex};
+use gpui_component::{
+    ActiveTheme as _,
+    input::{Copy, SelectAll},
+    menu::ContextMenuExt as _,
+    scroll::ScrollableElement as _,
+    v_flex,
+};
 
 pub use load::{LoadedFile, load_file, parse_preview, read_only_notice};
 pub use marks::FindMarks;
@@ -35,8 +48,10 @@ pub use model::{
     MAX_REMOTE_IMAGES, Marker, Node, PreviewDoc, RichText, Segment, SourceRun, Span,
 };
 pub use render::{IMAGE_PLACEHOLDER_SELECTOR, IMAGE_SELECTOR, text_line_height};
+pub use selection::{Selection, Unit, plain_text, unit_at};
 pub use text::{PIECE_SEPARATOR, Piece, PieceRef, PreviewText, for_each_piece, match_at};
 
+use hit::Hits;
 use marks::{RevealCell, RevealPoint};
 
 use crate::{
@@ -46,6 +61,7 @@ use crate::{
     images::{self, ImageKey},
     layout,
     settings::SettingsStore,
+    strings,
     theme::ThemeStore,
     zoom::Zoom,
 };
@@ -120,9 +136,39 @@ pub struct PreviewView {
     /// matches: the place of the current match in the old text, moved with
     /// its block ([`PreviewText::place_in`], review of #167).
     find_place: Option<usize>,
+    /// The selected text (#166), in bytes of the shown text model. An
+    /// empty selection is the place of the last click (shift-click
+    /// extends from it).
+    selection: Option<Selection>,
+    /// Set while the user drags to select.
+    drag: Option<Drag>,
+    /// The text layouts that the last frame drew, for hit-testing.
+    hits: Hits,
+    /// Scrolls the view while a drag is past its top or bottom edge.
+    autoscroll: Option<Task<()>>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
+
+/// A drag that selects text (#166).
+#[derive(Debug, Clone)]
+struct Drag {
+    /// The unit of the press: a drag selects whole units.
+    unit: Unit,
+    /// What the press selected: the selection always holds it.
+    origin: Range<usize>,
+    /// The last place of the mouse, in window coordinates.
+    position: Point<Pixels>,
+}
+
+/// The time between two scroll steps while a drag is past the edge of the
+/// view (#166): one frame at 60 Hz.
+const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(16);
+
+/// The most lines of body text that one scroll step of a drag past the edge
+/// scrolls. A step is the distance of the mouse past the edge, at least one
+/// line: the further the mouse, the faster the scroll.
+const AUTOSCROLL_MAX_LINES: f32 = 3.;
 
 /// A scroll to the current match that waits for a frame.
 #[derive(Debug, Clone, Copy, Default)]
@@ -206,6 +252,10 @@ impl PreviewView {
             revealed: None,
             focus_on_click: Rc::new(Cell::new(true)),
             find_place: None,
+            selection: None,
+            drag: None,
+            hits: Rc::default(),
+            autoscroll: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -229,6 +279,10 @@ impl PreviewView {
         self.find_place = self.find_place_in(&doc, |old, item| {
             same_file.then(|| doc.find_item(&old.items[item]).0)
         });
+        self.selection = self.selection_in(&doc, |item| {
+            same_file.then(|| doc.find_item(&self.doc.items[item]).0)
+        });
+        self.end_drag(cx);
         self.reset_list(&doc, cx);
         // The document comes from disk again: images load again if they
         // failed, and local ones in case they changed (#59).
@@ -379,6 +433,8 @@ impl PreviewView {
             }
         };
         let place = self.find_place_in(&doc, |_, item| Some(new_item(item)));
+        self.selection = self.selection_in(&doc, |item| Some(new_item(item)));
+        self.end_drag(cx);
         if !old_range.is_empty() || new_count > 0 {
             self.list.splice(old_range, new_count);
             // The new items have no hint yet.
@@ -406,6 +462,235 @@ impl PreviewView {
             mapped.unwrap_or(item)
         })?;
         mapped.map(|_| place)
+    }
+
+    /// The selection in `new`, a newer version of the shown document: each
+    /// end moved with its block ([`PreviewText::place_in`]). `new_item`
+    /// gives the item in `new` of an item of the shown document, if there
+    /// is one; without one the selection goes.
+    fn selection_in(
+        &self,
+        new: &PreviewDoc,
+        new_item: impl Fn(usize) -> Option<usize>,
+    ) -> Option<Selection> {
+        let selection = self.selection?;
+        let place = |at: usize| {
+            let mapped = Cell::new(true);
+            let place = self.doc.text.place_in(at, &new.text, |item| {
+                new_item(item).unwrap_or_else(|| {
+                    mapped.set(false);
+                    item
+                })
+            })?;
+            mapped.get().then_some(place)
+        };
+        Some(Selection {
+            anchor: place(selection.anchor)?,
+            head: place(selection.head)?,
+        })
+    }
+
+    /// The selection (#166), in bytes of [`Self::find_text`].
+    pub fn selection(&self) -> Option<Selection> {
+        self.selection
+    }
+
+    /// Select the bytes `anchor` to `head` of [`Self::find_text`] (tests,
+    /// and the view itself).
+    pub fn set_selection(&mut self, anchor: usize, head: usize, cx: &mut Context<Self>) {
+        let len = self.doc.text.len();
+        self.selection = Some(Selection {
+            anchor: anchor.min(len),
+            head: head.min(len),
+        });
+        cx.notify();
+    }
+
+    /// The selected text as plain text (#166): what ⌘C copies. `None` if
+    /// no text is selected.
+    pub fn selected_text(&self) -> Option<String> {
+        let selection = self.selection.filter(|selection| !selection.is_empty())?;
+        Some(plain_text(&self.doc, selection.range(), self.find_hidden()))
+    }
+
+    /// ⌘C, Edit ▸ Copy: copy the selection as plain text (#166). The
+    /// clipboard gets only text.
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// ⌘A, Edit ▸ Select All: select all the text of the preview, also of
+    /// the blocks that are not drawn. From the right-click menu in a split
+    /// mode, the preview takes the focus, so ⌘C copies it.
+    fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_drag(cx);
+        self.take_focus(window, cx);
+        self.set_selection(0, self.doc.text.len(), cx);
+    }
+
+    /// The place in the text under `position`, from the last frame; a
+    /// point above or below the view finds the nearest drawn text.
+    fn place_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let view = self.list.viewport_bounds();
+        let y = if view.size.height > Pixels::ZERO {
+            position.y.clamp(view.top(), view.bottom())
+        } else {
+            position.y
+        };
+        hit::place_at(&self.hits.borrow(), point(position.x, y))
+    }
+
+    /// A press of the left button: start a selection (#166). One click
+    /// puts the place, a double-click selects a word, a triple-click a
+    /// paragraph; shift-click extends the selection. ⌘-click is for links
+    /// (M-6): the selection does not change.
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.modifiers.platform {
+            return;
+        }
+        let Some(at) = self.place_at(event.position) else {
+            self.selection = None;
+            cx.notify();
+            return;
+        };
+        let unit = Unit::from_clicks(event.click_count);
+        let found = unit_at(&self.doc.text, at, unit);
+        let (origin, selection) = match self.selection {
+            Some(old) if event.modifiers.shift => {
+                let head = if found.start < old.anchor {
+                    found.start
+                } else {
+                    found.end
+                };
+                (
+                    old.anchor..old.anchor,
+                    Selection {
+                        anchor: old.anchor,
+                        head,
+                    },
+                )
+            }
+            _ => (
+                found.clone(),
+                Selection {
+                    anchor: found.start,
+                    head: found.end,
+                },
+            ),
+        };
+        self.selection = Some(selection);
+        self.drag = Some(Drag {
+            unit,
+            origin,
+            position: event.position,
+        });
+        if !selection.is_empty() {
+            self.take_focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The mouse moved to `position` during a drag: the selection goes
+    /// from the press to there, in whole units. Past the top or the bottom
+    /// of the view, the view scrolls.
+    fn drag_to(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = &mut self.drag else {
+            return;
+        };
+        drag.position = position;
+        self.extend_drag(window, cx);
+        if self.edge_distance().is_some() {
+            if self.autoscroll.is_none() {
+                self.autoscroll = Some(cx.spawn_in(window, async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(AUTOSCROLL_INTERVAL).await;
+                        let stepped =
+                            this.update_in(cx, |this, window, cx| this.autoscroll_step(window, cx));
+                        if stepped.is_err() {
+                            break;
+                        }
+                    }
+                }));
+            }
+        } else {
+            self.autoscroll = None;
+        }
+    }
+
+    /// Move the selection head to the place of the drag.
+    fn extend_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.clone() else {
+            return;
+        };
+        let Some(at) = self.place_at(drag.position) else {
+            return;
+        };
+        let found = unit_at(&self.doc.text, at, drag.unit);
+        let selection = if found.start < drag.origin.start {
+            Selection {
+                anchor: drag.origin.end,
+                head: found.start,
+            }
+        } else {
+            Selection {
+                anchor: drag.origin.start,
+                head: found.end.max(drag.origin.end),
+            }
+        };
+        if self.selection != Some(selection) {
+            self.selection = Some(selection);
+            cx.notify();
+        }
+        if !selection.is_empty() {
+            self.take_focus(window, cx);
+        }
+    }
+
+    /// How far the drag is past the top (less than 0) or the bottom (more
+    /// than 0) of the view, if it is past one.
+    fn edge_distance(&self) -> Option<Pixels> {
+        let drag = self.drag.as_ref()?;
+        let view = self.list.viewport_bounds();
+        let y = drag.position.y;
+        if y < view.top() {
+            Some(y - view.top())
+        } else if y > view.bottom() {
+            Some(y - view.bottom())
+        } else {
+            None
+        }
+    }
+
+    /// One scroll step of a drag past the edge, then the selection goes to
+    /// the text that came into view.
+    fn autoscroll_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(distance) = self.edge_distance() else {
+            return;
+        };
+        let line = self.text_line_height(cx);
+        let step = distance.abs().clamp(line, line * AUTOSCROLL_MAX_LINES);
+        self.list
+            .scroll_by(if distance < Pixels::ZERO { -step } else { step });
+        self.extend_drag(window, cx);
+        cx.notify();
+    }
+
+    /// The drag ended (the button is up).
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() {
+            cx.notify();
+        }
+        self.autoscroll = None;
+    }
+
+    /// A selection started: the preview takes the focus, so ⌘C copies it,
+    /// also in a split mode where a click does not take it (#166).
+    fn take_focus(&self, window: &mut Window, cx: &mut App) {
+        if !self.focus_handle.is_focused(window) {
+            window.focus(&self.focus_handle, cx);
+        }
     }
 
     /// Where find goes on from in the shown text, if the find bar showed a
@@ -906,6 +1191,44 @@ impl Render for PreviewView {
             cx.emit(PreviewEvent::Scrolled);
         }
         let view = cx.entity().downgrade();
+        // The items of this frame give their text layouts again.
+        self.hits.borrow_mut().clear();
+        let text = self.doc.text.clone();
+        let selection = self.selection.map(|selection| selection.range());
+        let hits = self.hits.clone();
+        // While a drag selects, the view follows the mouse also out of its
+        // bounds, until the button is up.
+        let drag_listener = self.drag.is_some().then(|| {
+            let view = view.clone();
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    window.on_mouse_event({
+                        let view = view.clone();
+                        move |event: &MouseMoveEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Bubble {
+                                return;
+                            }
+                            // An error means that the view closed.
+                            let _ = view.update(cx, |this, cx| {
+                                if event.pressed_button == Some(MouseButton::Left) {
+                                    this.drag_to(event.position, window, cx);
+                                } else {
+                                    this.end_drag(cx);
+                                }
+                            });
+                        }
+                    });
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                            let _ = view.update(cx, |this, cx| this.end_drag(cx));
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        });
         let count = self.doc.items.len();
         let front_matter_open = self.front_matter_open;
         let zoom = self.zoom;
@@ -963,6 +1286,9 @@ impl Render for PreviewView {
                     this.images.clone(),
                     find.clone(),
                     reveal.clone(),
+                    text.clone(),
+                    selection.clone(),
+                    hits.clone(),
                     cx,
                 );
                 match this.doc.items.get(ix) {
@@ -983,8 +1309,11 @@ impl Render for PreviewView {
             .on_action(cx.listener(Self::scroll_page_down))
             .on_action(cx.listener(Self::scroll_line_up))
             .on_action(cx.listener(Self::scroll_line_down))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::select_all))
             // gpui focuses an element that tracks focus on a mouse down,
-            // unless a listener prevents it; this one runs first.
+            // unless a listener prevents it; this one runs first. A press
+            // that selects text takes the focus itself (#166).
             .on_mouse_down(MouseButton::Left, {
                 let focus_on_click = self.focus_on_click.clone();
                 move |_, window, _| {
@@ -993,6 +1322,7 @@ impl Render for PreviewView {
                     }
                 }
             })
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .size_full()
             .bg(theme.background)
             .child(
@@ -1004,8 +1334,20 @@ impl Render for PreviewView {
                     .child(items)
                     .children(hint)
                     .children(revealer)
+                    .children(drag_listener)
                     .vertical_scrollbar(&self.list),
             )
+            // OQ-6 of #166: Copy and Select All on a right-click. They go
+            // to the preview, also in a split mode where the editor keeps
+            // the focus.
+            .context_menu({
+                let focus = self.focus_handle.clone();
+                move |menu, _, _| {
+                    menu.action_context(focus.clone())
+                        .menu(strings::MENU_COPY, Box::new(Copy))
+                        .menu(strings::MENU_SELECT_ALL, Box::new(SelectAll))
+                }
+            })
     }
 }
 
