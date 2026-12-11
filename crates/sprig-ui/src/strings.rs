@@ -516,6 +516,15 @@ pub const SETTINGS_OPEN_FAILED: &str = "Cannot open the settings file.";
 pub const MENU_COMPARE_WITH_HEAD: &str = "Compare with HEAD";
 /// Status bar: the mode of a diff tab (G-7, G-8).
 pub const STATUS_DIFF: &str = "Diff";
+/// Status bar: the cursor of the editor stopped blinking, to save power
+/// (P-8, #174).
+pub const STATUS_IDLE: &str = "Idle";
+
+/// The tooltip of "Idle" in the status bar, with the idle timeout of the
+/// cursor blink.
+pub fn status_idle_tooltip(seconds: u64) -> String {
+    format!("The cursor stops blinking after {seconds} s with no input, to save power.")
+}
 
 /// File menu: Close Tab (⌘W, T-1).
 pub const MENU_CLOSE_TAB: &str = "Close Tab";

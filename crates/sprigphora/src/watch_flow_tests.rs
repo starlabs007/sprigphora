@@ -746,3 +746,35 @@ fn compare_follows_the_disk_and_the_tab(cx: &mut TestAppContext) {
         DiffContent::NoChanges
     ));
 }
+
+/// A reload puts the text in the focused editor with no `Change` event,
+/// but gpui-base starts the cursor blink again: "Idle" goes, as the blink
+/// comes back (#174 review).
+#[gpui::test]
+fn a_reload_removes_idle(cx: &mut TestAppContext) {
+    use sprig_ui::idle::CURSOR_BLINK_IDLE_TIMEOUT;
+
+    let flow = open(cx);
+    cx.update(|cx| {
+        flow.handle
+            .update(cx, |_, window, _| window.activate_window())
+    })
+    .unwrap();
+    let document = flow.document(cx);
+    document.update_in(&mut flow.visual(cx), |document, window, cx| {
+        document.focus(window, cx)
+    });
+    flow.set_cursor(0, cx);
+    cx.executor().advance_clock(CURSOR_BLINK_IDLE_TIMEOUT);
+    flow.draw(cx);
+    assert!(flow.shows("status-idle", cx));
+
+    // The cursor stays at 0: no cursor move starts the time again.
+    fs::write(flow.path(), "new text\n").unwrap();
+    flow.send(vec![FsEvent::Modified(flow.path())], cx);
+    assert_eq!(flow.cursor(cx), 0);
+    assert!(!flow.shows("status-idle", cx));
+    cx.executor().advance_clock(CURSOR_BLINK_IDLE_TIMEOUT);
+    flow.draw(cx);
+    assert!(flow.shows("status-idle", cx));
+}

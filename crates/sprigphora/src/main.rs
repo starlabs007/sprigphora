@@ -37,6 +37,8 @@ mod guard_flow_tests;
 #[cfg(test)]
 mod highlight_tests;
 #[cfg(test)]
+mod idle_flow_tests;
+#[cfg(test)]
 mod image_flow_tests;
 mod keymap;
 mod logging;
