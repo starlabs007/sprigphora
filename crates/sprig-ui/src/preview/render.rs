@@ -8,7 +8,7 @@ use std::{cell::RefCell, ops::Range, path::Path, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, ClipboardItem, ElementId, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, InteractiveText, IntoElement, ParentElement as _, Pixels,
+    InteractiveElement as _, InteractiveText, IntoElement, MouseButton, ParentElement as _, Pixels,
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText,
     WeakEntity, Window, canvas, div, img, prelude::FluentBuilder as _, px, relative,
 };
@@ -235,6 +235,14 @@ impl Ctx {
             if start < end {
                 let local = start - piece.start..end - piece.start;
                 highlights = merge(&highlights, &[(local, self.selection_style)]);
+                // The current match shows over the selection, so the user
+                // sees where find is (review of #192).
+                if let Some(current) = &current {
+                    highlights = merge(
+                        &highlights,
+                        &[(current.clone(), self.mark_styles.current())],
+                    );
+                }
             }
         }
         PieceRuns {
@@ -672,6 +680,8 @@ impl Ctx {
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
             })
+            // A press on the button is not a text press (#166).
+            .on_mouse_down(MouseButton::Left, stop_press)
             .invisible()
             .group_hover(CODE_GROUP, |style| style.visible());
         let corner = h_flex()
@@ -775,7 +785,9 @@ impl Ctx {
             .on_click(move |_, _, cx| {
                 view.update(cx, |view, cx| view.toggle_front_matter(cx))
                     .ok();
-            });
+            })
+            // A press on the header is not a text press (#166).
+            .on_mouse_down(MouseButton::Left, stop_press);
         self.code_box()
             .gap(self.em(LIST_ITEM_GAP_EM))
             .child(header)
@@ -1032,4 +1044,13 @@ fn follow_on_command_click(
     }
     view.update(cx, |view, cx| view.follow_link(target, cx))
         .ok();
+}
+
+/// Stop a press on a control (a button, the front matter header) here, so
+/// that the preview does not take it as a text press: it would move the
+/// selection and start a drag (#166). gpui calls the listeners of a child
+/// before those of its parent, and the click listener of the control
+/// before this one.
+fn stop_press(_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App) {
+    cx.stop_propagation();
 }

@@ -57,12 +57,18 @@ pub enum Unit {
     Piece,
 }
 
+/// The click count of a single click (gpui counts the clicks of a press).
+const SINGLE_CLICK: usize = 1;
+/// The click count of a double-click.
+const DOUBLE_CLICK: usize = 2;
+
 impl Unit {
-    /// The unit of a press with `click_count` clicks.
+    /// The unit of a press with `click_count` clicks: a triple-click, or
+    /// more clicks, selects a piece.
     pub fn from_clicks(click_count: usize) -> Self {
         match click_count {
-            0 | 1 => Self::Char,
-            2 => Self::Word,
+            ..=SINGLE_CLICK => Self::Char,
+            DOUBLE_CLICK => Self::Word,
             _ => Self::Piece,
         }
     }

@@ -1476,7 +1476,9 @@ Implementation (M0, issue #26), in `sprig-ui/src/preview/`:
   `Selection` is two bytes of the `PreviewText` string (anchor and head),
   not screen positions, so ⌘A and copy need no layout: they work also for
   blocks that are not measured. After an edit each end moves with its
-  block (`PreviewText::place_in`), as the find place does.
+  block (`PreviewText::place_in`), as the find place does; a selection of
+  all the text stays all of it. A selection that gives no plain text (only
+  collapsed front matter) copies nothing.
   - Hit-testing: each frame, the renderer keeps the `TextLayout` of each
     drawn piece with its bytes; an empty `canvas` after each list item
     gives them to the view in its prepaint, when they have their place
@@ -1491,8 +1493,11 @@ Implementation (M0, issue #26), in `sprig-ui/src/preview/`:
     bottom of the view, a timer scrolls every 16 ms by the distance past
     the edge (1 to 3 lines) and extends the selection. ⌘-click is for
     links: the selection does not change. The I-beam shows over text.
+    A press on a control (the code Copy button, the front matter header,
+    the scrollbar) stops there and is not a text press.
   - The selection draws as one more highlight run (the theme `selection`
-    color), merged over the style runs and the find marks.
+    color), merged over the style runs and the find marks; the current
+    match goes over the selection, so it stays visible.
   - Keys and menus: ⌘C and ⌘A in the `Preview` key context, bound to the
     text field actions `Copy` and `SelectAll`, so Edit ▸ Copy and Select
     All are enabled when the preview has the focus. A right-click menu has

@@ -484,10 +484,28 @@ impl PreviewView {
             })?;
             mapped.get().then_some(place)
         };
-        Some(Selection {
+        let moved = Selection {
             anchor: place(selection.anchor)?,
             head: place(selection.head)?,
-        })
+        };
+        // A selection of all the text (⌘A) stays all of it: also the new
+        // blocks (review of #192).
+        let old_len = self.doc.text.len();
+        if old_len > 0 && selection.range() == (0..old_len) {
+            let len = new.text.len();
+            return Some(if selection.anchor <= selection.head {
+                Selection {
+                    anchor: 0,
+                    head: len,
+                }
+            } else {
+                Selection {
+                    anchor: len,
+                    head: 0,
+                }
+            });
+        }
+        Some(moved)
     }
 
     /// The selection (#166), in bytes of [`Self::find_text`].
@@ -507,10 +525,13 @@ impl PreviewView {
     }
 
     /// The selected text as plain text (#166): what ⌘C copies. `None` if
-    /// no text is selected.
+    /// no text is selected, or if the selection gives no text (only the
+    /// line break between two blocks, or only collapsed front matter), so
+    /// ⌘C does not empty the clipboard and ⌘F keeps its query.
     pub fn selected_text(&self) -> Option<String> {
         let selection = self.selection.filter(|selection| !selection.is_empty())?;
-        Some(plain_text(&self.doc, selection.range(), self.find_hidden()))
+        let text = plain_text(&self.doc, selection.range(), self.find_hidden());
+        (!text.is_empty()).then_some(text)
     }
 
     /// ⌘C, Edit ▸ Copy: copy the selection as plain text (#166). The

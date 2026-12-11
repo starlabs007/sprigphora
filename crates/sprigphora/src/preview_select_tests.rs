@@ -15,6 +15,7 @@ use gpui_kit::component::input::{Copy, SelectAll};
 use gpui_kit::test::TestWindowExt as _;
 use sprig_ui::{
     DocumentView, ViewMode, WorkspaceView,
+    document_view::PARSE_DEBOUNCE,
     preview::{MeasureAllLimit, PreviewView},
 };
 use tempfile::TempDir;
@@ -22,6 +23,10 @@ use tempfile::TempDir;
 use crate::app::{AppPaths, init_with, open_folders, open_workspace_window};
 
 const TWO_BLOCKS: &str = "Alpha beta gamma.\n\nSecond block here.\n";
+/// A document with front matter (open at the start) and a paragraph.
+const FRONT_MATTER: &str = "---\ntitle: Notes\n---\n\nAlpha beta.\n";
+/// What the clipboard holds before a ⌘C that must not change it.
+const CLIPBOARD_BEFORE: &str = "before";
 
 struct Flow {
     dir: TempDir,
@@ -191,6 +196,41 @@ impl Flow {
                 })
                 .unwrap()
         })
+    }
+
+    /// The selection, in bytes of the preview text.
+    fn selection(&self, cx: &TestAppContext) -> Option<(usize, usize)> {
+        let preview = self.preview(cx);
+        cx.read(|cx| {
+            let selection = preview.read(cx).selection()?;
+            Some((selection.anchor, selection.head))
+        })
+    }
+
+    /// The length of the preview text.
+    fn text_len(&self, cx: &TestAppContext) -> usize {
+        let preview = self.preview(cx);
+        cx.read(|cx| preview.read(cx).find_text().len())
+    }
+
+    /// Type `text` at the start of the editor, and wait for the parse.
+    fn type_in_editor(&self, text: &str, cx: &mut TestAppContext) {
+        let document = self.document(cx);
+        let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+        cx.update(|cx| {
+            self.handle
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        editor.set_selected_range(0..0, cx);
+                        editor.focus(window, cx);
+                    })
+                })
+                .unwrap()
+        });
+        self.draw(cx);
+        self.visual(cx).simulate_input(text);
+        cx.executor().advance_clock(PARSE_DEBOUNCE);
+        self.draw(cx);
     }
 
     fn editor_text(&self, cx: &TestAppContext) -> Option<String> {
@@ -420,4 +460,71 @@ fn command_f_puts_the_preview_selection_in_the_find_field(cx: &mut TestAppContex
         .read(|cx| document.read(cx).find_bar().cloned())
         .expect("the find bar is open");
     assert_eq!(cx.read(|cx| bar.read(cx).query().text.clone()), "Second");
+}
+
+#[gpui::test]
+fn a_press_on_a_control_keeps_the_selection(cx: &mut TestAppContext) {
+    // Review of #192: the front matter header is a control, not text.
+    let flow = open(FRONT_MATTER, cx);
+    flow.click(flow.start_of(1, cx), 1, Modifiers::none(), cx);
+    flow.keys("cmd-a", cx);
+    let all = Some((0, flow.text_len(cx)));
+    assert_eq!(flow.selection(cx), all);
+
+    let header = flow
+        .visual(cx)
+        .debug_bounds("front-matter-header")
+        .expect("the front matter header is drawn");
+    flow.click(header.center(), 1, Modifiers::none(), cx);
+    let preview = flow.preview(cx);
+    assert!(
+        !cx.read(|cx| preview.read(cx).front_matter_open()),
+        "the click collapses the front matter"
+    );
+    assert_eq!(flow.selection(cx), all, "the selection does not change");
+}
+
+#[gpui::test]
+fn a_selection_with_no_text_does_not_copy(cx: &mut TestAppContext) {
+    // Review of #192: a selection of only collapsed front matter gives no
+    // text; ⌘C keeps the clipboard and ⌘F keeps its query.
+    let flow = open(FRONT_MATTER, cx);
+    flow.click(flow.start_of(1, cx), 1, Modifiers::none(), cx);
+    let preview = flow.preview(cx);
+    preview.update(cx, |preview, cx| preview.toggle_front_matter(cx));
+    let hidden = cx
+        .read(|cx| preview.read(cx).find_hidden())
+        .expect("the front matter is collapsed");
+    preview.update(cx, |preview, cx| {
+        preview.set_selection(hidden.start, hidden.end, cx)
+    });
+    flow.draw(cx);
+    assert_eq!(flow.selected(cx), None);
+
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(CLIPBOARD_BEFORE.to_owned()));
+    flow.keys("cmd-c", cx);
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some(CLIPBOARD_BEFORE)
+    );
+}
+
+#[gpui::test]
+fn select_all_stays_all_after_an_edit(cx: &mut TestAppContext) {
+    // Review of #192: in a split mode, ⌘A in the preview, then an edit
+    // that adds a block: the selection is all the new text.
+    let flow = open(TWO_BLOCKS, cx);
+    flow.set_mode(ViewMode::SplitVertical, cx);
+    flow.drag(flow.start_of(0, cx), flow.end_of(1, cx), cx);
+    flow.keys("cmd-a", cx);
+    assert_eq!(flow.selection(cx), Some((0, flow.text_len(cx))));
+
+    flow.type_in_editor("New block.\n\n", cx);
+    assert_eq!(flow.selection(cx), Some((0, flow.text_len(cx))));
+    assert_eq!(
+        flow.selected(cx).as_deref(),
+        Some("New block.\n\nAlpha beta gamma.\n\nSecond block here.")
+    );
 }
