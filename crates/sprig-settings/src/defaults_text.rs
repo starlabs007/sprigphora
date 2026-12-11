@@ -5,9 +5,10 @@ use crate::{
     CONTENT_WIDTH_RANGE, DEFAULT_BLOCK_REMOTE_IMAGES, DEFAULT_EDITOR_FONT_FAMILY,
     DEFAULT_EDITOR_FONT_SIZE, DEFAULT_LINE_NUMBERS, DEFAULT_MARKDOWN_HIGHLIGHTING,
     DEFAULT_PLAIN_SOURCE_MB, DEFAULT_PREVIEW_CONTENT_WIDTH, DEFAULT_PREVIEW_FONT_FAMILY,
-    DEFAULT_PREVIEW_FONT_SIZE, DEFAULT_PREVIEW_ON_SAVE_MB, DEFAULT_SCROLL_SYNC, DEFAULT_SHOW_FPS,
-    DEFAULT_SHOW_WORD_COUNT, DEFAULT_SHOW_ZOOM, DEFAULT_SOFT_WRAP, DEFAULT_UI_FONT_FAMILY,
-    DEFAULT_UI_FONT_SIZE, FONT_SIZE_RANGE, LARGE_FILE_MB_RANGE, SYSTEM_FONT, Settings,
+    DEFAULT_PREVIEW_FONT_SIZE, DEFAULT_PREVIEW_ON_SAVE_MB, DEFAULT_RESTORE_VIEW_STATE,
+    DEFAULT_SCROLL_SYNC, DEFAULT_SHOW_FPS, DEFAULT_SHOW_WORD_COUNT, DEFAULT_SHOW_ZOOM,
+    DEFAULT_SOFT_WRAP, DEFAULT_UI_FONT_FAMILY, DEFAULT_UI_FONT_SIZE, FONT_SIZE_RANGE,
+    LARGE_FILE_MB_RANGE, SYSTEM_FONT, Settings,
 };
 
 /// Text of a new `settings.json`. The app writes it only when the user opens
@@ -91,7 +92,13 @@ pub fn default_settings_text() -> String {
 
     // The mode of a new file (File > New, ⌘N): "split_vertical",
     // "split_horizontal" or "source".
-    "new_file_mode": {new_file_mode}
+    "new_file_mode": {new_file_mode},
+
+    // A file that opens again (Reopen Closed Tab, ⌘⇧T, or any other way)
+    // gets back the mode, split layouts, cursor and scroll that it had when
+    // its tab closed; a diff tab gets back its layout. false: it opens as a
+    // new tab does. Tabs restored at launch always keep their state.
+    "restore_view_state": {DEFAULT_RESTORE_VIEW_STATE}
   }},
 
   // The source editor (Markdown and other text files).

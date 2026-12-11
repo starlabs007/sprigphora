@@ -12,10 +12,17 @@ use std::{
 use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
-use sprig_ui::{DocumentView, MAX_CLOSED_TABS, ViewMode, WorkspaceView, strings};
+use sprig_document::find::FindQuery;
+use sprig_ui::{
+    DocumentView, MAX_CLOSED_TABS, MatchTarget, SettingsStore, SplitLayout, ViewMode,
+    WorkspaceView, strings,
+};
 use tempfile::TempDir;
 
 use crate::app::{AppPaths, init_with, open_folders, open_workspace_window};
+
+/// The name of the settings file of a flow with settings.
+const SETTINGS_FILE: &str = "settings.json";
 
 /// A document with many blocks, so that the preview can scroll.
 fn long_text(title: &str) -> String {
@@ -43,6 +50,8 @@ pub(crate) fn disk_state(root: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
 
 pub(crate) struct Flow {
     _dir: TempDir,
+    /// The folder of the settings file, if the flow has one.
+    settings_dir: Option<TempDir>,
     pub(crate) handle: AnyWindowHandle,
     pub(crate) view: Entity<WorkspaceView>,
     pub(crate) root: PathBuf,
@@ -50,6 +59,20 @@ pub(crate) struct Flow {
 
 /// Open a workspace with `files` (name, text).
 pub(crate) fn open(files: &[(&str, &str)], cx: &mut TestAppContext) -> Flow {
+    open_with_settings(files, None, cx)
+}
+
+/// [`open`], with a settings file of `settings` if one is given.
+fn open_with_settings(
+    files: &[(&str, &str)],
+    settings: Option<&str>,
+    cx: &mut TestAppContext,
+) -> Flow {
+    let settings_dir = settings.map(|text| {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(SETTINGS_FILE), text).unwrap();
+        dir
+    });
     let dir = tempfile::tempdir().unwrap();
     for (name, text) in files {
         let path = dir.path().join(name);
@@ -57,7 +80,9 @@ pub(crate) fn open(files: &[(&str, &str)], cx: &mut TestAppContext) -> Flow {
         fs::write(path, text).unwrap();
     }
     let paths = AppPaths {
-        settings: None,
+        settings: settings_dir
+            .as_ref()
+            .map(|dir| dir.path().join(SETTINGS_FILE)),
         default_settings: None,
         session: None,
     };
@@ -70,6 +95,7 @@ pub(crate) fn open(files: &[(&str, &str)], cx: &mut TestAppContext) -> Flow {
     let root = fs::canonicalize(dir.path()).unwrap();
     let flow = Flow {
         _dir: dir,
+        settings_dir,
         handle,
         view,
         root,
@@ -84,6 +110,15 @@ impl Flow {
         let path = self.root.join(name);
         self.view
             .update(cx, |view, cx| view.open_file(path, None, cx));
+        self.draw(cx);
+    }
+
+    /// Write `text` to the settings file and load it, as a save of the
+    /// file does.
+    fn change_settings(&self, text: &str, cx: &mut TestAppContext) {
+        let dir = self.settings_dir.as_ref().expect("the flow has settings");
+        fs::write(dir.path().join(SETTINGS_FILE), text).unwrap();
+        cx.update(|cx| SettingsStore::reload(cx).detach());
         self.draw(cx);
     }
 
@@ -831,4 +866,156 @@ fn close_all_tabs_keeps_the_last_closed_tabs_up_to_the_limit(cx: &mut TestAppCon
     // The stack keeps the last tabs: ⌘⇧T opens the last tab first.
     flow.keys("cmd-shift-t", cx);
     assert_eq!(flow.tabs(cx), [names.last().unwrap().as_str()]);
+}
+
+/// The settings text with `view.restore_view_state` set to `on`.
+fn restore_view_state(on: bool) -> String {
+    format!(r#"{{"view": {{"restore_view_state": {on}}}}}"#)
+}
+
+/// Make the active tab Split V with the editor at 60 %, the cursor at
+/// `cursor`, and the preview scrolled down. Returns the preview top and the
+/// editor scroll.
+fn set_view_state(flow: &Flow, cursor: usize, cx: &mut TestAppContext) -> (usize, f64) {
+    flow.keys("cmd-e", cx);
+    assert_eq!(flow.mode(cx), ViewMode::SplitVertical);
+    let document = flow.document(cx);
+    document.update(cx, |d, cx| d.resize_split(0.6, px(800.), cx));
+    let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+    editor.update(cx, |editor, cx| {
+        editor.set_selected_range(cursor..cursor, cx)
+    });
+    flow.scroll_preview_to(20, cx);
+    let top = flow.preview_top(cx);
+    assert!(top > 0);
+    (top, cx.read(|cx| editor.read(cx).scroll_y_f64()))
+}
+
+/// The active tab has the view state of [`set_view_state`].
+fn assert_view_state(flow: &Flow, cursor: usize, top: usize, scroll: f64, cx: &TestAppContext) {
+    assert_eq!(flow.mode(cx), ViewMode::SplitVertical);
+    let document = flow.document(cx);
+    let fraction = cx.read(|cx| document.read(cx).vertical_layout().editor_fraction);
+    assert!((fraction - 0.6).abs() < f32::EPSILON, "fraction {fraction}");
+    assert_eq!(flow.preview_top(cx), top);
+    let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+    assert_eq!(
+        cx.read(|cx| editor.read(cx).selected_range()),
+        cursor..cursor
+    );
+    assert_eq!(cx.read(|cx| editor.read(cx).scroll_y_f64()), scroll);
+}
+
+/// The active tab opened as a new tab does: `view.open_file_mode` (Read),
+/// the default split layout, the preview at the top.
+fn assert_new_view(flow: &Flow, cx: &TestAppContext) {
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+    let document = flow.document(cx);
+    assert_eq!(
+        cx.read(|cx| document.read(cx).vertical_layout()),
+        SplitLayout::VERTICAL
+    );
+    assert_eq!(flow.preview_top(cx), 0);
+}
+
+fn closed_tab_count(flow: &Flow, cx: &TestAppContext) -> usize {
+    cx.read(|cx| flow.view.read(cx).closed_tab_count())
+}
+
+#[gpui::test]
+fn a_file_opened_again_from_the_tree_gets_its_view_state(cx: &mut TestAppContext) {
+    let a = long_text("A");
+    let flow = open(&[("a.md", &a), ("b.md", "# B\n")], cx);
+    flow.open_file("a.md", cx);
+    flow.open_file("b.md", cx);
+    flow.keys("cmd-1", cx);
+    let (top, scroll) = set_view_state(&flow, 12, cx);
+    flow.keys("cmd-w", cx);
+    assert_eq!(closed_tab_count(&flow, cx), 1);
+
+    // As the file tree opens a file: the view state comes back, and the
+    // entry leaves the ⌘⇧T stack (#182 OQ-2).
+    flow.open_file("a.md", cx);
+    assert_eq!(flow.active_name(cx), "a.md");
+    assert_view_state(&flow, 12, top, scroll, cx);
+    assert_eq!(closed_tab_count(&flow, cx), 0);
+    flow.keys("cmd-shift-t", cx);
+    assert_eq!(flow.tabs(cx), ["b.md", "a.md"]);
+
+    // A file that never closed opens as a new tab does.
+    flow.keys("cmd-1", cx);
+    flow.keys("cmd-w", cx);
+    flow.open_file("b.md", cx);
+    assert_eq!(flow.mode(cx), ViewMode::Read);
+}
+
+#[gpui::test]
+fn a_search_result_of_a_closed_file_keeps_the_mode_and_goes_to_the_match(cx: &mut TestAppContext) {
+    let a = long_text("A");
+    let flow = open(&[("a.md", &a)], cx);
+    flow.open_file("a.md", cx);
+    set_view_state(&flow, 12, cx);
+    flow.keys("cmd-w", cx);
+    let path = flow.root.join("a.md");
+    // `long_text`: line 33 is "## Part 7"; "Part" is at bytes 3..7.
+    let target = MatchTarget {
+        line: 33,
+        range: 3..7,
+        query: FindQuery::new("Part"),
+    };
+    flow.view
+        .update(cx, |view, cx| view.open_at_match(path, target, cx));
+    flow.draw(cx);
+    assert_eq!(flow.mode(cx), ViewMode::SplitVertical);
+    let document = flow.document(cx);
+    let fraction = cx.read(|cx| document.read(cx).vertical_layout().editor_fraction);
+    assert!((fraction - 0.6).abs() < f32::EPSILON, "fraction {fraction}");
+    // The match wins over the kept cursor.
+    let editor = cx.read(|cx| document.read(cx).editor().cloned()).unwrap();
+    let text = cx.read(|cx| editor.read(cx).text().to_string());
+    let start = text.find("## Part 7").unwrap() + 3;
+    assert_eq!(
+        cx.read(|cx| editor.read(cx).selected_range()),
+        start..start + 4
+    );
+    assert_eq!(closed_tab_count(&flow, cx), 0);
+}
+
+#[gpui::test]
+fn with_the_setting_off_files_open_as_new_tabs_do(cx: &mut TestAppContext) {
+    let a = long_text("A");
+    let flow = open_with_settings(&[("a.md", &a)], Some(&restore_view_state(false)), cx);
+    flow.open_file("a.md", cx);
+    set_view_state(&flow, 12, cx);
+
+    // ⌘⇧T: the last closed tab, as a new tab (#182 OQ-1).
+    flow.keys("cmd-w", cx);
+    flow.keys("cmd-shift-t", cx);
+    assert_eq!(flow.tabs(cx), ["a.md"]);
+    assert_new_view(&flow, cx);
+
+    // Other opens too.
+    set_view_state(&flow, 12, cx);
+    flow.keys("cmd-w", cx);
+    flow.open_file("a.md", cx);
+    assert_new_view(&flow, cx);
+    assert_eq!(closed_tab_count(&flow, cx), 0);
+}
+
+#[gpui::test]
+fn a_change_of_the_setting_applies_at_the_next_open(cx: &mut TestAppContext) {
+    let a = long_text("A");
+    let flow = open_with_settings(&[("a.md", &a)], Some(&restore_view_state(false)), cx);
+    flow.open_file("a.md", cx);
+    let (top, scroll) = set_view_state(&flow, 12, cx);
+    flow.keys("cmd-w", cx);
+    // The close keeps the state also with the setting off.
+    flow.change_settings(&restore_view_state(true), cx);
+    flow.keys("cmd-shift-t", cx);
+    assert_view_state(&flow, 12, top, scroll, cx);
+
+    flow.change_settings(&restore_view_state(false), cx);
+    flow.keys("cmd-w", cx);
+    flow.open_file("a.md", cx);
+    assert_new_view(&flow, cx);
 }

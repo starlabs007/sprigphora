@@ -472,3 +472,12 @@ fn line_numbers_follow_the_setting(cx: &mut TestAppContext) {
     setup.draw(cx);
     assert!(cx.read(|cx| document.read(cx).shows_line_numbers()));
 }
+
+#[gpui::test]
+fn restore_view_state_is_on_by_default_and_loads(cx: &mut TestAppContext) {
+    assert!(sprig_settings::Settings::default().view.restore_view_state);
+    let _setup = start(Some(r#"{ "view": { "restore_view_state": false } }"#), cx);
+    let settings = cx.read(|cx| SettingsStore::global(cx).settings().clone());
+    assert!(!settings.view.restore_view_state);
+    assert!(cx.read(|cx| SettingsStore::global(cx).problem()).is_none());
+}

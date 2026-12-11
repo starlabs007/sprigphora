@@ -31,6 +31,12 @@ pub const MAX_RECENT_FILES: usize = 10;
 /// fast (P-1).
 pub const MAX_RESTORED_FOLDERS: usize = 500;
 
+/// The most view states of closed tabs that a window keeps (POL-07, #182
+/// OQ-4): a file that opens again gets its state back. More than the ⌘⇧T
+/// stack ([`MAX_CLOSED_TABS`](crate::MAX_CLOSED_TABS)), and the session
+/// keeps them; the limit keeps the session file small (owner decision).
+pub const MAX_VIEW_STATES: usize = 50;
+
 /// The extension of the temporary file of an atomic write, added to the
 /// file name of the session file.
 const TEMP_EXTENSION: &str = "tmp";
@@ -99,6 +105,10 @@ pub struct WindowSession {
     /// gives the default (the top of the list).
     #[serde(deserialize_with = "or_default")]
     pub git: GitSession,
+    /// The view states of the tabs that closed in this window (POL-07). A
+    /// value of the wrong type gives an empty list.
+    #[serde(deserialize_with = "or_default")]
+    pub view_states: ViewStates,
 }
 
 /// A panel of the left sidebar. A name that this version does not know (a
@@ -368,6 +378,15 @@ pub struct TabSession {
     pub diff: Option<DiffSession>,
 }
 
+impl TabSession {
+    /// Whether this is the entry of the file at `path` (the same path or
+    /// the same file on disk): of its document tab if `target` is `None`,
+    /// else of its diff tab with `target`.
+    pub fn is_for(&self, path: &Path, target: Option<DiffTarget>) -> bool {
+        self.diff.map(|diff| diff.target) == target && crate::same_file(&self.path, path)
+    }
+}
+
 /// A diff tab (G-7, G-8).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct DiffSession {
@@ -491,6 +510,53 @@ impl RecentLists {
     }
 }
 
+/// The view states of closed tabs of a window (POL-07), the most recent
+/// first: at most one for each file and diff, and [`MAX_VIEW_STATES`] in
+/// all. A file that opens again in a new tab takes its state.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ViewStates(Vec<TabSession>);
+
+impl ViewStates {
+    /// Keep the state of a tab that closed. It replaces the state of the
+    /// same file (or the same diff of it) that was kept before.
+    pub fn remember(&mut self, tab: TabSession) {
+        let target = tab.diff.map(|diff| diff.target);
+        if let Some(ix) = self.position(&tab.path, target) {
+            self.0.remove(ix);
+        }
+        self.0.insert(0, tab);
+        self.0.truncate(MAX_VIEW_STATES);
+    }
+
+    /// Take the kept state of the file at `path`: the state of its document
+    /// tab if `target` is `None`, else of its diff tab with `target`.
+    pub fn take(&mut self, path: &Path, target: Option<DiffTarget>) -> Option<TabSession> {
+        let ix = self.position(path, target)?;
+        Some(self.0.remove(ix))
+    }
+
+    /// The kept states, the most recent first.
+    pub fn tabs(&self) -> &[TabSession] {
+        &self.0
+    }
+
+    fn truncate(&mut self) {
+        self.0.truncate(MAX_VIEW_STATES);
+    }
+
+    /// The index of the state of `path` with `target`. The same path
+    /// first, then the same file on disk (as [`crate::WorkspaceState::find_path`]).
+    fn position(&self, path: &Path, target: Option<DiffTarget>) -> Option<usize> {
+        let find = |same: fn(&Path, &Path) -> bool| {
+            self.0
+                .iter()
+                .position(|tab| tab.diff.map(|diff| diff.target) == target && same(&tab.path, path))
+        };
+        find(|a, b| a == b).or_else(|| find(crate::same_file))
+    }
+}
+
 /// The state of closed workspace windows, the most recent first, at most
 /// one for each folder and [`MAX_RECENT_WORKSPACES`] in all.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -578,6 +644,13 @@ pub fn parse_session(text: &str) -> Result<Session, SessionError> {
     let mut session: Session = serde_json::from_str(text)?;
     session.recent.truncate();
     session.closed_workspaces.truncate();
+    for window in session
+        .windows
+        .iter_mut()
+        .chain(session.closed_workspaces.0.iter_mut())
+    {
+        window.view_states.truncate();
+    }
     Ok(session)
 }
 
@@ -704,6 +777,7 @@ mod tests {
                         description: "Body".into(),
                     }],
                 },
+                view_states: ViewStates(vec![view_state("/tmp/work/c.md", None)]),
             }],
             active_window: Some(0),
             recent: RecentLists {
@@ -863,6 +937,74 @@ mod tests {
             closed.remember(window(&format!("/w{n}"), 100));
         }
         assert_eq!(closed.windows().len(), MAX_RECENT_WORKSPACES);
+    }
+
+    fn view_state(path: &str, target: Option<DiffTarget>) -> TabSession {
+        TabSession {
+            path: PathBuf::from(path),
+            mode: SessionMode::SplitVertical,
+            vertical: None,
+            horizontal: None,
+            preview_top: PreviewTop::default(),
+            editor: Some(EditorSession {
+                selection_start: 3,
+                selection_end: 3,
+                scroll_y: -20.,
+            }),
+            diff: target.map(|target| DiffSession {
+                target,
+                layout: SessionDiffLayout::Inline,
+            }),
+        }
+    }
+
+    #[test]
+    fn view_states_keep_one_state_per_file_and_diff() {
+        let mut states = ViewStates::default();
+        let diff = Some(DiffTarget::HeadToIndex);
+        states.remember(view_state("/a.md", None));
+        states.remember(view_state("/a.md", diff));
+        states.remember(view_state("/b.md", None));
+        let mut newer = view_state("/a.md", None);
+        newer.mode = SessionMode::Source;
+        states.remember(newer.clone());
+        assert_eq!(states.tabs().len(), 3);
+        assert_eq!(states.tabs()[0], newer);
+        // A document open takes the document state, not the diff state.
+        assert_eq!(states.take(Path::new("/a.md"), None), Some(newer));
+        assert_eq!(states.take(Path::new("/a.md"), None), None);
+        assert_eq!(
+            states.take(Path::new("/a.md"), diff),
+            Some(view_state("/a.md", diff))
+        );
+        assert_eq!(states.tabs(), [view_state("/b.md", None)]);
+    }
+
+    #[test]
+    fn view_states_keep_the_last_fifty() {
+        let mut states = ViewStates::default();
+        for n in 0..MAX_VIEW_STATES + 2 {
+            states.remember(view_state(&format!("/f{n}.md"), None));
+        }
+        assert_eq!(states.tabs().len(), MAX_VIEW_STATES);
+        let newest = format!("/f{}.md", MAX_VIEW_STATES + 1);
+        assert_eq!(states.tabs()[0].path, PathBuf::from(newest));
+        assert_eq!(states.take(Path::new("/f0.md"), None), None);
+        assert_eq!(states.take(Path::new("/f1.md"), None), None);
+    }
+
+    #[test]
+    fn view_states_of_a_file_are_cut_and_a_bad_value_is_empty() {
+        let entries: Vec<String> = (0..MAX_VIEW_STATES + 2)
+            .map(|n| format!(r#"{{"path": "/f{n}.md"}}"#))
+            .collect();
+        let text = format!(
+            r#"{{"version": 1, "windows": [{{"view_states": [{}]}}, {{"view_states": 5}}]}}"#,
+            entries.join(",")
+        );
+        let session = parse_session(&text).unwrap();
+        assert_eq!(session.windows[0].view_states.tabs().len(), MAX_VIEW_STATES);
+        assert_eq!(session.windows[1].view_states, ViewStates::default());
     }
 
     #[test]

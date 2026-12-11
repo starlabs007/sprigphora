@@ -298,6 +298,78 @@ fn a_closed_diff_tab_reopens_with_its_target_and_layout(cx: &mut TestAppContext)
     );
 }
 
+/// Close the active tab of `flow` with ⌘W's path (it goes on the ⌘⇧T
+/// stack).
+fn close_active_tab(flow: &Flow, cx: &mut TestAppContext) {
+    let id = cx.read(|cx| {
+        let view = flow.view.read(cx);
+        view.workspace()
+            .unwrap()
+            .read(cx)
+            .state()
+            .active_tab()
+            .unwrap()
+            .id
+    });
+    flow.handle
+        .update(cx, |_, window, cx| {
+            flow.view
+                .update(cx, |view, cx| view.close_tab_id(id, window, cx));
+        })
+        .unwrap();
+    draw_all(cx);
+}
+
+#[gpui::test]
+fn a_closed_diff_opened_again_gets_its_layout_also_after_a_restart(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let diff = flow.open_diff(DiffTarget::HeadToIndex, cx);
+    diff.update(cx, |diff, cx| diff.set_layout(DiffLayout::Inline, cx));
+    close_active_tab(&flow, cx);
+    // Open again in another way than ⌘⇧T (POL-07): the layout comes back,
+    // and the entry leaves the ⌘⇧T stack.
+    flow.open_diff(DiffTarget::HeadToIndex, cx);
+    assert_eq!(
+        flow.diff_tabs(cx),
+        [(DiffTarget::HeadToIndex, DiffLayout::Inline)]
+    );
+    assert_eq!(cx.read(|cx| flow.view.read(cx).closed_tab_count()), 0);
+    // Another target of the same file has no kept layout.
+    flow.open_diff(DiffTarget::IndexToWorkingTree, cx);
+    assert_eq!(
+        flow.diff_tabs(cx)[1],
+        (DiffTarget::IndexToWorkingTree, DiffLayout::SideBySide)
+    );
+
+    // The session keeps the state of a closed tab (#182 OQ-4).
+    flow.view.update(cx, |view, cx| {
+        let _ = view.open_diff(flow.file(), DiffTarget::HeadToIndex, cx);
+    });
+    draw_all(cx);
+    close_active_tab(&flow, cx);
+    let (root, session_file) = (flow.root.clone(), flow.session_file.clone());
+    cx.quit();
+    let saved = read_session(&session_file).unwrap().unwrap();
+    assert_eq!(saved.windows[0].view_states.tabs().len(), 1);
+
+    let mut cx = cx.new_app();
+    let git = Arc::new(FakeGitBackend::new());
+    let repo = git.add_repo(&root);
+    git.set_blob(&repo, BlobRev::Head, FILE, Some(HEAD_TEXT.as_bytes()));
+    git.set_blob(&repo, BlobRev::Index, FILE, Some(INDEX_TEXT.as_bytes()));
+    git.set_status(&repo, RepoStatus::default());
+    start_app(&git, &session_file, &mut cx);
+    cx.update(session::restore);
+    draw_all(&mut cx);
+    let (_, view) = cx.read(live_workspaces)[0].clone();
+    view.update(&mut cx, |view, cx| {
+        let _ = view.open_diff(root.join(FILE), DiffTarget::HeadToIndex, cx);
+    });
+    draw_all(&mut cx);
+    let active = cx.read(|cx| view.read(cx).diff().cloned()).unwrap();
+    assert_eq!(cx.read(|cx| active.read(cx).layout()), DiffLayout::Inline);
+}
+
 #[gpui::test]
 fn compare_with_head_opens_the_diff_of_the_active_file(cx: &mut TestAppContext) {
     let flow = open(cx);
