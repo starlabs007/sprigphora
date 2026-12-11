@@ -2615,63 +2615,33 @@ impl WorkspaceView {
         }
     }
 
-    /// The mode switch of the title bar (Read | Split | Source), once a file
-    /// is open. The `ui.mode_switch` setting says if the buttons show the
-    /// mode name, or show it in a tooltip only. A file that is not Markdown
-    /// has Source mode only, so it has no switch (F-3).
+    /// The mode switch of the title bar (Read | Split V | Split H | Source,
+    /// #172), once a file is open. The `ui.mode_switch` setting says if the
+    /// buttons show their label, or show the mode name in a tooltip only. A
+    /// file that is not Markdown has Source mode only, so it has no switch
+    /// (F-3).
     fn render_mode_switch(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let document = self.active_document.clone()?;
-        let (mode, last_split) = {
+        let mode = {
             let document = document.read(cx);
             if document.kind().source_only() {
                 return None;
             }
-            (document.mode(), document.last_split())
-        };
-        // The Split icon shows the direction that Split goes to.
-        let split_icon = match last_split {
-            ViewMode::SplitHorizontal => icons::MODE_SPLIT_HORIZONTAL,
-            _ => icons::MODE_SPLIT_VERTICAL,
+            document.mode()
         };
         let labels =
             SettingsStore::global(cx).settings().ui.mode_switch == ModeSwitch::IconsAndLabels;
-        let read = document.clone();
-        let source = document.clone();
         Some(
             h_flex()
                 .id("mode-switch")
                 .debug_selector(|| "mode-switch".into())
                 .gap(px(layout::BAR_GAP))
-                .child(mode_button(
-                    "mode-read",
-                    icons::MODE_READ,
-                    strings::MODE_SWITCH_READ,
-                    mode == ViewMode::Read,
-                    labels,
-                    move |window, cx| {
-                        read.update(cx, |doc, cx| doc.set_mode(ViewMode::Read, window, cx));
-                    },
-                ))
-                .child(mode_button(
-                    "mode-split",
-                    split_icon,
-                    strings::MODE_SWITCH_SPLIT,
-                    mode.is_split(),
-                    labels,
-                    move |window, cx| {
-                        document.update(cx, |doc, cx| doc.show_split(window, cx));
-                    },
-                ))
-                .child(mode_button(
-                    "mode-source",
-                    icons::MODE_SOURCE,
-                    strings::MODE_SWITCH_SOURCE,
-                    mode == ViewMode::Source,
-                    labels,
-                    move |window, cx| {
-                        source.update(cx, |doc, cx| doc.set_mode(ViewMode::Source, window, cx));
-                    },
-                )),
+                .children(MODE_BUTTONS.map(|button| {
+                    let document = document.clone();
+                    mode_button(button, mode == button.mode, labels, move |window, cx| {
+                        document.update(cx, |doc, cx| doc.set_mode(button.mode, window, cx));
+                    })
+                })),
         )
     }
 
@@ -3682,25 +3652,69 @@ fn diff_target(group: GitGroup) -> Option<DiffTarget> {
     }
 }
 
-/// A button of the title bar mode switch. With `label`, it shows the mode
-/// name; else the name is in its tooltip. `id` is also its debug selector.
-fn mode_button(
+/// One button of the title bar mode switch.
+#[derive(Clone, Copy)]
+struct ModeButton {
+    /// Element id and debug selector.
     id: &'static str,
+    mode: ViewMode,
     icon: IconName,
-    name: &'static str,
+    /// The label with `ui.mode_switch: "icons_and_labels"`. The tooltip is
+    /// the mode name of the status bar ([`ViewMode::label`]).
+    label: &'static str,
+}
+
+/// The buttons of the mode switch, in the ⌘E order ([`ViewMode::next`]).
+const MODE_BUTTONS: [ModeButton; 4] = [
+    ModeButton {
+        id: "mode-read",
+        mode: ViewMode::Read,
+        icon: icons::MODE_READ,
+        label: strings::MODE_SWITCH_READ,
+    },
+    ModeButton {
+        id: "mode-split-vertical",
+        mode: ViewMode::SplitVertical,
+        icon: icons::MODE_SPLIT_VERTICAL,
+        label: strings::MODE_SWITCH_SPLIT_VERTICAL,
+    },
+    ModeButton {
+        id: "mode-split-horizontal",
+        mode: ViewMode::SplitHorizontal,
+        icon: icons::MODE_SPLIT_HORIZONTAL,
+        label: strings::MODE_SWITCH_SPLIT_HORIZONTAL,
+    },
+    ModeButton {
+        id: "mode-source",
+        mode: ViewMode::Source,
+        icon: icons::MODE_SOURCE,
+        label: strings::MODE_SWITCH_SOURCE,
+    },
+];
+
+/// The element of `button`. With `show_label`, it shows its label; else
+/// the mode name is in its tooltip. Its id is also its debug selector.
+fn mode_button(
+    button: ModeButton,
     selected: bool,
-    label: bool,
+    show_label: bool,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let button = Button::new(id)
+    let ModeButton {
+        id, icon, label, ..
+    } = button;
+    let name = button.mode.label();
+    let element = Button::new(id)
         .ghost()
         .icon(icon)
         .selected(selected)
         .on_click(move |_, window, cx| on_click(window, cx));
-    let button = if label {
-        button.label(name)
-    } else {
-        button.tooltip(name)
+    // A short label ("Split V") also gets the full name in a tooltip
+    // (#172 OQ-2); a label that is the name needs no tooltip.
+    let element = match (show_label, label == name) {
+        (true, true) => element.label(label),
+        (true, false) => element.label(label).tooltip(name),
+        (false, _) => element.tooltip(name),
     };
-    div().debug_selector(move || id.into()).child(button)
+    div().debug_selector(move || id.into()).child(element)
 }

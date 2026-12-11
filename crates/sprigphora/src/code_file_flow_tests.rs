@@ -197,7 +197,7 @@ fn a_rust_file_opens_in_source_mode_only(cx: &mut TestAppContext) {
     let document = flow.document(cx);
     document.update_in(&mut flow.visual(cx), |document, window, cx| {
         document.set_mode(ViewMode::Read, window, cx);
-        document.show_split(window, cx);
+        document.set_mode(ViewMode::SplitVertical, window, cx);
     });
     flow.draw(cx);
     assert_eq!(flow.mode(cx), ViewMode::Source);

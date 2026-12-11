@@ -339,8 +339,12 @@ pub fn language_label(language: &str) -> &str {
 
 /// Title bar mode switch: Read mode (E-1).
 pub const MODE_SWITCH_READ: &str = "Read";
-/// Title bar mode switch: a split mode (E-2, E-2a).
-pub const MODE_SWITCH_SPLIT: &str = "Split";
+/// Title bar mode switch: the label of the vertical split button (E-2,
+/// #172 OQ-2). Its tooltip is [`VIEW_MODE_SPLIT_VERTICAL`].
+pub const MODE_SWITCH_SPLIT_VERTICAL: &str = "Split V";
+/// Title bar mode switch: the label of the horizontal split button (E-2a,
+/// #172 OQ-2). Its tooltip is [`VIEW_MODE_SPLIT_HORIZONTAL`].
+pub const MODE_SWITCH_SPLIT_HORIZONTAL: &str = "Split H";
 /// Title bar mode switch: Source mode (E-1a).
 pub const MODE_SWITCH_SOURCE: &str = "Source";
 

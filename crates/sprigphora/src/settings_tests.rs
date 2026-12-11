@@ -1,7 +1,8 @@
 //! gpui tests for settings (M0-09, M1-13 #58): ⌘, opens the file in a
 //! tab, a save or a change on disk applies it, a bad file keeps the last
 //! good values and shows the error (K-1, K-2), Default Settings opens in a
-//! read-only tab, and `view.default_mode` sets the mode of new tabs.
+//! read-only tab, and `view.open_file_mode` sets the mode of new tabs
+//! (`view.new_file_mode`: `split_flow_tests`).
 
 use std::{fs, path::PathBuf, sync::Arc};
 
@@ -428,9 +429,9 @@ fn default_settings_open_in_a_read_only_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn default_mode_sets_the_mode_of_new_tabs_only(cx: &mut TestAppContext) {
+fn open_file_mode_sets_the_mode_of_new_tabs_only(cx: &mut TestAppContext) {
     let setup = start(
-        Some(r#"{ "view": { "default_mode": "split_horizontal" } }"#),
+        Some(r#"{ "view": { "open_file_mode": "split_horizontal" } }"#),
         cx,
     );
     let a = setup.dir.path().join("a.md");
@@ -443,12 +444,8 @@ fn default_mode_sets_the_mode_of_new_tabs_only(cx: &mut TestAppContext) {
         cx.read(|cx| first.read(cx).mode()),
         ViewMode::SplitHorizontal
     );
-    assert_eq!(
-        cx.read(|cx| first.read(cx).last_split()),
-        ViewMode::SplitHorizontal
-    );
 
-    setup.write_settings(r#"{ "view": { "default_mode": "source" } }"#);
+    setup.write_settings(r#"{ "view": { "open_file_mode": "source" } }"#);
     setup.settings_changed(cx);
     // The open tab keeps its mode; a new tab gets the new default.
     assert_eq!(

@@ -350,9 +350,6 @@ pub struct TabSession {
     /// The view mode.
     #[serde(default)]
     pub mode: SessionMode,
-    /// The split mode that the title bar switch "Split" goes to.
-    #[serde(default = "SessionMode::default_split")]
-    pub last_split: SessionMode,
     /// The layout of the vertical split. `None`: the default.
     #[serde(default)]
     pub vertical: Option<SessionSplit>,
@@ -406,12 +403,6 @@ pub enum SessionMode {
     SplitHorizontal,
     /// Editor only.
     Source,
-}
-
-impl SessionMode {
-    fn default_split() -> Self {
-        SessionMode::SplitVertical
-    }
 }
 
 /// Size and side order of one split direction (E-2b, E-2c).
@@ -647,7 +638,6 @@ mod tests {
                     TabSession {
                         path: PathBuf::from("/tmp/work/a.md"),
                         mode: SessionMode::SplitHorizontal,
-                        last_split: SessionMode::SplitHorizontal,
                         vertical: Some(SessionSplit {
                             editor_fraction: 0.4,
                             editor_first: false,
@@ -667,7 +657,6 @@ mod tests {
                     TabSession {
                         path: PathBuf::from("/tmp/other/b.md"),
                         mode: SessionMode::Source,
-                        last_split: SessionMode::SplitVertical,
                         vertical: None,
                         horizontal: None,
                         preview_top: PreviewTop::default(),
@@ -677,7 +666,6 @@ mod tests {
                     TabSession {
                         path: PathBuf::from("/tmp/work/a.md"),
                         mode: SessionMode::Read,
-                        last_split: SessionMode::SplitVertical,
                         vertical: None,
                         horizontal: None,
                         preview_top: PreviewTop::default(),
@@ -800,12 +788,25 @@ mod tests {
     }
 
     #[test]
+    fn last_split_of_an_older_file_is_ignored() {
+        // Files before #172 have `last_split` (the title bar "Split"
+        // button went to it). It has no use now; the file still loads.
+        let text = r#"{"version": 1, "windows": [{"tabs": [
+            {"path": "/a.md", "mode": "split_horizontal", "last_split": "split_horizontal"}
+        ]}]}"#;
+        let session = parse_session(text).unwrap();
+        assert_eq!(
+            session.windows[0].tabs[0].mode,
+            SessionMode::SplitHorizontal
+        );
+    }
+
+    #[test]
     fn missing_fields_take_defaults() {
         let text = r#"{"version": 1, "windows": [{"tabs": [{"path": "/a.md"}]}]}"#;
         let session = parse_session(text).unwrap();
         let tab = &session.windows[0].tabs[0];
         assert_eq!(tab.mode, SessionMode::Read);
-        assert_eq!(tab.last_split, SessionMode::SplitVertical);
         assert_eq!(tab.editor, None);
         assert!(session.recent.is_empty());
     }

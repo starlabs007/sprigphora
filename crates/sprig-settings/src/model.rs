@@ -20,9 +20,13 @@ pub const DEFAULT_APPEARANCE: Appearance = Appearance::System;
 /// in the tooltip (owner decision on #63).
 pub const DEFAULT_MODE_SWITCH: ModeSwitch = ModeSwitch::Icons;
 
-/// Default view mode of a new Markdown tab (PRD §7.4, #58 Q2): Read, as
-/// in M0.
-pub const DEFAULT_VIEW_MODE: DefaultMode = DefaultMode::Read;
+/// Default view mode of a Markdown file that opens in a new tab (PRD
+/// §7.4, #58 Q2): Read, as in M0.
+pub const DEFAULT_OPEN_FILE_MODE: OpenFileMode = OpenFileMode::Read;
+
+/// Default view mode of a new untitled file (⌘N, #172): editor and
+/// preview side by side, so the user can type at once and see the preview.
+pub const DEFAULT_NEW_FILE_MODE: NewFileMode = NewFileMode::SplitVertical;
 
 /// Default for a file outside all open workspaces (F-1): it opens as a tab,
 /// and no folder opens for it (#57 Q1).
@@ -139,7 +143,8 @@ impl Default for Appearance {
     }
 }
 
-/// How the title bar mode switch (Read, Split, Source) shows its buttons.
+/// How the title bar mode switch (Read, Split V, Split H, Source) shows its
+/// buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModeSwitch {
@@ -155,12 +160,12 @@ impl Default for ModeSwitch {
     }
 }
 
-/// The view mode that a new Markdown tab opens in (K-2, PRD §7.4). A
-/// file that is not Markdown opens in Source mode only (F-3), and a large
-/// file in Source mode (TDD §11.4).
+/// The view mode that a Markdown file opens in, in a new tab (K-2, PRD
+/// §7.4). A file that is not Markdown opens in Source mode only (F-3), and
+/// a large file in Source mode (TDD §11.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum DefaultMode {
+pub enum OpenFileMode {
     /// The preview only (E-1).
     Read,
     /// Editor and preview side by side (E-2).
@@ -171,9 +176,29 @@ pub enum DefaultMode {
     Source,
 }
 
-impl Default for DefaultMode {
+impl Default for OpenFileMode {
     fn default() -> Self {
-        DEFAULT_VIEW_MODE
+        DEFAULT_OPEN_FILE_MODE
+    }
+}
+
+/// The view mode of a new untitled file (⌘N, #172). Each mode shows the
+/// editor: in Read mode the user could not type. `"read"` is a bad value
+/// (the settings file is not used, K-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewFileMode {
+    /// Editor and preview side by side (E-2).
+    SplitVertical,
+    /// Editor and preview one above the other (E-2a).
+    SplitHorizontal,
+    /// The editor only (E-1a).
+    Source,
+}
+
+impl Default for NewFileMode {
+    fn default() -> Self {
+        DEFAULT_NEW_FILE_MODE
     }
 }
 
@@ -241,8 +266,12 @@ pub struct DiffSettings {
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewSettings {
-    /// The mode of a new tab. Open tabs keep their mode.
-    pub default_mode: DefaultMode,
+    /// The mode of a Markdown file that opens in a new tab. Open tabs keep
+    /// their mode. Was `default_mode` before #172 (no alias: the old key
+    /// gives an unknown-key warning).
+    pub open_file_mode: OpenFileMode,
+    /// The mode of a new untitled file (⌘N).
+    pub new_file_mode: NewFileMode,
 }
 
 /// Settings of the app UI: font and title bar.

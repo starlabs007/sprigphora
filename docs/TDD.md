@@ -246,7 +246,8 @@ permission, disk full, folder gone) shows an alert; the document stays
 dirty. Save As uses the macOS save panel, which asks before it replaces a
 file; the byte form stays. Read-only documents (C-5, F-10) have no Save and
 no Save As. File ▸ New (⌘N) makes an untitled document (`path: None`) in
-the last split mode; its first ⌘S is Save As. Until tabs (M1-02), ⌘N and
+the mode of `view.new_file_mode` (§12.2, #172; Split V by default); its
+first ⌘S is Save As. Until tabs (M1-02), ⌘N and
 opening a file take the place of the open document.
 
 **F-11 invariant:** `encode(decode(bytes)) == bytes` for every file that
@@ -1540,7 +1541,11 @@ Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
 
 - ⌘E cycles the modes (Source mode below). ⌥⌘E swaps the sides (nothing
   in Read mode). Both are View menu items, enabled when a file is open.
-  In the title bar switch, Split goes to the last split mode.
+  The title bar switch has one button per mode, in the ⌘E order (#172):
+  Read (`glasses`), Split V (`columns-2`), Split H (`rows-2`), Source
+  (`code-xml`). With `ui.mode_switch: "icons_and_labels"` the split
+  buttons have the short labels "Split V" and "Split H", and the full
+  names (as in the status bar) in a tooltip.
 - Each direction has its own `SplitLayout` (editor fraction, side order).
   The fraction is of the two panes without the divider (flex grow), so the
   minimum size (`MIN_PANE_WIDTH`, `MIN_PANE_HEIGHT`) is the same on both
@@ -1550,11 +1555,10 @@ Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
   center follows the mouse.
 - Source mode (E-1a, M1-16, issue #63): the editor fills the pane; no
   divider. ⌘E cycles Read → Split vertical → Split horizontal → Source →
-  Read. ⌥⌘E does nothing in Source mode. The title bar switch has Read,
-  Split and Source, each as a Lucide icon, with the mode name in a tooltip
-  or as a label (`ui.mode_switch`, §12.2): `glasses`,
-  `columns-2` or `rows-2` (the direction that Split goes to), and
-  `code-xml` (`sprig_ui::assets::icons`).
+  Read. ⌥⌘E does nothing in Source mode. The title bar switch has a button
+  for each of the 4 modes (#172; was Read, Split and Source), each as a
+  Lucide icon (`sprig_ui::assets::icons`), with the mode name in a tooltip
+  or as a label (`ui.mode_switch`, §12.2), as above.
 - In Source mode the background parse still runs (the status bar word
   count needs it), but its result waits in `pending_doc` and does not go
   to the preview. When the preview shows again, it gets that result.
@@ -1578,7 +1582,8 @@ Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
   V1.0-06), so it has no exception. A test for each new feature checks
   that the mode does not change.
 - Each tab has its own `DocumentView` (M1-02, §8.1). A new tab starts in
-  the mode of `view.default_mode` (§12.2, #58), read when the tab is made:
+  the mode of `view.open_file_mode` (§12.2, #58), or `view.new_file_mode`
+  for ⌘N (#172), read when the tab is made:
   a change of the setting does not change open tabs. Reload of a changed
   file gives the editor the new text with `set_value` (no `Change` event,
   undo history cleared).
@@ -2846,7 +2851,8 @@ pub struct TokenStyle {
   | `ui.font_family`, `ui.font_size` | `"system"` (the macOS system font), 13 |
   | `ui.mode_switch` | `"icons"` (`"icons"`: the mode name is in the tooltip; `"icons_and_labels"`). Title bar mode switch, §9.3. |
   | `ui.show_fps` | `false`. The frame rate counter in the status bar (§11.3, #140). The start value of each window; View ▸ Show Frame Rate turns it on or off in one window, and a change of the setting applies to all windows. |
-  | `view.default_mode` | `"read"` (`"split_vertical"`, `"split_horizontal"`, `"source"`). Mode of a new Markdown tab (PRD §7.4, #58 Q2). F-3 files and large files open in Source mode. |
+  | `view.open_file_mode` | `"read"` (`"split_vertical"`, `"split_horizontal"`, `"source"`). Mode of a Markdown file that opens in a new tab (PRD §7.4, #58 Q2). F-3 files and large files open in Source mode. Was `view.default_mode` before #172; the old key is not read (unknown-key warning). |
+  | `view.new_file_mode` | `"split_vertical"` (`"split_horizontal"`, `"source"`). Mode of a new untitled file (⌘N, #172). No `"read"`: a new file must show the editor, so `"read"` is a bad value (K-2). |
   | `editor.font_family`, `editor.font_size` | `"system"` (the macOS system monospaced font, SF Mono; #173), 14 |
   | `editor.soft_wrap`, `editor.line_numbers` | `true`, `true` |
   | `editor.scroll_sync` | `true` (E-3: split mode scroll sync) |
@@ -2917,7 +2923,7 @@ pub struct TokenStyle {
   and state: normal, maximized, full screen; workspace root; sidebar
   shown; sidebar panel; zoom; scroll sync; file tree state, §8.1), the
   active window, tabs with a file (path,
-  mode, last split mode, both split layouts, cursor or selection as byte
+  mode, both split layouts, cursor or selection as byte
   offsets, editor scroll, preview top block and offset), the active tab,
   the recent lists (F-7), and the state of closed workspace windows (see
   below). Untitled tabs are not kept.

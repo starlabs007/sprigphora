@@ -124,7 +124,7 @@ fn a_new_tab_in_split_mode_keeps_the_values_until_its_file_loads(cx: &mut TestAp
     // New tabs open in Split mode: their editor is made at their first
     // frame, also while the file loads.
     let (_settings, flow) = open_with_settings(
-        r#"{ "view": { "default_mode": "split_vertical" } }"#,
+        r#"{ "view": { "open_file_mode": "split_vertical" } }"#,
         &FILES,
         cx,
     );

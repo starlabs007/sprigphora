@@ -355,7 +355,7 @@ fn with_scroll_sync_off_a_result_in_a_new_tab_moves_both_panes(cx: &mut TestAppC
     let flow = open_with_settings(
         &files,
         Some(
-            r#"{ "view": { "default_mode": "split_vertical" }, "editor": { "scroll_sync": false } }"#,
+            r#"{ "view": { "open_file_mode": "split_vertical" }, "editor": { "scroll_sync": false } }"#,
         ),
         cx,
     );

@@ -30,8 +30,10 @@ pub fn default_settings_text() -> String {
     let appearance = serde_json::to_string(&defaults.appearance).expect("an enum value serializes");
     let mode_switch =
         serde_json::to_string(&defaults.ui.mode_switch).expect("an enum value serializes");
-    let default_mode =
-        serde_json::to_string(&defaults.view.default_mode).expect("an enum value serializes");
+    let open_file_mode =
+        serde_json::to_string(&defaults.view.open_file_mode).expect("an enum value serializes");
+    let new_file_mode =
+        serde_json::to_string(&defaults.view.new_file_mode).expect("an enum value serializes");
     let open_outside_workspace = serde_json::to_string(&defaults.files.open_outside_workspace)
         .expect("an enum value serializes");
     let diff_layout =
@@ -60,8 +62,8 @@ pub fn default_settings_text() -> String {
   "ui": {{
     "font_family": "{DEFAULT_UI_FONT_FAMILY}",
     "font_size": {DEFAULT_UI_FONT_SIZE},
-    // The Read, Split and Source buttons in the title bar: "icons" (the
-    // mode name shows when the pointer is on a button), or
+    // The Read, Split V, Split H and Source buttons in the title bar:
+    // "icons" (the mode name shows when the pointer is on a button), or
     // "icons_and_labels".
     "mode_switch": {mode_switch},
     // Show the frame rate in the status bar: frames drawn in the last
@@ -71,10 +73,14 @@ pub fn default_settings_text() -> String {
 
   // The view of a tab.
   "view": {{
-    // The mode of a new Markdown tab: "read", "split_vertical",
-    // "split_horizontal" or "source". Open tabs keep their mode. Other
-    // text files always open in Source mode.
-    "default_mode": {default_mode}
+    // The mode of a Markdown file that opens in a new tab: "read",
+    // "split_vertical", "split_horizontal" or "source". Open tabs keep
+    // their mode. Other text files always open in Source mode.
+    "open_file_mode": {open_file_mode},
+
+    // The mode of a new file (File > New, ⌘N): "split_vertical",
+    // "split_horizontal" or "source".
+    "new_file_mode": {new_file_mode}
   }},
 
   // The source editor (Markdown and other text files).

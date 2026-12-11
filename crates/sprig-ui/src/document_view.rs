@@ -44,7 +44,7 @@ use sprig_document::{
     disk_change,
     find::{FindQuery, Matcher},
 };
-use sprig_settings::{DefaultMode, LargeFileSettings};
+use sprig_settings::{LargeFileSettings, NewFileMode, OpenFileMode};
 
 use crate::{
     actions::RevertHunk,
@@ -167,13 +167,23 @@ impl ViewMode {
     }
 }
 
-impl From<DefaultMode> for ViewMode {
-    fn from(mode: DefaultMode) -> Self {
+impl From<OpenFileMode> for ViewMode {
+    fn from(mode: OpenFileMode) -> Self {
         match mode {
-            DefaultMode::Read => ViewMode::Read,
-            DefaultMode::SplitVertical => ViewMode::SplitVertical,
-            DefaultMode::SplitHorizontal => ViewMode::SplitHorizontal,
-            DefaultMode::Source => ViewMode::Source,
+            OpenFileMode::Read => ViewMode::Read,
+            OpenFileMode::SplitVertical => ViewMode::SplitVertical,
+            OpenFileMode::SplitHorizontal => ViewMode::SplitHorizontal,
+            OpenFileMode::Source => ViewMode::Source,
+        }
+    }
+}
+
+impl From<NewFileMode> for ViewMode {
+    fn from(mode: NewFileMode) -> Self {
+        match mode {
+            NewFileMode::SplitVertical => ViewMode::SplitVertical,
+            NewFileMode::SplitHorizontal => ViewMode::SplitHorizontal,
+            NewFileMode::Source => ViewMode::Source,
         }
     }
 }
@@ -209,8 +219,6 @@ impl SplitLayout {
 pub struct ViewState {
     /// The view mode.
     pub mode: ViewMode,
-    /// The split mode that the title bar switch "Split" goes to.
-    pub last_split: ViewMode,
     /// The layout of the vertical split.
     pub vertical: SplitLayout,
     /// The layout of the horizontal split.
@@ -441,8 +449,6 @@ pub struct DocumentView {
     /// parse of an old file is dropped.
     version: u64,
     mode: ViewMode,
-    /// The split mode that the title bar switch "Split" goes to.
-    last_split: ViewMode,
     vertical: SplitLayout,
     horizontal: SplitLayout,
     /// A parse result that the preview does not have yet: in Source mode
@@ -576,9 +582,10 @@ impl DocumentView {
                 cx.notify();
             }),
         ];
-        // A new tab opens in the default mode (K-2, PRD §7.4). A change of
+        // A new tab opens in `view.open_file_mode` (K-2, PRD §7.4); a new
+        // untitled file changes it to `view.new_file_mode`. A change of
         // the setting does not change open tabs.
-        let mode = ViewMode::from(SettingsStore::global(cx).settings().view.default_mode);
+        let mode = ViewMode::from(SettingsStore::global(cx).settings().view.open_file_mode);
         Self {
             root,
             kind: FileKind::default(),
@@ -590,11 +597,6 @@ impl DocumentView {
             editor_options: None,
             version: 0,
             mode,
-            last_split: if mode.is_split() {
-                mode
-            } else {
-                ViewMode::SplitVertical
-            },
             vertical: SplitLayout::VERTICAL,
             horizontal: SplitLayout::HORIZONTAL,
             pending_doc: None,
@@ -702,12 +704,6 @@ impl DocumentView {
     /// The view mode.
     pub fn mode(&self) -> ViewMode {
         self.mode
-    }
-
-    /// The split mode that the title bar switch "Split" goes to: the mode
-    /// now if it is a split, else the last one.
-    pub fn last_split(&self) -> ViewMode {
-        self.last_split
     }
 
     /// The layout of the vertical split.
@@ -1451,7 +1447,6 @@ impl DocumentView {
     pub fn view_state(&self, cx: &App) -> ViewState {
         ViewState {
             mode: self.mode,
-            last_split: self.last_split,
             vertical: self.vertical,
             horizontal: self.horizontal,
             // A pending value of a reopened tab is not in its pane yet.
@@ -1475,7 +1470,6 @@ impl DocumentView {
     /// [`Self::open_file`].
     pub fn restore_view(&mut self, state: ViewState, cx: &mut Context<Self>) {
         self.mode = state.mode;
-        self.last_split = state.last_split;
         self.vertical = state.vertical;
         self.horizontal = state.horizontal;
         self.pending_preview_top = Some(state.preview_top);
@@ -1804,9 +1798,9 @@ impl DocumentView {
         cx.notify();
     }
 
-    /// Show a new untitled document (⌘N) with the editor: in the mode now if
-    /// it shows the editor, else in the last split mode, so the user can
-    /// type at once. Its first save asks for a path.
+    /// Show a new untitled document (⌘N) in `view.new_file_mode` (#172):
+    /// a mode with the editor, so the user can type at once. Its first save
+    /// asks for a path.
     pub fn new_untitled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.version += 1;
         self.disk_notice = None;
@@ -1825,11 +1819,7 @@ impl DocumentView {
             preview.set_document(path, PreviewDoc::default(), None, cx);
         });
         self.pending_text = Some(String::new());
-        let mode = if self.mode.shows_editor() {
-            self.mode
-        } else {
-            self.last_split
-        };
+        let mode = ViewMode::from(SettingsStore::global(cx).settings().view.new_file_mode);
         self.set_mode(mode, window, cx);
     }
 
@@ -2138,9 +2128,6 @@ impl DocumentView {
             mode
         };
         let old = self.mode;
-        if mode.is_split() {
-            self.last_split = mode;
-        }
         if mode.shows_preview() && !old.shows_preview() {
             self.show_preview_again(cx);
         }
@@ -2239,13 +2226,6 @@ impl DocumentView {
         if let Some(doc) = self.pending_doc.take() {
             self.preview
                 .update(cx, |preview, cx| preview.update_document(doc, cx));
-        }
-    }
-
-    /// The title bar switch "Split": go to the last split mode.
-    pub fn show_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.mode.is_split() {
-            self.set_mode(self.last_split, window, cx);
         }
     }
 
