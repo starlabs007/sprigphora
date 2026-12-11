@@ -639,3 +639,60 @@ fn a_reopened_read_tab_syncs_a_new_editor_to_the_preview(cx: &mut TestAppContext
     assert!(scroll < 0., "editor scroll {scroll}");
     assert_eq!(flow.preview_top(cx), 40);
 }
+
+/// Whether `action` is enabled in the window of `flow` (the menu check).
+fn available(flow: &Flow, action: &dyn gpui::Action, cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| {
+        flow.handle
+            .update(cx, |_, window, cx| window.is_action_available(action, cx))
+            .unwrap()
+    })
+}
+
+#[gpui::test]
+fn close_all_tabs_then_reopen_one_at_a_time(cx: &mut TestAppContext) {
+    let flow = open(&[("a.md", "a\n"), ("b.md", "b\n"), ("c.md", "c\n")], cx);
+    for name in ["a.md", "b.md", "c.md"] {
+        flow.open_file(name, cx);
+    }
+    flow.keys("alt-cmd-w", cx);
+    assert!(flow.tabs(cx).is_empty());
+    assert_eq!(cx.read(|cx| flow.view.read(cx).closed_tab_count()), 3);
+
+    // ⌘⇧T opens the last tab first.
+    flow.keys("cmd-shift-t", cx);
+    assert_eq!(flow.tabs(cx), ["c.md"]);
+    flow.keys("cmd-shift-t", cx);
+    assert_eq!(flow.tabs(cx), ["c.md", "b.md"]);
+}
+
+#[gpui::test]
+fn close_all_tabs_is_disabled_with_no_tab(cx: &mut TestAppContext) {
+    let flow = open(&[("a.md", "a\n")], cx);
+    assert!(!available(&flow, &sprig_ui::actions::CloseAllTabs, cx));
+    flow.open_file("a.md", cx);
+    assert!(available(&flow, &sprig_ui::actions::CloseAllTabs, cx));
+    flow.keys("alt-cmd-w", cx);
+    assert!(!available(&flow, &sprig_ui::actions::CloseAllTabs, cx));
+}
+
+#[gpui::test]
+fn close_all_tabs_keeps_the_last_closed_tabs_up_to_the_limit(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..MAX_CLOSED_TABS + 2)
+        .map(|n| format!("{n}.md"))
+        .collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "x\n")).collect();
+    let flow = open(&files, cx);
+    for name in &names {
+        flow.open_file(name, cx);
+    }
+    flow.keys("alt-cmd-w", cx);
+    assert!(flow.tabs(cx).is_empty());
+    assert_eq!(
+        cx.read(|cx| flow.view.read(cx).closed_tab_count()),
+        MAX_CLOSED_TABS
+    );
+    // The stack keeps the last tabs: ⌘⇧T opens the last tab first.
+    flow.keys("cmd-shift-t", cx);
+    assert_eq!(flow.tabs(cx), [names.last().unwrap().as_str()]);
+}

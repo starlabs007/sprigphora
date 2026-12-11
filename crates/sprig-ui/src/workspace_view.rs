@@ -34,12 +34,12 @@ use sprig_workspace::{
 
 use crate::{
     actions::{
-        AbortMerge, ActivateTab, AmendLastCommit, CloseTab, Commit, CompareWithHead, CycleViewMode,
-        DiscardChanges, Fetch, Find, FindAndReplace, FindNext, FindPrevious, NewFile, NextTab,
-        OpenFolder, OpenPaths, OpenSettings, PreviousTab, Pull, Push, QuickOpen, RefreshPreview,
-        ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace, ShowGitPanel, StageFile,
-        SwapSplitSides, SwitchBranch, ToggleDiffLayout, ToggleFrameRate, ToggleScrollSync,
-        ToggleSidebar, UnstageFile, ZoomIn, ZoomOut,
+        AbortMerge, ActivateTab, AmendLastCommit, CloseAllTabs, CloseTab, Commit, CompareWithHead,
+        CycleViewMode, DiscardChanges, Fetch, Find, FindAndReplace, FindNext, FindPrevious,
+        NewFile, NextTab, OpenFolder, OpenPaths, OpenSettings, PreviousTab, Pull, Push, QuickOpen,
+        RefreshPreview, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace, ShowGitPanel,
+        StageFile, SwapSplitSides, SwitchBranch, ToggleDiffLayout, ToggleFrameRate,
+        ToggleScrollSync, ToggleSidebar, UnstageFile, ZoomIn, ZoomOut,
     },
     assets::icons,
     branch_picker::{BranchPicker, BranchPickerEvent},
@@ -1866,6 +1866,34 @@ impl WorkspaceView {
         }
     }
 
+    /// ⌥⌘W: close all tabs of the window; the window stays open. The guard
+    /// (F-6) asks about each tab with unsaved changes first. On Cancel no
+    /// tab closes. The tabs go on the ⌘⇧T stack in tab order, so ⌘⇧T opens
+    /// the last tab first.
+    fn close_all_tabs(&mut self, _: &CloseAllTabs, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<TabId> = self
+            .state(cx)
+            .map(|state| state.tabs().iter().map(|tab| tab.id).collect())
+            .unwrap_or_default();
+        let guard = self.confirm_close(ids.clone(), 0, window, cx);
+        cx.spawn(async move |this, cx| {
+            if guard.await != GuardResult::Stop {
+                let _ = this.update(cx, |this, cx| {
+                    // One tab_changed for all tabs: it sets the watches and
+                    // the git state again.
+                    let mut closed = false;
+                    for id in ids {
+                        closed |= this.drop_tab(id, true, cx);
+                    }
+                    if closed {
+                        this.tab_changed(true, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Close the tab `id`. For a tab with unsaved changes the guard (F-6)
     /// asks first: Save, Don't Save or Cancel.
     pub fn close_tab_id(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
@@ -2026,6 +2054,14 @@ impl WorkspaceView {
     /// [`Self::remove_tab`]: `remember` puts the tab on the ⌘⇧T stack,
     /// `focus` focuses the tab that becomes active.
     fn close_tab_now(&mut self, id: TabId, remember: bool, focus: bool, cx: &mut Context<Self>) {
+        if self.drop_tab(id, remember, cx) {
+            self.tab_changed(focus, cx);
+        }
+    }
+
+    /// [`Self::close_tab_now`] with no [`Self::tab_changed`]: the caller
+    /// calls it. Returns `true` if the tab `id` was there and is closed.
+    fn drop_tab(&mut self, id: TabId, remember: bool, cx: &mut Context<Self>) -> bool {
         if let Some(diff) = self.diffs.remove(&id) {
             let diff = diff.read(cx);
             if remember && diff.target().in_session() {
@@ -2038,11 +2074,10 @@ impl WorkspaceView {
                 });
             }
             self.update_state(cx, |state| state.close(id));
-            self.tab_changed(focus, cx);
-            return;
+            return true;
         }
         let Some(document) = self.documents.get(&id).cloned() else {
-            return;
+            return false;
         };
         // The path of the tab state: the document may still be loading.
         let path = self
@@ -2067,7 +2102,7 @@ impl WorkspaceView {
         if let Some(closed) = closed.filter(|_| remember) {
             self.closed_tabs.push(closed);
         }
-        self.tab_changed(focus, cx);
+        true
     }
 
     /// ⌘⇧T: open the last closed tab again, with its mode, split layout,
@@ -3478,6 +3513,7 @@ impl Render for WorkspaceView {
                 self.active_document.is_some() || self.active_diff.is_some(),
                 |this| {
                     this.on_action(cx.listener(Self::close_tab))
+                        .on_action(cx.listener(Self::close_all_tabs))
                         .on_action(cx.listener(Self::next_tab))
                         .on_action(cx.listener(Self::previous_tab))
                         .on_action(cx.listener(Self::activate_tab))

@@ -285,3 +285,50 @@ fn cmd_q_asks_first(cx: &mut TestAppContext) {
     assert!(!cx.has_pending_prompt());
     assert_eq!(cx.windows().len(), 1);
 }
+
+/// Open `a.md`, `b.md` and `c.md`; only `b.md` is dirty.
+fn three_tabs_one_dirty(cx: &mut TestAppContext) -> Flow {
+    let flow = open(&[("a.md", "a\n"), ("b.md", "b\n"), ("c.md", "c\n")], cx);
+    flow.open_file("a.md", cx);
+    flow.open_file("b.md", cx);
+    flow.type_text("x", cx);
+    flow.open_file("c.md", cx);
+    flow
+}
+
+#[gpui::test]
+fn close_all_tabs_asks_then_closes_all(cx: &mut TestAppContext) {
+    let flow = three_tabs_one_dirty(cx);
+
+    // Cancel: no tab closes, the text stays unsaved.
+    flow.keys("alt-cmd-w", cx);
+    assert_eq!(dialog(cx), strings::save_changes("b.md"));
+    answer(&flow, strings::CANCEL, cx);
+    assert_eq!(flow.tabs(cx), ["a.md", "b.md", "c.md"]);
+    assert!(flow.dirty(cx));
+    assert_eq!(read(&flow, "b.md"), "b\n");
+
+    // Save: the file is written, all tabs close, the window stays.
+    flow.keys("alt-cmd-w", cx);
+    answer(&flow, strings::SAVE, cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(flow.tabs(cx).is_empty());
+    assert_eq!(cx.windows().len(), 1);
+    assert_eq!(read(&flow, "b.md"), "xb\n");
+    // F-11: the clean tabs close with no write.
+    assert_eq!(read(&flow, "a.md"), "a\n");
+    assert_eq!(read(&flow, "c.md"), "c\n");
+}
+
+#[gpui::test]
+fn close_all_tabs_with_two_dirty_tabs_offers_dont_save_all(cx: &mut TestAppContext) {
+    let flow = two_dirty_tabs(cx);
+    flow.keys("alt-cmd-w", cx);
+    assert_eq!(dialog(cx), strings::save_changes("a.md"));
+    answer(&flow, strings::DONT_SAVE_ALL, cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(flow.tabs(cx).is_empty());
+    assert_eq!(cx.windows().len(), 1);
+    assert_eq!(read(&flow, "a.md"), "a\n");
+    assert_eq!(read(&flow, "b.md"), "b\n");
+}

@@ -885,14 +885,17 @@ Tabs (T-1, T-2; M1-02, issue #47):
   no tooltip). Tabs shrink from `TAB_MAX_WIDTH` to `TAB_MIN_WIDTH`, then the
   bar scrolls; the active tab is scrolled into view.
 - Unsaved-changes guard (F-6, M1-03, issue #48): before a dirty document
-  closes (⌘W, tab close button, ⌘⇧W, red button, quit), a sheet asks "Do
+  closes (⌘W, tab close button, ⌥⌘W, ⌘⇧W, red button, quit), a sheet asks "Do
   you want to save the changes to <name>?": Save, Cancel, Don't Save, and
   Don't Save All when 2 or more dirty tabs are left (for quit: in all
   windows not asked yet, and it approves the whole quit). The guard makes each
   tab active before it asks, in tab order; for quit, window by window, the
   active window first. Save of an untitled document shows the save panel.
   Cancel, a cancelled save panel or a failed save stops the whole close or
-  quit. `DocumentView::save_and_wait` gives `true` when the save chain
+  quit. File ▸ Close All Tabs (⌥⌘W, POL-04) runs the guard for all tabs
+  of the window, then closes them in tab order (each on the ⌘⇧T stack);
+  the window stays open, and on Cancel no tab closes.
+  `DocumentView::save_and_wait` gives `true` when the save chain
   (panel, alerts, write) ends with no unsaved changes. The window close
   uses `on_window_should_close`; quit (⌘Q, app menu) runs
   `app::quit_guard` before `cx.quit()`. Dock ▸ Quit, logout and restart:
