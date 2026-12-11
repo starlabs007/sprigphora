@@ -328,9 +328,9 @@ fn next_previous_and_numbered_tabs(cx: &mut TestAppContext) {
     for name in ["a.md", "b.md", "c.md"] {
         flow.open_file(name, cx);
     }
-    flow.keys("ctrl-tab", cx);
+    flow.keys("cmd-shift-]", cx);
     assert_eq!(flow.active(cx), Some(0), "after the last comes the first");
-    flow.keys("ctrl-shift-tab", cx);
+    flow.keys("cmd-shift-[", cx);
     assert_eq!(flow.active(cx), Some(2));
     flow.keys("cmd-shift-[", cx);
     assert_eq!(flow.active(cx), Some(1));
@@ -354,6 +354,98 @@ fn next_previous_and_numbered_tabs(cx: &mut TestAppContext) {
     flow.keys("cmd-e", cx);
     flow.keys("cmd-1", cx);
     assert_eq!(flow.active(cx), Some(0));
+}
+
+#[gpui::test]
+fn ctrl_tab_taps_switch_between_the_last_two_tabs(cx: &mut TestAppContext) {
+    let flow = open(&[("a.md", "a\n"), ("b.md", "b\n"), ("c.md", "c\n")], cx);
+    for name in ["a.md", "b.md", "c.md"] {
+        flow.open_file(name, cx);
+    }
+    // ⌃ is not reported down: each ⌃Tab is a tap (POL-05).
+    flow.keys("ctrl-tab", cx);
+    assert_eq!(flow.active_name(cx), "b.md");
+    flow.keys("ctrl-tab", cx);
+    assert_eq!(flow.active_name(cx), "c.md");
+    flow.keys("ctrl-tab", cx);
+    assert_eq!(flow.active_name(cx), "b.md");
+    // A ⌃⇧Tab tap goes to the least recently used tab (#180 OQ-3).
+    flow.keys("ctrl-shift-tab", cx);
+    assert_eq!(flow.active_name(cx), "a.md");
+    // Another activation counts as a use: ⌃Tab goes back to it.
+    flow.keys("cmd-3", cx);
+    flow.keys("ctrl-tab", cx);
+    assert_eq!(flow.active_name(cx), "a.md");
+    // The keys work from the editor too.
+    flow.keys("cmd-e", cx);
+    flow.keys("ctrl-tab", cx);
+    assert_eq!(flow.active_name(cx), "c.md");
+}
+
+#[gpui::test]
+fn ctrl_tab_with_ctrl_held_goes_further_back(cx: &mut TestAppContext) {
+    let flow = open(
+        &[
+            ("a.md", "a\n"),
+            ("b.md", "b\n"),
+            ("c.md", "c\n"),
+            ("d.md", "d\n"),
+        ],
+        cx,
+    );
+    for name in ["a.md", "b.md", "c.md", "d.md"] {
+        flow.open_file(name, cx);
+    }
+    let mut visual = flow.visual(cx);
+    // Recent order: d, c, b, a. Hold ⌃, Tab three times: a.
+    visual.simulate_modifiers_change(Modifiers::control());
+    for (_, expected) in (0..3).zip(["c.md", "b.md", "a.md"]) {
+        flow.keys("ctrl-tab", cx);
+        assert_eq!(flow.active_name(cx), expected);
+    }
+    // ⌃⇧Tab goes one step back toward newer tabs; ⌃Tab wraps around.
+    flow.keys("ctrl-shift-tab", cx);
+    assert_eq!(flow.active_name(cx), "b.md");
+    flow.keys("ctrl-tab", cx);
+    flow.keys("ctrl-tab", cx);
+    assert_eq!(
+        flow.active_name(cx),
+        "d.md",
+        "after the oldest comes the newest"
+    );
+    flow.keys("ctrl-tab", cx);
+    assert_eq!(flow.active_name(cx), "c.md");
+    // ⌃ up: c is the most recent tab, d the last used. A tap goes to d.
+    visual.simulate_modifiers_change(Modifiers::none());
+    flow.keys("ctrl-tab", cx);
+    assert_eq!(flow.active_name(cx), "d.md");
+    flow.keys("ctrl-tab", cx);
+    assert_eq!(flow.active_name(cx), "c.md");
+}
+
+#[gpui::test]
+fn ctrl_tab_cycle_ends_when_the_window_is_not_active(cx: &mut TestAppContext) {
+    let flow = open(&[("a.md", "a\n"), ("b.md", "b\n"), ("c.md", "c\n")], cx);
+    for name in ["a.md", "b.md", "c.md"] {
+        flow.open_file(name, cx);
+    }
+    cx.update(|cx| {
+        flow.handle
+            .update(cx, |_, window, _| window.activate_window())
+    })
+    .unwrap();
+    flow.draw(cx);
+    let mut visual = flow.visual(cx);
+    visual.simulate_modifiers_change(Modifiers::control());
+    flow.keys("ctrl-tab", cx);
+    flow.keys("ctrl-tab", cx);
+    assert_eq!(flow.active_name(cx), "a.md");
+    // The ⌃ release goes to another window: the cycle ends here anyway.
+    visual.deactivate_window();
+    cx.run_until_parked();
+    let recent = cx.read(|cx| flow.view.read(cx).recent_tab_indices(cx));
+    assert_eq!(recent, [0, 2, 1], "a, then c and b");
+    assert_eq!(flow.active_name(cx), "a.md");
 }
 
 #[gpui::test]

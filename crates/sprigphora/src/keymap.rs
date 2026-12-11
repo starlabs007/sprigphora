@@ -11,12 +11,13 @@ use sprig_ui::{
         ActivateTab, CloseAllTabs, CloseBranchPicker, CloseFindBar, CloseQuickOpen, CloseTab,
         CloseWindow, CollapseSelected, CycleViewMode, DiscardChanges, ExpandSelected, Find,
         FindAndReplace, FindNext, FindPrevious, FocusSearchField, FocusSearchResults, Hide,
-        HideOthers, InsertLink, Minimize, NewFile, NextTab, OpenFile, OpenFolder, OpenSelected,
-        OpenSettings, PreviousTab, QuickOpen, Quit, RefreshPreview, RemoveHeading, ReopenClosedTab,
-        ResetZoom, Save, SaveAs, SearchWorkspace, SelectNext, SelectPrevious, SetHeading,
-        ShowGitPanel, SwapSplitSides, SwitchBranch, ToggleBold, ToggleBulletList, ToggleDiffLayout,
-        ToggleFullScreen, ToggleInlineCode, ToggleItalic, ToggleNumberedList, ToggleQuote,
-        ToggleSidebar, ToggleStaged, ToggleTaskList, ZoomIn, ZoomOut,
+        HideOthers, InsertLink, Minimize, NewFile, NextRecentTab, NextTab, OpenFile, OpenFolder,
+        OpenSelected, OpenSettings, PreviousRecentTab, PreviousTab, QuickOpen, Quit,
+        RefreshPreview, RemoveHeading, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace,
+        SelectNext, SelectPrevious, SetHeading, ShowGitPanel, SwapSplitSides, SwitchBranch,
+        ToggleBold, ToggleBulletList, ToggleDiffLayout, ToggleFullScreen, ToggleInlineCode,
+        ToggleItalic, ToggleNumberedList, ToggleQuote, ToggleSidebar, ToggleStaged, ToggleTaskList,
+        ZoomIn, ZoomOut,
     },
     branch_picker, diff_view, file_tree, find_bar, git_panel, quick_open, search_panel,
 };
@@ -41,8 +42,10 @@ pub fn bind_default_keys(cx: &mut App) {
         // ⌥⌘W is "Close All" in macOS apps.
         KeyBinding::new("alt-cmd-w", CloseAllTabs, None),
         KeyBinding::new("cmd-shift-t", ReopenClosedTab, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        // ⌃Tab goes in recent-tab order, as in Firefox (POL-05); ⌘⇧] and
+        // ⌘⇧[ go in bar order. The menu shows the first binding: ⌘⇧].
+        KeyBinding::new("ctrl-tab", NextRecentTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousRecentTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
         // macOS can report ⌘⇧] and ⌘⇧[ as ⌘} and ⌘{ (the shifted keys).

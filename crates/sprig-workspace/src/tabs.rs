@@ -128,6 +128,13 @@ pub struct WorkspaceState {
     tabs: Vec<Tab>,
     active: Option<usize>,
     next_id: u64,
+    /// The ids of all tabs, most recently used first (⌃Tab, T-2, POL-05).
+    /// Outside a cycle, the first one is the active tab.
+    recent: Vec<TabId>,
+    /// While ⌃ is held after ⌃Tab: the place in [`recent`](Self::recent)
+    /// of the tab that the cycle shows. The list changes only when the
+    /// cycle ends ([`end_recent_cycle`](Self::end_recent_cycle)).
+    cycle: Option<usize>,
 }
 
 impl WorkspaceState {
@@ -211,15 +218,26 @@ impl WorkspaceState {
         self.next_id += 1;
         let ix = self.active.map_or(self.tabs.len(), |active| active + 1);
         self.tabs.insert(ix, Tab { id, path, diff });
-        self.active = Some(ix);
+        self.set_active(Some(ix));
         id
+    }
+
+    /// Make the tab at `ix` active, and the most recently used one. A
+    /// running ⌃Tab cycle ends first, so that its tab keeps its place.
+    fn set_active(&mut self, ix: Option<usize>) {
+        self.end_recent_cycle();
+        self.active = ix;
+        if let Some(id) = ix.map(|ix| self.tabs[ix].id) {
+            self.recent.retain(|recent| *recent != id);
+            self.recent.insert(0, id);
+        }
     }
 
     /// Make the tab with `id` active. Returns false if there is no such tab.
     pub fn activate(&mut self, id: TabId) -> bool {
         let ix = self.index_of(id);
         if ix.is_some() {
-            self.active = ix;
+            self.set_active(ix);
         }
         ix.is_some()
     }
@@ -229,31 +247,92 @@ impl WorkspaceState {
     /// (#47 Q2, as in Safari).
     pub fn close(&mut self, id: TabId) -> Option<Tab> {
         let ix = self.index_of(id)?;
+        self.end_recent_cycle();
         let tab = self.tabs.remove(ix);
-        self.active = match self.active {
+        self.recent.retain(|recent| *recent != id);
+        let active = match self.active {
             _ if self.tabs.is_empty() => None,
             Some(active) if active > ix => Some(active - 1),
             Some(active) if active == ix => Some(ix.min(self.tabs.len() - 1)),
             active => active,
         };
+        self.set_active(active);
         Some(tab)
     }
 
-    /// Activate the next tab (⌃Tab, ⌘⇧]). After the last tab comes the
-    /// first.
+    /// Activate the next tab (⌘⇧]). After the last tab comes the first.
     pub fn activate_next(&mut self) {
         if let Some(active) = self.active {
-            self.active = Some((active + 1) % self.tabs.len());
+            self.set_active(Some((active + 1) % self.tabs.len()));
         }
     }
 
-    /// Activate the previous tab (⌃⇧Tab, ⌘⇧[). Before the first tab comes
-    /// the last.
+    /// Activate the previous tab (⌘⇧[). Before the first tab comes the
+    /// last.
     pub fn activate_previous(&mut self) {
         if let Some(active) = self.active {
             let count = self.tabs.len();
-            self.active = Some((active + count - 1) % count);
+            self.set_active(Some((active + count - 1) % count));
         }
+    }
+
+    /// The tab ids, most recently used first. During a ⌃Tab cycle, the
+    /// order from before the cycle.
+    pub fn recent_tabs(&self) -> &[TabId] {
+        &self.recent
+    }
+
+    /// ⌃Tab (`back` true) or ⌃⇧Tab (`back` false): one step in the
+    /// recent-tab order (POL-05). ⌃Tab goes to older tabs: the first step
+    /// is the last used tab. ⌃⇧Tab goes to newer tabs: its first step is
+    /// the least recently used tab. At the ends the cycle wraps around
+    /// (#180 OQ-3). The order changes only when the cycle ends (⌃ up).
+    /// Nothing happens with fewer than two tabs.
+    pub fn cycle_recent(&mut self, back: bool) {
+        let count = self.recent.len();
+        if count < 2 {
+            return;
+        }
+        let place = self.cycle.unwrap_or(0);
+        let next = if back {
+            (place + 1) % count
+        } else {
+            (place + count - 1) % count
+        };
+        self.cycle = Some(next);
+        self.active = self.index_of(self.recent[next]);
+    }
+
+    /// Whether a ⌃Tab cycle runs (⌃ is still held).
+    pub fn in_recent_cycle(&self) -> bool {
+        self.cycle.is_some()
+    }
+
+    /// End a ⌃Tab cycle (⌃ up, or the window is no longer active): the
+    /// tab that it shows becomes the most recently used one. Nothing
+    /// happens if no cycle runs.
+    pub fn end_recent_cycle(&mut self) {
+        if let Some(place) = self.cycle.take() {
+            let id = self.recent.remove(place);
+            self.recent.insert(0, id);
+        }
+    }
+
+    /// Start the recent-tab order again: the active tab first, then the
+    /// other tabs in bar order. For session restore, which does not keep
+    /// the order (#180 OQ-4).
+    pub fn reset_recent(&mut self) {
+        self.cycle = None;
+        let active = self.active_tab().map(|tab| tab.id);
+        self.recent = active
+            .into_iter()
+            .chain(
+                self.tabs
+                    .iter()
+                    .map(|tab| tab.id)
+                    .filter(|id| Some(*id) != active),
+            )
+            .collect();
     }
 
     /// Activate tab `number` (⌘1–⌘9), counted from 1. [`MAX_TAB_NUMBER`]
@@ -265,7 +344,7 @@ impl WorkspaceState {
             n => Some(n - 1).filter(|ix| *ix < self.tabs.len()),
         };
         if ix.is_some() {
-            self.active = ix;
+            self.set_active(ix);
         }
     }
 
@@ -474,6 +553,125 @@ mod tests {
         empty.activate_previous();
         empty.activate_number(MAX_TAB_NUMBER);
         assert_eq!(empty.active_index(), None);
+    }
+
+    fn recent(state: &WorkspaceState) -> Vec<&str> {
+        state
+            .recent_tabs()
+            .iter()
+            .map(|id| {
+                let ix = state.index_of(*id).unwrap();
+                state.tabs()[ix].path.as_deref().unwrap().to_str().unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_recent_tab_tap_goes_back_and_forth() {
+        let mut state = state(&["a", "b", "c"]);
+        assert_eq!(recent(&state), ["c", "b", "a"]);
+        state.cycle_recent(true);
+        assert_eq!(state.active_file(), Some(Path::new("b")));
+        state.end_recent_cycle();
+        assert_eq!(recent(&state), ["b", "c", "a"]);
+        state.cycle_recent(true);
+        state.end_recent_cycle();
+        assert_eq!(state.active_file(), Some(Path::new("c")));
+        assert_eq!(recent(&state), ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn a_held_recent_cycle_goes_further_back_and_wraps() {
+        let mut state = state(&["a", "b", "c"]);
+        state.cycle_recent(true);
+        state.cycle_recent(true);
+        assert_eq!(state.active_file(), Some(Path::new("a")));
+        // The order changes only when the cycle ends.
+        assert!(state.in_recent_cycle());
+        assert_eq!(recent(&state), ["c", "b", "a"]);
+        // Back toward newer tabs, then wrap around at the end.
+        state.cycle_recent(false);
+        assert_eq!(state.active_file(), Some(Path::new("b")));
+        state.cycle_recent(true);
+        state.cycle_recent(true);
+        assert_eq!(state.active_file(), Some(Path::new("c")));
+        state.cycle_recent(true);
+        state.cycle_recent(true);
+        state.end_recent_cycle();
+        assert!(!state.in_recent_cycle());
+        assert_eq!(recent(&state), ["a", "c", "b"]);
+    }
+
+    #[test]
+    fn a_reverse_tap_goes_to_the_least_recent_tab() {
+        let mut state = state(&["a", "b", "c"]);
+        state.cycle_recent(false);
+        state.end_recent_cycle();
+        assert_eq!(state.active_file(), Some(Path::new("a")));
+        assert_eq!(recent(&state), ["a", "c", "b"]);
+    }
+
+    #[test]
+    fn a_recent_cycle_needs_two_tabs() {
+        let mut state = state(&["a"]);
+        state.cycle_recent(true);
+        assert!(!state.in_recent_cycle());
+        assert_eq!(state.active_file(), Some(Path::new("a")));
+        let mut empty = WorkspaceState::default();
+        empty.cycle_recent(true);
+        assert_eq!(empty.active_index(), None);
+    }
+
+    #[test]
+    fn each_activation_updates_the_recent_order() {
+        let mut state = state(&["a", "b", "c", "d"]);
+        state.activate_number(1);
+        assert_eq!(recent(&state), ["a", "d", "c", "b"]);
+        state.activate_next();
+        assert_eq!(recent(&state), ["b", "a", "d", "c"]);
+        state.activate_previous();
+        let c = state.tabs()[2].id;
+        state.activate(c);
+        assert_eq!(recent(&state), ["c", "a", "b", "d"]);
+        // Another activation during a cycle ends the cycle first.
+        state.cycle_recent(true);
+        state.activate_number(MAX_TAB_NUMBER);
+        assert!(!state.in_recent_cycle());
+        assert_eq!(recent(&state), ["d", "a", "c", "b"]);
+    }
+
+    #[test]
+    fn closed_tabs_leave_the_recent_order() {
+        let mut state = state(&["a", "b", "c"]);
+        let a = state.tabs()[0].id;
+        state.close(a);
+        assert_eq!(recent(&state), ["c", "b"]);
+        // Closing the active tab: the tab that becomes active is first.
+        state.activate_number(1);
+        let b = state.tabs()[0].id;
+        state.close(b);
+        assert_eq!(recent(&state), ["c"]);
+        // Closing during a cycle ends it first.
+        let mut state = state_with_cycle();
+        let c = state.tabs()[2].id;
+        state.close(c);
+        assert!(!state.in_recent_cycle());
+        assert_eq!(state.active_file(), Some(Path::new("b")));
+        assert_eq!(recent(&state), ["b", "a"]);
+    }
+
+    fn state_with_cycle() -> WorkspaceState {
+        let mut state = state(&["a", "b", "c"]);
+        state.cycle_recent(true);
+        state
+    }
+
+    #[test]
+    fn reset_recent_puts_the_active_tab_first_then_bar_order() {
+        let mut state = state(&["a", "b", "c"]);
+        state.activate_number(2);
+        state.reset_recent();
+        assert_eq!(recent(&state), ["b", "a", "c"]);
     }
 
     #[test]
