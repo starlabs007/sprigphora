@@ -2,8 +2,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.72 (V1.0-05: smoke steps moved into tests, #164) |
-| Date | 2026-12-10 |
+| Status | Draft v0.73 (V1.0-12: save keeps extended attributes, #194) |
+| Date | 2026-12-11 |
 | Based on | `docs/PRD.md` v0.25 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
 
@@ -232,14 +232,25 @@ view modes (POL-09, #188). The status bar also shows "Read-only".
    file's ending, so a save never writes a mixed file. Debug builds assert
    that snapshots have no `"\r"`.
 4. Write atomically: temp file in the same folder (`.<name>.sprig-<rand>`),
-   `write_all`, `sync_all`, copy the file mode of the old file, `rename`
+   `write_all`, copy the metadata of the source file, `sync_all`, `rename`
    over the target. If the path is a symlink, write to the resolved target
-   path, so the link stays.
+   path, so the link stays. Metadata (V1.0-12, #194), the same as
+   NSDocument's safe save: the extended attributes (Finder tags and
+   comments, `FinderInfo`, quarantine, the attributes of other apps), the
+   creation date and the file mode. The modification time is the time of
+   the save. The source file is the file that the document was opened
+   from: for Save, the file that is replaced; for Save As, the old path, so
+   the new file is a copy of it, as in Finder (OQ-2, OQ-4). An untitled
+   document has no source: nothing is copied, and the mode comes from the
+   replaced file if there is one. A failed copy is a warning in the log,
+   not a save error (OQ-1). `rustix` (`fs` feature) copies the extended
+   attributes with no `unsafe` code (OQ-3).
 5. Record the new `DiskState` and `saved_version`. Tell the watcher to
    ignore the events from this write (§8.3).
 
-Known limit: rename breaks hard links. This is the same as most editors.
-Extended attributes are not kept in v1.0 (note in README).
+Known limits: rename breaks hard links. This is the same as most editors.
+ACLs are not kept: `fcopyfile` copies them, but it is an `unsafe` call, and
+ACLs are rare on user files (#194 OQ-3; note in README).
 
 UI (M1-01): ⌘S, ⌘⇧S, File ▸ Save / Save As, and the title bar Save button
 (shows while the document is dirty, PRD §4.1). The status bar shows
