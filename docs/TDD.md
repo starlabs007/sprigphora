@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.73 (V1.0-12: save keeps extended attributes, #194) |
+| Status | Draft v0.74 (V1.0-13: a rename just after a write keeps the node, #196) |
 | Date | 2026-12-11 |
 | Based on | `docs/PRD.md` v0.25 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1015,7 +1015,22 @@ Batch handling (W-7, F-5):
   children), but a rename onto an item that the tree shows keeps that item
   (a save through a temp file). A rename where the old path still names
   the same item (same inode: a case-only rename on a volume that ignores
-  case) is a rename. On `Rescan`, the loaded folders at and below that
+  case) is a rename. A `Created`, `Removed` or `Modified` event of a path
+  that a later `Renamed` of the same batch starts from or goes to is
+  skipped (V1.0-13, #196): the rename reads the disk state of each of its
+  paths that the tree shows. Reason: FSEvents can give the old path of a
+  rename the flags of an earlier write too, and `notify` makes an event
+  for each flag, so a `Modified(old)` comes before the rename. Without the
+  skip it removes the node (the old path is gone from disk), and the
+  rename adds a new node. A change after the rename is not lost: `Batcher`
+  can move its event before the rename (one entry for each path, at its
+  first place), but the rename reads the disk (a new file at the old
+  path shows). Known limits (#196): if the two events come in two
+  batches, the node is still new (OQ-3). An event of a path below a
+  renamed folder is not covered: with `[Modified(old/x.md), Renamed { old
+  → new }]`, `x.md` is removed, and it shows under `new/` only after the
+  next read of that folder (review of #197). A skip is not a fix there: a
+  `Removed(old/x.md)` before the rename is a real delete. On `Rescan`, the loaded folders at and below that
   folder are read again in the background. Batches apply in order, and a
   batch waits for the rescan reads of the batch before it. An event in a
   folder whose first read (an expand) runs makes that folder read again
