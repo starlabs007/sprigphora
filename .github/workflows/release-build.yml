@@ -32,6 +32,9 @@ jobs:
       - name: Check the .app
         run: |
           plutil -lint "$APP/Contents/Info.plist"
+          # The Icon Composer icon of macOS 26 (#92).
+          test -f "$APP/Contents/Resources/Assets.car"
+          plutil -extract CFBundleIconName raw "$APP/Contents/Info.plist"
           lipo -info "$APP/Contents/MacOS/$BIN"
           for arch in arm64 x86_64; do
             lipo "$APP/Contents/MacOS/$BIN" -verify_arch "$arch"

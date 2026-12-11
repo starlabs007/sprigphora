@@ -26,6 +26,10 @@
 	<string>0.0.0</string>
 	<key>CFBundleVersion</key>
 	<string>0.0.0</string>
+	<!-- macOS 26 and later: the Icon Composer icon in Assets.car (#92).
+	     macOS 14 and 15: Sprigphora.icns. -->
+	<key>CFBundleIconName</key>
+	<string>Sprigphora</string>
 	<key>CFBundleIconFile</key>
 	<string>Sprigphora</string>
 	<key>LSMinimumSystemVersion</key>

@@ -3119,7 +3119,8 @@ translation is easy later (PRD §2.2).
   `sprig` in v1.0 (#57 Q3): the README shows `open -a Sprigphora` and the
   binary path.
 - Bundle: `bundle/Info.plist` (bundle ID, `LSMinimumSystemVersion` 14.0,
-  `CFBundleIconFile`), `bundle/Sprigphora.icns`. Document types, both
+  `CFBundleIconName`, `CFBundleIconFile`), `bundle/Assets.car` and
+  `bundle/Sprigphora.icns`. Document types, both
   with role Editor: Markdown (`net.daringfireball.markdown`, imported
   type for `.md`, `.markdown`, `.mdown`, `.mkd`; rank Default) and plain
   text (`public.plain-text`, `.txt`; rank Alternate, so the app does not
@@ -3133,8 +3134,16 @@ translation is easy later (PRD §2.2).
   `MACOSX_DEPLOYMENT_TARGET` from the Info.plist, `lipo`, the bundle, the
   version from `Cargo.toml`, an ad-hoc signature (no Developer ID in
   v1.0, PRD §5), and a zip (`ditto`) that keeps the file modes.
-- macOS 26 shows a plain `.icns` in a grey frame. The Icon Composer icon
-  (`Assets.car`, needs Xcode 26 `actool`) comes before v1.0.
+- App icon, two files (#92): macOS 26 and later read `CFBundleIconName`
+  and show the Icon Composer icon from `Assets.car` (Liquid Glass, with
+  the default, dark, clear and tinted looks). macOS 14 and 15 read
+  `CFBundleIconFile` and show `Sprigphora.icns`. A plain `.icns` alone
+  shows on macOS 26 smaller, in a grey frame. The source is
+  `bundle/icon/Sprigphora.icon`; `Assets.car` is compiled from it with
+  Xcode 26 or later `actool` and is in git, so that CI and
+  `scripts/build-app.sh` need no Xcode (`bundle/icon/README.md` has the
+  command). The CI universal build checks that the bundle has
+  `Assets.car` and `CFBundleIconName`.
 
 ## 13. Test strategy
 

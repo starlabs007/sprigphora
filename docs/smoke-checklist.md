@@ -271,6 +271,8 @@ repository, VoiceOver and the dark theme.
 | 7.3 | Git push and pull with an SSH remote and an HTTPS remote (M4). |
 | 7.4 | First start on a Mac without the Command Line Tools. |
 | 7.5 | Typing latency (P-2) on an Apple silicon Mac and an Intel Mac. |
+| 7.6 | macOS 26 or later: the app icon in the Dock and in Finder has no grey frame, in the default, dark and tinted looks (System Settings ▸ Appearance ▸ Icon and widget style) (#92). |
+| 7.7 | macOS 14 or 15: the app icon in the Dock and in Finder is the `.icns` icon, as before (#92). |
 
 ## Results
 
