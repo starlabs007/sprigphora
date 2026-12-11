@@ -9,7 +9,7 @@ use std::{
     time::SystemTime,
 };
 
-use common::{Sandbox, TestRepo, git_exe};
+use common::{Sandbox, TEST_EMAIL, TestRepo, git_exe};
 use sprig_git::{
     BranchKind, Change, EntryKind, GitBackend, GitError, GitVersion, Head, Refusal, StatusEntry,
 };
@@ -581,7 +581,9 @@ fn a_signed_commit_is_good_and_a_bad_key_gives_the_signing_error() {
     };
     let repo = sandbox.init("w");
     let signers = sandbox.home().join("allowed-signers");
-    std::fs::write(&signers, format!("test@example.invalid {public}\n")).unwrap();
+    // The committer must be the principal of the key, or git reports "No
+    // principal matched" in place of a good signature.
+    std::fs::write(&signers, format!("{TEST_EMAIL} {public}\n")).unwrap();
     repo.git(["config", "commit.gpgSign", "true"]);
     repo.git(["config", "gpg.format", "ssh"]);
     repo.git(["config", "user.signingKey", key.to_str().unwrap()]);

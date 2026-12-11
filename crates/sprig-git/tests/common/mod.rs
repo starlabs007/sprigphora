@@ -15,12 +15,16 @@ use std::{
 use sprig_git::{CliGitBackend, GitExe, REPO_LOCAL_ENV, RepoId};
 use tempfile::TempDir;
 
+/// The email of the author and committer of all test commits (for
+/// example, the principal of a test signing key).
+pub const TEST_EMAIL: &str = "test@example.invalid";
+
 /// The fixed author and committer of all test commits.
 const IDENTITY: &[(&str, &str)] = &[
     ("GIT_AUTHOR_NAME", "Test"),
-    ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
+    ("GIT_AUTHOR_EMAIL", TEST_EMAIL),
     ("GIT_COMMITTER_NAME", "Test"),
-    ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+    ("GIT_COMMITTER_EMAIL", TEST_EMAIL),
 ];
 
 /// The fixed time of all test commits (with [`IDENTITY`], commit ids are

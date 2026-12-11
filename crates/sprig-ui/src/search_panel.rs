@@ -97,6 +97,15 @@ pub const ROW_CHARS_BEFORE_MATCH: usize = 24;
 /// The mark before a line text that was cut at its start.
 const CUT_MARK: &str = "…";
 
+/// The end of the id of the `div` around a button that has its tooltip
+/// (#164): the button keeps its own id.
+const WRAPPER_SUFFIX: &str = "-wrapper";
+
+/// The id of the `div` around the button `id` (see [`WRAPPER_SUFFIX`]).
+fn wrapper_id(id: &str) -> gpui::ElementId {
+    gpui::ElementId::Name(format!("{id}{WRAPPER_SUFFIX}").into())
+}
+
 /// The dirty tabs of the window: their text by path relative to the
 /// workspace root, `"\n"` line endings (a document snapshot).
 pub type OpenTexts = Rc<dyn Fn(&App) -> HashMap<PathBuf, Arc<str>>>;
@@ -1126,7 +1135,7 @@ impl SearchPanel {
         let on = self.option(option);
         // The tooltip is on the wrapper, so a test can find it (#164).
         div()
-            .id(id)
+            .id(wrapper_id(id))
             .debug_selector(move || id.into())
             .tooltip(text_tooltip(tooltip))
             .child(
@@ -1191,7 +1200,7 @@ impl SearchPanel {
                     )
                     .child(
                         div()
-                            .id("search-filters-wrapper")
+                            .id(wrapper_id("search-filters"))
                             .debug_selector(|| "search-filters".into())
                             .tooltip(text_tooltip(strings::SEARCH_TOGGLE_FILTERS))
                             .child(

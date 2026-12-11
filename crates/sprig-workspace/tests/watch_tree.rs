@@ -265,13 +265,15 @@ fn real_watcher_reports_a_new_file() {
 // that those tests send: the tree changes as in the tests above, and the
 // paths that the tab and the git store look for are in a batch (#164 OQ-1).
 
-/// How long a new FSEvents stream gets before the test changes files: it
-/// can miss changes made at once after it starts.
-const STREAM_START: Duration = Duration::from_millis(200);
+/// The file that [`Real::sync`] writes in the workspace root. Its event
+/// comes after the events of all earlier changes, so when it shows, no
+/// late batch of an earlier step is left.
+const SYNC_MARKER: &str = ".sprig-test-sync";
 
-/// How long the test takes the batches of changes made before the watch
-/// started (the setup), so they do not count as batches of the step.
-const SETUP_SETTLE: Duration = Duration::from_millis(500);
+/// How long [`Real::sync`] waits for the marker event before it writes the
+/// marker again: a new FSEvents stream can miss the changes made just
+/// after it starts.
+const SYNC_RETRY: Duration = Duration::from_millis(200);
 
 /// The files that the build writes in the ignored folder (smoke 9.27: a
 /// `cargo build` writes many files).
@@ -303,13 +305,16 @@ const GIT_CONFIG: &[&str] = &[
 /// `top.md`), with all folders loaded, watched by the real watcher. Each
 /// batch is applied to the tree as the UI does, and kept.
 struct Real {
-    dir: TempDir,
+    /// Kept so the folder lives as long as the test.
+    _dir: TempDir,
     root: PathBuf,
     workspace: Workspace,
     receiver: mpsc::Receiver<Vec<FsEvent>>,
     /// All events of the batches of the step.
     events: Vec<FsEvent>,
     _handle: Option<WatchHandle>,
+    /// How many times [`Real::sync`] wrote its marker.
+    syncs: usize,
 }
 
 impl Real {
@@ -339,25 +344,45 @@ impl Real {
         let handle = NotifyWatcher
             .watch(&root, Recursion::Recursive, sink)
             .unwrap();
-        std::thread::sleep(STREAM_START);
         let mut real = Self {
-            dir,
+            _dir: dir,
             root,
             workspace,
             receiver,
             events: Vec::new(),
             _handle: Some(handle),
+            syncs: 0,
         };
-        // Late batches of the setup.
-        let deadline = std::time::Instant::now() + SETUP_SETTLE;
-        while let Ok(batch) = real
-            .receiver
-            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-        {
-            real.apply(&batch);
-        }
-        real.events.clear();
+        // The stream runs, and the late batches of the setup are taken.
+        real.sync();
         real
+    }
+
+    /// Write [`SYNC_MARKER`] (again after each [`SYNC_RETRY`]) until its
+    /// event shows, then forget the events so far.
+    fn sync(&mut self) {
+        let marker = self.path(SYNC_MARKER);
+        let deadline = std::time::Instant::now() + REAL_WATCH_TIMEOUT;
+        loop {
+            self.syncs += 1;
+            fs::write(&marker, self.syncs.to_string()).unwrap();
+            let retry = std::time::Instant::now() + SYNC_RETRY;
+            while std::time::Instant::now() < retry {
+                let left = retry.saturating_duration_since(std::time::Instant::now());
+                let Ok(batch) = self.receiver.recv_timeout(left) else {
+                    break;
+                };
+                self.apply(&batch);
+                if batch.iter().any(|event| event.touches(&marker)) {
+                    self.events.clear();
+                    return;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the watcher reports no event of {SYNC_MARKER}"
+            );
+        }
     }
 
     fn path(&self, relative: &str) -> PathBuf {
@@ -401,9 +426,10 @@ impl Real {
         self.events.iter().any(|event| event.touches(&path))
     }
 
-    /// Start a new step: forget the events so far.
+    /// Start a new step: take the late batches of the step before (see
+    /// [`Real::sync`]), and forget the events so far.
     fn step(&mut self) {
-        self.events.clear();
+        self.sync();
     }
 
     /// Run `git` in the workspace, with [`GIT_ENV`] and [`GIT_CONFIG`].
@@ -519,6 +545,8 @@ fn real_watcher_git_checkout() {
     real.step();
     real.git(&["checkout", "-q", "--detach"]);
     real.wait("the detach shows", |real| real.touched(".git/HEAD"));
+    let head = fs::read_to_string(real.path(".git/HEAD")).unwrap();
+    assert!(!head.starts_with("ref:"), "HEAD is detached: {head}");
 }
 
 /// Smoke 9.2: `git add`, then `git commit`. The git store sees the index
@@ -560,19 +588,20 @@ fn real_watcher_writes_in_an_ignored_folder_stay_there() {
     fs::write(real.path("docs/a.md"), "saved").unwrap();
     real.wait("the save shows", |real| real.touched("docs/a.md"));
     let a = real.path("docs/a.md");
+    // Each path of each event is checked: an event with the save and a
+    // path outside `target/` is a fail too.
     let outside: Vec<&FsEvent> = real
         .events
         .iter()
-        .filter(|event| !event.touches(&a))
         .filter(|event| match event {
             // The git store skips a rescan of the ignored folder.
             FsEvent::Rescan(folder) => !folder.starts_with(&target),
             // A rule for folders matches the paths below the folder.
             _ => event
                 .paths()
+                .filter(|path| *path != a)
                 .any(|path| !path.starts_with(&target) || path == target),
         })
         .collect();
     assert!(outside.is_empty(), "events outside target/: {outside:#?}");
-    assert!(real.dir.path().exists());
 }
