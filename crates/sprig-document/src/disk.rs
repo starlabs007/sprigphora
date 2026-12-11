@@ -196,15 +196,18 @@ impl Source {
     /// Open the source file. `None` if it is gone or is not a file, or
     /// (with a warning) if it cannot be read.
     fn open(path: &Path) -> Option<Self> {
-        // Check the type first: an open of a FIFO blocks.
-        let opened = fs::metadata(path).and_then(|metadata| {
-            if !metadata.is_file() {
-                return Ok(None);
-            }
-            let file = File::open(path)?;
-            let metadata = file.metadata()?;
-            Ok(Some(Self { file, metadata }))
-        });
+        // `O_NONBLOCK`: an open of a FIFO does not wait for a writer. The
+        // type check is on the open file, so the path cannot change between
+        // the check and the open. Only metadata is read, so the flag has no
+        // other effect.
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+            .open(path)
+            .and_then(|file| {
+                let metadata = file.metadata()?;
+                Ok(metadata.is_file().then_some(Self { file, metadata }))
+            });
         match opened {
             Ok(source) => source,
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
@@ -647,6 +650,27 @@ mod tests {
 
             write_atomic(&path, b"new", None).unwrap();
             assert_eq!(xattr(&path, NOTE_NAME), None);
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        #[test]
+        fn a_fifo_source_does_not_block_the_save() {
+            let dir = tempfile::tempdir().unwrap();
+            let fifo = dir.path().join("pipe");
+            // No safe `mkfifo` in std (unstable) or rustix (not on macOS).
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap();
+            assert!(made.success());
+            let path = dir.path().join("b.md");
+            fs::write(&path, b"b").unwrap();
+            fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+
+            // With a blocking open, this waits for a writer and never ends.
+            write_atomic(&path, b"new", Some(&fifo)).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"new");
             let mode = fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
