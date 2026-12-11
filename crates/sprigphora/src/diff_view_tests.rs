@@ -18,7 +18,7 @@ use sprig_settings::DiffLayout;
 use sprig_test_support::{FakeGitBackend, FakeWatcher};
 use sprig_ui::{
     DiffContent, DiffView, FileWatcher, Git, WorkspaceView,
-    actions::{CompareWithHead, ReopenClosedTab, ToggleDiffLayout},
+    actions::{CloseAllTabs, CompareWithHead, ReopenClosedTab, ToggleDiffLayout},
     diff_view::DIFF_UPDATE_DEBOUNCE,
 };
 use sprig_workspace::{DiffTarget, FsEvent, read_session};
@@ -734,4 +734,29 @@ fn a_resize_keeps_the_scroll_limit_at_the_line_end(cx: &mut TestAppContext) {
             .unwrap()
     });
     assert!(line_end_at_edge(cx), "wide: no empty space after the line");
+}
+
+#[gpui::test]
+fn close_all_tabs_closes_the_diff_tabs_too(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let path = flow.file();
+    flow.view
+        .update(cx, |view, cx| view.open_file(path, None, cx));
+    draw_all(cx);
+    flow.open_diff(DiffTarget::HeadToIndex, cx);
+    cx.dispatch_action(flow.handle, CloseAllTabs);
+    draw_all(cx);
+    assert!(flow.active_diff(cx).is_none());
+    assert!(flow.diff_tabs(cx).is_empty());
+    assert!(cx.read(|cx| flow.view.read(cx).tab_documents(cx).is_empty()));
+    assert_eq!(cx.read(|cx| flow.view.read(cx).closed_tab_count()), 2);
+
+    // The diff tab was last, so ⌘⇧T opens it first.
+    cx.dispatch_action(flow.handle, ReopenClosedTab);
+    draw_all(cx);
+    let diff = flow.active_diff(cx).expect("the diff tab opens again");
+    assert_eq!(
+        cx.read(|cx| diff.read(cx).target()),
+        DiffTarget::HeadToIndex
+    );
 }

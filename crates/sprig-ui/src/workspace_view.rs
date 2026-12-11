@@ -1879,8 +1879,14 @@ impl WorkspaceView {
         cx.spawn(async move |this, cx| {
             if guard.await != GuardResult::Stop {
                 let _ = this.update(cx, |this, cx| {
+                    // One tab_changed for all tabs: it sets the watches and
+                    // the git state again.
+                    let mut closed = false;
                     for id in ids {
-                        this.remove_tab(id, cx);
+                        closed |= this.drop_tab(id, true, cx);
+                    }
+                    if closed {
+                        this.tab_changed(true, cx);
                     }
                 });
             }
@@ -2048,6 +2054,14 @@ impl WorkspaceView {
     /// [`Self::remove_tab`]: `remember` puts the tab on the ⌘⇧T stack,
     /// `focus` focuses the tab that becomes active.
     fn close_tab_now(&mut self, id: TabId, remember: bool, focus: bool, cx: &mut Context<Self>) {
+        if self.drop_tab(id, remember, cx) {
+            self.tab_changed(focus, cx);
+        }
+    }
+
+    /// [`Self::close_tab_now`] with no [`Self::tab_changed`]: the caller
+    /// calls it. Returns `true` if the tab `id` was there and is closed.
+    fn drop_tab(&mut self, id: TabId, remember: bool, cx: &mut Context<Self>) -> bool {
         if let Some(diff) = self.diffs.remove(&id) {
             let diff = diff.read(cx);
             if remember && diff.target().in_session() {
@@ -2060,11 +2074,10 @@ impl WorkspaceView {
                 });
             }
             self.update_state(cx, |state| state.close(id));
-            self.tab_changed(focus, cx);
-            return;
+            return true;
         }
         let Some(document) = self.documents.get(&id).cloned() else {
-            return;
+            return false;
         };
         // The path of the tab state: the document may still be loading.
         let path = self
@@ -2089,7 +2102,7 @@ impl WorkspaceView {
         if let Some(closed) = closed.filter(|_| remember) {
             self.closed_tabs.push(closed);
         }
-        self.tab_changed(focus, cx);
+        true
     }
 
     /// ⌘⇧T: open the last closed tab again, with its mode, split layout,

@@ -675,3 +675,24 @@ fn close_all_tabs_is_disabled_with_no_tab(cx: &mut TestAppContext) {
     flow.keys("alt-cmd-w", cx);
     assert!(!available(&flow, &sprig_ui::actions::CloseAllTabs, cx));
 }
+
+#[gpui::test]
+fn close_all_tabs_keeps_the_last_closed_tabs_up_to_the_limit(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..MAX_CLOSED_TABS + 2)
+        .map(|n| format!("{n}.md"))
+        .collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "x\n")).collect();
+    let flow = open(&files, cx);
+    for name in &names {
+        flow.open_file(name, cx);
+    }
+    flow.keys("alt-cmd-w", cx);
+    assert!(flow.tabs(cx).is_empty());
+    assert_eq!(
+        cx.read(|cx| flow.view.read(cx).closed_tab_count()),
+        MAX_CLOSED_TABS
+    );
+    // The stack keeps the last tabs: ⌘⇧T opens the last tab first.
+    flow.keys("cmd-shift-t", cx);
+    assert_eq!(flow.tabs(cx), [names.last().unwrap().as_str()]);
+}

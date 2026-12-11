@@ -315,6 +315,9 @@ fn close_all_tabs_asks_then_closes_all(cx: &mut TestAppContext) {
     assert!(flow.tabs(cx).is_empty());
     assert_eq!(cx.windows().len(), 1);
     assert_eq!(read(&flow, "b.md"), "xb\n");
+    // F-11: the clean tabs close with no write.
+    assert_eq!(read(&flow, "a.md"), "a\n");
+    assert_eq!(read(&flow, "c.md"), "c\n");
 }
 
 #[gpui::test]
