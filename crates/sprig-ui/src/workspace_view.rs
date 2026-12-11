@@ -2168,9 +2168,10 @@ impl WorkspaceView {
     fn cycle_recent_tab(&mut self, back: bool, window: &Window, cx: &mut Context<Self>) {
         let held = window.modifiers().control;
         self.update_state(cx, |state| {
-            state.cycle_recent(back);
-            if !held {
-                state.end_recent_cycle();
+            if held {
+                state.cycle_recent(back);
+            } else {
+                state.tap_recent(back);
             }
         });
         self.tab_changed(true, cx);

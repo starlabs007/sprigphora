@@ -424,6 +424,51 @@ fn ctrl_tab_with_ctrl_held_goes_further_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn closing_a_tab_during_a_ctrl_tab_cycle_ends_the_cycle(cx: &mut TestAppContext) {
+    let flow = open(&[("a.md", "a\n"), ("b.md", "b\n"), ("c.md", "c\n")], cx);
+    for name in ["a.md", "b.md", "c.md"] {
+        flow.open_file(name, cx);
+    }
+    let mut visual = flow.visual(cx);
+    visual.simulate_modifiers_change(Modifiers::control());
+    flow.keys("ctrl-tab", cx);
+    assert_eq!(flow.active_name(cx), "b.md");
+    // ⌘W closes b: the cycle ends with b first, then b leaves the order.
+    // c (on its right) becomes active and most recent.
+    flow.keys("cmd-w", cx);
+    assert_eq!(flow.tabs(cx), ["a.md", "c.md"]);
+    assert_eq!(flow.active_name(cx), "c.md");
+    assert_eq!(
+        cx.read(|cx| flow.view.read(cx).recent_tab_indices(cx)),
+        [1, 0]
+    );
+    visual.simulate_modifiers_change(Modifiers::none());
+    flow.keys("ctrl-tab", cx);
+    assert_eq!(flow.active_name(cx), "a.md");
+}
+
+#[gpui::test]
+fn the_ctrl_release_ends_the_cycle_with_the_focus_in_quick_open(cx: &mut TestAppContext) {
+    let flow = open(&[("a.md", "a\n"), ("b.md", "b\n"), ("c.md", "c\n")], cx);
+    for name in ["a.md", "b.md", "c.md"] {
+        flow.open_file(name, cx);
+    }
+    let mut visual = flow.visual(cx);
+    visual.simulate_modifiers_change(Modifiers::control());
+    flow.keys("ctrl-tab", cx);
+    flow.keys("ctrl-tab", cx);
+    assert_eq!(flow.active_name(cx), "a.md");
+    flow.keys("cmd-p", cx);
+    assert!(cx.read(|cx| flow.view.read(cx).quick_open_panel().is_some()));
+    visual.simulate_modifiers_change(Modifiers::none());
+    // The release reached the window root: a is the most recent tab.
+    assert_eq!(
+        cx.read(|cx| flow.view.read(cx).recent_tab_indices(cx)),
+        [0, 2, 1]
+    );
+}
+
+#[gpui::test]
 fn ctrl_tab_cycle_ends_when_the_window_is_not_active(cx: &mut TestAppContext) {
     let flow = open(&[("a.md", "a\n"), ("b.md", "b\n"), ("c.md", "c\n")], cx);
     for name in ["a.md", "b.md", "c.md"] {

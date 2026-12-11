@@ -303,6 +303,16 @@ impl WorkspaceState {
         self.active = self.index_of(self.recent[next]);
     }
 
+    /// A ⌃Tab (`back` true) or ⌃⇧Tab tap: one step from the order as it
+    /// is now, and the step ends at once. A cycle that is still open (its
+    /// ⌃ release was missed, for example while a dialog had the focus)
+    /// ends first, so that the tap starts from the most recent tab.
+    pub fn tap_recent(&mut self, back: bool) {
+        self.end_recent_cycle();
+        self.cycle_recent(back);
+        self.end_recent_cycle();
+    }
+
     /// Whether a ⌃Tab cycle runs (⌃ is still held).
     pub fn in_recent_cycle(&self) -> bool {
         self.cycle.is_some()
@@ -600,6 +610,21 @@ mod tests {
         state.end_recent_cycle();
         assert!(!state.in_recent_cycle());
         assert_eq!(recent(&state), ["a", "c", "b"]);
+    }
+
+    #[test]
+    fn a_tap_after_a_missed_release_starts_from_the_most_recent_tab() {
+        let mut state = state(&["a", "b", "c", "d"]);
+        // A held cycle to b whose ⌃ release was missed: the cycle stays.
+        state.cycle_recent(true);
+        state.cycle_recent(true);
+        assert!(state.in_recent_cycle());
+        // The tap ends it (b is now the most recent tab), then goes to the
+        // last used tab: d. Without the end it would go one more step to a.
+        state.tap_recent(true);
+        assert!(!state.in_recent_cycle());
+        assert_eq!(state.active_file(), Some(Path::new("d")));
+        assert_eq!(recent(&state), ["d", "b", "c", "a"]);
     }
 
     #[test]
