@@ -252,6 +252,7 @@ repository, VoiceOver and the dark theme.
 | 7.6 | macOS 26 or later: the app icon in the Dock and in Finder has no grey frame, in the default, dark and tinted looks (System Settings ▸ Appearance ▸ Icon and widget style) (#92). |
 | 7.7 | macOS 14 or 15: the app icon in the Dock and in Finder is the `.icns` icon, as before (#92). |
 | 7.8 | Open each menu of the menu bar once: the menus, items, separators, checkmarks and keys are as `crates/sprigphora/src/menus_tests.rs` checks them (gpui's test platform has no menu bar, #164). |
+| 7.9 | In Finder, give a `.md` file a tag and a comment (Get Info). Open it in Sprigphora, edit and save (⌘S). Then Save As (⌘⇧S) to a new name. Finder shows the tag, the comment and the "Created" date on both files (#194; `sprig-document` tests check the attributes). |
 
 ## Results
 

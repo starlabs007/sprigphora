@@ -45,8 +45,9 @@ open -a Sprigphora file.md
 - **Save and hard links.** A save writes a temp file and renames it over
   the old file (an atomic write). This breaks hard links to the file. A
   symbolic link stays: the save writes to its target.
-- **Save and extended attributes.** Extended attributes of a file (for
-  example Finder tags and comments) are not kept when the file is saved.
+- **Save and ACLs.** A save keeps the extended attributes (for example
+  Finder tags and comments) and the creation date of the file, but not its
+  access control list (ACL).
 - **Network volumes.** macOS (FSEvents) does not report changes that
   another computer makes to files on a network volume. The file tree and
   open tabs do not show those changes until the folder is opened again.

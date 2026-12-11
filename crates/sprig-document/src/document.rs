@@ -161,7 +161,9 @@ impl Document {
     ///
     /// Save As (`save_as`) writes the same byte form (BOM, line endings) to
     /// the new path. The save panel asked before it replaces a file, so it
-    /// does not check the disk.
+    /// does not check the disk. The new file gets the file mode, extended
+    /// attributes and creation date of the current file, not of the file
+    /// that it replaces (#194 OQ-2, OQ-4).
     pub fn save_job(&self, save_as: Option<PathBuf>) -> Option<SaveJob> {
         if self.read_only.is_some() {
             return None;
@@ -177,6 +179,7 @@ impl Document {
             format: self.format,
             disk: self.disk,
             check,
+            metadata_from: self.path.clone(),
         })
     }
 
@@ -201,6 +204,9 @@ pub struct SaveJob {
     disk: Option<DiskState>,
     /// Compare the file with `disk` first (step 2).
     check: bool,
+    /// The file that gives the metadata of the new file: the path of the
+    /// document before the save (`None` if untitled). See [`write_atomic`].
+    metadata_from: Option<PathBuf>,
 }
 
 impl SaveJob {
@@ -224,7 +230,7 @@ impl SaveJob {
             return Ok(SaveOutcome::ChangedOnDisk(self));
         }
         let bytes = encode(&self.text.to_string(), self.format);
-        let disk = write_atomic(&self.path, &bytes)?;
+        let disk = write_atomic(&self.path, &bytes, self.metadata_from.as_deref())?;
         Ok(SaveOutcome::Saved(Saved {
             path: self.path,
             text: self.text,
@@ -428,6 +434,44 @@ mod tests {
         assert_eq!(doc.path(), Some(other.as_path()));
         assert_eq!(fs::read(&other).unwrap(), b"a\r\nb");
         assert_eq!(fs::read(&path).unwrap(), b"a\r\nb");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn save_as_takes_the_metadata_of_the_document_file() {
+        use std::{fs::Permissions, os::unix::fs::PermissionsExt as _};
+
+        use crate::disk::test_metadata::*;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        fs::write(&path, b"a").unwrap();
+        set_xattr(&path, TAGS_NAME, b"tags of a");
+        set_created(&path, old_date());
+        let mut doc = load(&path).unwrap();
+        let other = dir.path().join("b.md");
+        fs::write(&other, b"b").unwrap();
+        set_xattr(&other, "org.example.b", b"b");
+
+        doc.mark_saved(saved(doc.save_job(Some(other.clone())).unwrap()));
+        assert_eq!(xattr(&other, TAGS_NAME).as_deref(), Some(&b"tags of a"[..]));
+        assert_eq!(xattr(&other, "org.example.b"), None);
+        assert_eq!(created(&other), old_date());
+
+        // The next Save takes the metadata of the new file.
+        set_xattr(&other, "org.example.b", b"new");
+        doc.set_text(Rope::from("c"));
+        doc.mark_saved(saved(doc.save_job(None).unwrap()));
+        assert_eq!(xattr(&other, "org.example.b").as_deref(), Some(&b"new"[..]));
+
+        // Untitled: no source, so the replaced file keeps only its mode.
+        fs::set_permissions(&other, Permissions::from_mode(0o600)).unwrap();
+        let untitled = Document::untitled();
+        let job = untitled.save_job(Some(other.clone())).unwrap();
+        assert!(matches!(job.run().unwrap(), SaveOutcome::Saved(_)));
+        assert_eq!(xattr(&other, TAGS_NAME), None);
+        let mode = fs::metadata(&other).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

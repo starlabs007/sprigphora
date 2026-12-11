@@ -14,6 +14,9 @@ chardetng.workspace = true
 encoding_rs.workspace = true
 xxhash-rust.workspace = true
 regex.workspace = true
+# Copy of extended attributes in a save (#194), with no `unsafe` here.
+rustix.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

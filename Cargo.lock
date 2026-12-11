@@ -7014,8 +7014,10 @@ dependencies = [
  "proptest",
  "regex",
  "ropey",
+ "rustix",
  "tempfile",
  "thiserror 2.0.21",
+ "tracing",
  "xxhash-rust",
 ]
 
