@@ -4,7 +4,7 @@
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-use gpui::{Entity, TestAppContext};
+use gpui::{Entity, Focusable as _, TestAppContext};
 use gpui_kit::component::input::EditorState;
 use sprig_ui::{ViewMode, idle::CURSOR_BLINK_IDLE_TIMEOUT};
 
@@ -190,4 +190,37 @@ fn idle_shows_with_the_last_blink_and_then_nothing_draws(cx: &mut TestAppContext
     assert_eq!(blinks.get(), 0);
     assert_eq!(frames.get(), 0);
     assert!(flow.shows_idle(cx));
+}
+
+#[gpui::test]
+fn no_idle_timer_runs_for_an_editor_without_the_focus(cx: &mut TestAppContext) {
+    // A split: the preview can take the focus from the editor.
+    let flow = open_with_settings(
+        TEXT,
+        r#"{"view": {"open_file_mode": "split_vertical"}}"#,
+        cx,
+    );
+    flow.editor_ready(cx);
+    let document = flow.document(cx);
+    let idle = cx.read(|cx| document.read(cx).editor_idle_state().clone());
+    assert!(cx.read(|cx| idle.read(cx).timer_pending()));
+
+    // The preview takes the focus: gpui-base stops the blink.
+    let preview = flow.preview(cx);
+    flow.visual(cx).update(|window, cx| {
+        window.focus(&preview.focus_handle(cx), cx);
+    });
+    flow.draw(cx);
+    assert!(!cx.read(|cx| idle.read(cx).timer_pending()));
+
+    // A cursor move made by code (as the find bar does) does not start the
+    // blink of an editor without the focus, nor a timer (P-8).
+    let editor = flow.editor(cx);
+    editor.update(cx, |editor, cx| editor.set_selected_range(2..2, cx));
+    flow.draw(cx);
+    assert!(!cx.read(|cx| idle.read(cx).timer_pending()));
+    let (frames, _subscription) = count_notifies(&flow.view, cx);
+    flow.wait_and_draw(LONG_IDLE, cx);
+    assert_eq!(frames.get(), 0);
+    assert!(!flow.shows_idle(cx));
 }

@@ -727,10 +727,21 @@ impl DocumentView {
                 .is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
     }
 
+    /// The editor got the focus, or its window became active: the cursor
+    /// blink starts, and so does the idle time.
+    fn start_idle(&self, cx: &mut App) {
+        self.editor_idle.update(cx, |idle, cx| idle.start(cx));
+    }
+
     /// Input that starts the cursor blink again: start the idle time
-    /// again.
-    fn reset_idle(&self, cx: &mut App) {
-        self.editor_idle.update(cx, |idle, cx| idle.reset(cx));
+    /// again, if the editor has the focus.
+    fn pause_idle(&self, cx: &mut App) {
+        self.editor_idle.update(cx, |idle, cx| idle.pause(cx));
+    }
+
+    /// The idle state of the editor (for tests: P-8).
+    pub fn editor_idle_state(&self) -> &Entity<EditorIdle> {
+        &self.editor_idle
     }
 
     /// Focus the editor. `EditorState::focus` starts the blink again, also
@@ -738,7 +749,7 @@ impl DocumentView {
     /// so the idle time starts again here too.
     fn focus_editor(&self, editor: &Entity<EditorState>, window: &mut Window, cx: &mut App) {
         editor.update(cx, |editor, cx| editor.focus(window, cx));
-        self.reset_idle(cx);
+        self.start_idle(cx);
     }
 
     /// The view mode.
@@ -2360,6 +2371,7 @@ impl DocumentView {
             }
             if let Some(text) = text {
                 // No `Change` event, and the undo history is cleared.
+                // gpui-base still starts the blink again (a focused editor).
                 editor.set_value(text, window, cx);
                 editor.set_readonly(read_only, cx);
             }
@@ -2370,6 +2382,8 @@ impl DocumentView {
         self.editor_options = Some(options);
         self.editor_scroll_y = 0.;
         if text_set {
+            // `set_value` sends no event, but it starts the blink again.
+            self.pause_idle(cx);
             self.apply_editor_view(cx);
             self.gutter_file_changed(cx);
             // A new text comes with no `Change` event: find in it again.
@@ -2422,10 +2436,10 @@ impl DocumentView {
         self.editor_subscriptions = vec![
             cx.subscribe(&editor, |this, _, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
-                    this.reset_idle(cx);
+                    this.pause_idle(cx);
                     this.text_changed(cx);
                 }
-                InputEvent::Focus => this.reset_idle(cx),
+                InputEvent::Focus => this.start_idle(cx),
                 InputEvent::Blur => {
                     // gpui-base stops the blink.
                     this.editor_idle.update(cx, |idle, cx| idle.stop(cx));
@@ -2453,7 +2467,7 @@ impl DocumentView {
                         .upgrade()
                         .is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
                     {
-                        idle.update(cx, |idle, cx| idle.reset(cx));
+                        idle.update(cx, |idle, cx| idle.pause(cx));
                     }
                 }
             }),
@@ -2463,7 +2477,7 @@ impl DocumentView {
                     && let Some(editor) = &this.editor
                     && editor.focus_handle(cx).is_focused(window)
                 {
-                    this.reset_idle(cx);
+                    this.start_idle(cx);
                 }
             }),
         ];
@@ -2615,7 +2629,7 @@ impl DocumentView {
         };
         if selection != self.editor_selection {
             self.editor_selection = selection;
-            self.reset_idle(cx);
+            self.pause_idle(cx);
         }
         // The popover stands at the place of the click: a scroll closes it.
         if self
@@ -2942,7 +2956,7 @@ impl DocumentView {
                     .capture_any_mouse_down(cx.listener(Self::gutter_mouse_down))
                     // A click in the editor starts the blink again, also
                     // when the cursor does not move.
-                    .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.reset_idle(cx)))
+                    .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.pause_idle(cx)))
                     .child(
                         self.hidden_until_placed(
                             // No input box look (fill, border, corners): the pane is

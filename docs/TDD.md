@@ -2643,8 +2643,10 @@ submodule state.
   its time again on the events that start the blink again (a keystroke in
   the focused editor, also one that a key binding takes; a mouse-down in
   the editor; an edit; a cursor move; the editor focus, also
-  `EditorState::focus` on a focused editor; a window activation), and it
-  stops on blur. Its time is the idle timeout of `Theme::cursor_blink`
+  `EditorState::focus` on a focused editor; a window activation; a
+  `set_value`, which sends no event), and it stops on blur. As gpui-base,
+  only the focus and a window activation arm it: other input while the
+  editor has no focus starts no timer. Its time is the idle timeout of `Theme::cursor_blink`
   (`CURSOR_BLINK_IDLE_TIMEOUT`, the same value as the blink). One timer
   that runs once: when "Idle" shows, nothing runs (P-8).
 - Status bar warning notices ("Unsaved changes", "Read-only", the
