@@ -123,21 +123,23 @@ impl Flow {
         self.keys("cmd-shift-f", cx);
         // ↓ from the field selects row 0; the list keeps its selection
         // from an earlier ⏎.
-        if self.rows(cx).1.is_some_and(|selected| selected > ix) {
-            for _ in 0..rows.len() {
-                if self.rows(cx).1 == Some(ix) {
-                    break;
-                }
-                self.keys("up", cx);
-            }
-        }
+        let key = if self.rows(cx).1.is_some_and(|selected| selected > ix) {
+            "up"
+        } else {
+            "down"
+        };
         for _ in 0..rows.len() {
             if self.rows(cx).1 == Some(ix) {
                 break;
             }
-            self.keys("down", cx);
+            self.keys(key, cx);
         }
-        assert_eq!(self.rows(cx).1, Some(ix));
+        assert_eq!(
+            self.rows(cx).1,
+            Some(ix),
+            "{key} did not select row {ix} of {} rows",
+            rows.len()
+        );
         cx.simulate_keystrokes(self.handle, "enter");
         cx.run_until_parked();
     }
@@ -721,18 +723,63 @@ fn a_zoom_before_the_place_of_a_result_hides_the_panes(cx: &mut TestAppContext) 
     draw_frames(flow.handle, cx);
     let hidden = hidden_frames(&document, cx);
     let zoom = cx.read(|cx| document.read(cx).zoom()).zoomed_in();
-    let target = MatchTarget {
-        line: MATCH_LINE,
-        range: MATCH_RANGE,
-        query: FindQuery::new("needle"),
-    };
     // No frame between the two.
     document.update(cx, |document, cx| {
-        document.go_to_match(target, cx);
+        document.go_to_match(needle_target(), cx);
         document.set_zoom(zoom, cx);
     });
     draw_frames(flow.handle, cx);
     assert!(hidden_frames(&document, cx) > hidden);
     let top = (MATCH_LINE - 1) as f64 - MATCH_CONTEXT_LINES;
     assert_eq!(editor_top_row(&document, cx), top as usize);
+}
+
+/// A result in a shown file, for [`DocumentView::go_to_match`].
+fn needle_target() -> MatchTarget {
+    MatchTarget {
+        line: MATCH_LINE,
+        range: MATCH_RANGE,
+        query: FindQuery::new("needle"),
+    }
+}
+
+#[gpui::test]
+fn a_result_before_the_place_of_a_mode_change_keeps_the_panes_hidden(cx: &mut TestAppContext) {
+    // The place of the result replaces the place of the mode change; the
+    // new width still needs the panes hidden.
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let document = flow.open_tab("long.md", ViewMode::Source, cx);
+    draw_frames(flow.handle, cx);
+    let hidden = hidden_frames(&document, cx);
+    // No frame between the two.
+    document.update_in(
+        &mut VisualTestContext::from_window(flow.handle, cx),
+        |document, window, cx| {
+            document.set_mode(ViewMode::SplitVertical, window, cx);
+            document.go_to_match(needle_target(), cx);
+        },
+    );
+    draw_frames(flow.handle, cx);
+    assert!(hidden_frames(&document, cx) > hidden);
+    let top = (MATCH_LINE - 1) as f64 - MATCH_CONTEXT_LINES;
+    assert_eq!(editor_top_row(&document, cx), top as usize);
+    assert!(preview_top_holds(&document, MATCH_LINE, cx));
+}
+
+#[gpui::test]
+fn a_reload_still_hides_the_panes(cx: &mut TestAppContext) {
+    // OQ-2: the new text can wrap differently.
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let before = disk_of(&flow.root, &files);
+    let document = flow.open_tab("long.md", ViewMode::SplitVertical, cx);
+    draw_frames(flow.handle, cx);
+    let hidden = hidden_frames(&document, cx);
+    document.update(cx, |document, cx| document.reload(cx));
+    draw_frames(flow.handle, cx);
+    assert!(hidden_frames(&document, cx) > hidden);
+    assert_eq!(disk_of(&flow.root, &files), before, "F-11");
 }
