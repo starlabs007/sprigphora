@@ -84,6 +84,11 @@ impl Sandbox {
         self.root.join(relative)
     }
 
+    /// The fake home folder of the git commands.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
     /// The backend under test, with the environment of the setup commands:
     /// the sandbox's home folder (no user config), no system config, the
     /// fixed author and time.
