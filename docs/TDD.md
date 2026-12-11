@@ -1017,14 +1017,20 @@ Batch handling (W-7, F-5):
   the same item (same inode: a case-only rename on a volume that ignores
   case) is a rename. A `Created`, `Removed` or `Modified` event of a path
   that a later `Renamed` of the same batch starts from or goes to is
-  skipped (V1.0-13, #196): the rename reads the disk state of both paths.
-  Reason: FSEvents can give the old path of a rename the flags of an
-  earlier write too, and `notify` makes an event for each flag, so a
-  `Modified(old)` comes before the rename. Without the skip it removes the
-  node (the old path is gone from disk), and the rename adds a new node.
-  An event after the rename still counts (a new file at the old path).
-  Known limit: if the two events come in two batches, the node is still
-  new (#196 OQ-3). On `Rescan`, the loaded folders at and below that
+  skipped (V1.0-13, #196): the rename reads the disk state of each of its
+  paths that the tree shows. Reason: FSEvents can give the old path of a
+  rename the flags of an earlier write too, and `notify` makes an event
+  for each flag, so a `Modified(old)` comes before the rename. Without the
+  skip it removes the node (the old path is gone from disk), and the
+  rename adds a new node. A change after the rename is not lost: `Batcher`
+  can move its event before the rename (one entry for each path, at its
+  first place), but the rename reads the disk (a new file at the old
+  path shows). Known limits (#196): if the two events come in two
+  batches, the node is still new (OQ-3). An event of a path below a
+  renamed folder is not covered: with `[Modified(old/x.md), Renamed { old
+  → new }]`, `x.md` is removed, and it shows under `new/` only after the
+  next read of that folder (review of #197). A skip is not a fix there: a
+  `Removed(old/x.md)` before the rename is a real delete. On `Rescan`, the loaded folders at and below that
   folder are read again in the background. Batches apply in order, and a
   batch waits for the rescan reads of the batch before it. An event in a
   folder whose first read (an expand) runs makes that folder read again

@@ -104,13 +104,18 @@ pub fn resolve_tree_changes(
 
 /// For each event of `batch`: whether it is a `Created`, `Removed` or
 /// `Modified` event of a path that a later `Renamed` of the batch starts
-/// from or goes to (#196). The rename reads the disk state of both paths,
-/// so such an event adds nothing, and it can break the rename: FSEvents
-/// can give the old path of a rename the flags of an earlier write too, and
-/// `notify` makes an event for each flag. A `Modified(old)` before the
-/// rename would then remove the node (the old path is gone from disk), and
-/// the rename would add a new node: the selection would go. An event after
-/// the rename still counts: for example a new file at the old path.
+/// from or goes to (#196). The rename reads the disk state of each of its
+/// paths that the tree shows, so such an event adds nothing, and it can
+/// break the rename: FSEvents can give the old path of a rename the flags
+/// of an earlier write too, and `notify` makes an event for each flag. A
+/// `Modified(old)` before the rename would then remove the node (the old
+/// path is gone from disk), and the rename would add a new node: the
+/// selection would go. A change after the rename is not lost either:
+/// `Batcher` can move its event before the rename, but the rename reads
+/// the disk (for example a new file at the old path).
+///
+/// Known limit: only the paths of the rename itself are covered, not the
+/// paths below a renamed folder (see TDD §8.2).
 fn covered_by_a_later_rename(batch: &[FsEvent]) -> Vec<bool> {
     let mut later_renames: HashSet<&Path> = HashSet::new();
     let mut covered = vec![false; batch.len()];
@@ -255,6 +260,40 @@ mod tests {
                     kind: NodeKind::File
                 },
                 TreeChange::Gone(root.join("a.md")),
+            ]
+        );
+    }
+
+    /// A new file at the old path after the rename: `Batcher` keeps one
+    /// entry per path at its first place, so `Created(a)` can come before
+    /// the rename and is skipped. The rename reads the disk, so both paths
+    /// still show (#196 review).
+    #[test]
+    fn a_new_file_at_the_old_path_moved_before_the_rename_still_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        // On disk: `a.md` was renamed to `b.md`, then a new `a.md` was made.
+        fs::write(root.join("b.md"), "old").unwrap();
+        fs::write(root.join("a.md"), "new").unwrap();
+        let loaded = HashSet::from([root.clone()]);
+        let batch = [
+            FsEvent::Created(root.join("a.md")),
+            FsEvent::Renamed {
+                from: root.join("a.md"),
+                to: root.join("b.md"),
+            },
+        ];
+        assert_eq!(
+            resolve_tree_changes(&batch, &root, &loaded),
+            [
+                TreeChange::Exists {
+                    path: root.join("a.md"),
+                    kind: NodeKind::File
+                },
+                TreeChange::Exists {
+                    path: root.join("b.md"),
+                    kind: NodeKind::File
+                },
             ]
         );
     }
