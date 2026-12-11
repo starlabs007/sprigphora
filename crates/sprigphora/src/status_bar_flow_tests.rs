@@ -244,6 +244,10 @@ fn an_edit_before_the_first_parse_keeps_the_word_count_hidden(cx: &mut TestAppCo
     );
 }
 
+/// More than `document_view::LOADED_SHOW_FALLBACK` (250 ms, private): the
+/// time after which a loaded file shows with no display frame.
+const LOADED_SHOW_FALLBACK: Duration = Duration::from_secs(1);
+
 /// A Markdown file with 3 words and 20 bytes.
 const SMALL_TEXT: &str = "# Title\n\nalpha beta\n";
 
@@ -389,4 +393,56 @@ fn a_settings_change_applies_to_open_windows(cx: &mut TestAppContext) {
     change_settings(&flow, r#"{ "ui": { "word_count_item": "size" } }"#, cx);
     assert!(flow.shows("word-count", cx));
     assert_eq!(word_count_item(&flow, cx), WordCountItem::Size);
+}
+
+#[gpui::test]
+fn a_click_choice_stays_after_another_settings_change(cx: &mut TestAppContext) {
+    let flow = split_flow_tests::open(SMALL_TEXT, cx);
+    click(&flow, "word-count", cx);
+    assert_eq!(word_count_item(&flow, cx), WordCountItem::Size);
+    // `ui.word_count_item` does not change: the window keeps its choice.
+    change_settings(&flow, r#"{ "ui": { "show_zoom": false } }"#, cx);
+    assert_eq!(word_count_item(&flow, cx), WordCountItem::Size);
+}
+
+#[gpui::test]
+fn a_read_only_file_shows_its_size_on_disk(cx: &mut TestAppContext) {
+    // Windows-1252 (F-10): "é" is 1 byte on disk, 2 in the UTF-8 text.
+    let bytes = b"# Caf\xe9\n";
+    let flow = split_flow_tests::open_named("doc.md", bytes, "{}", cx);
+    let document = flow.document(cx);
+    assert!(cx.read(|cx| document.read(cx).is_read_only()));
+    assert_eq!(
+        split_status(&flow, cx).file_size,
+        Some(sprig_ui::strings::file_size(bytes.len() as u64))
+    );
+}
+
+#[gpui::test]
+fn a_reload_shows_the_new_size(cx: &mut TestAppContext) {
+    // A file with no parse: only the reload can change its size.
+    let flow = split_flow_tests::open_named("main.rs", b"fn main() {}\n", "{}", cx);
+    assert_eq!(split_status(&flow, cx).file_size.as_deref(), Some("13 B"));
+    // Another app changes the file. The status bar draws while the reload
+    // runs (after the loading indicator delay): it reads the old document.
+    fs::write(flow.root.join("main.rs"), "fn main() { run(); }\n").unwrap();
+    cx.update(|cx| cx.set_global(LoadingIndicatorDelay(Duration::ZERO)));
+    let document = flow.document(cx);
+    cx.update(|cx| document.update(cx, |document, cx| document.reload(cx)));
+    cx.update(|cx| {
+        flow.handle
+            .update(cx, |_, window, cx| window.render_frame(cx))
+            .unwrap()
+    });
+    let _ = split_status(&flow, cx);
+    // A load that ends after the delay waits for a display frame, which a
+    // test window does not get: the fallback timer shows it.
+    cx.executor().advance_clock(LOADED_SHOW_FALLBACK);
+    flow.draw(cx);
+    let document = flow.document(cx);
+    assert_eq!(
+        cx.read(|cx| document.read(cx).document().map(|d| d.text().to_string())),
+        Some("fn main() { run(); }\n".to_string())
+    );
+    assert_eq!(split_status(&flow, cx).file_size.as_deref(), Some("21 B"));
 }

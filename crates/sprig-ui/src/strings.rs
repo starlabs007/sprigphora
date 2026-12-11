@@ -589,7 +589,9 @@ pub const BYTES_PER_KB: u64 = 1024;
 const FILE_SIZE_DECIMALS: u32 = 1;
 
 /// Status bar: the size of the file (POL-06): "980 B", "12.4 KB",
-/// "3.1 MB", with digit groups as the word count has.
+/// "3.1 MB", with digit groups as the word count has. MB is the largest
+/// unit: a 1.2 GB file shows "1,234.1 MB", as the `large_files` settings
+/// count in MB.
 pub fn file_size(bytes: u64) -> String {
     let scale = 10_u64.pow(FILE_SIZE_DECIMALS);
     // In tenths of the unit, rounded. A size that rounds up to 1,024 KB

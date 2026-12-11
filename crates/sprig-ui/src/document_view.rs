@@ -1821,6 +1821,9 @@ impl DocumentView {
                 .unwrap_or_default(),
         );
         self.document = loaded.document;
+        // A new document starts at version 0 again, and `self.version` can
+        // be the one of the load: a size read during the load would stay.
+        self.file_size.set(None);
         self.kind = FileKind::of(&loaded.path);
         self.binary = loaded.binary.then_some(loaded.path);
         self.preview_stale = false;
@@ -1884,6 +1887,7 @@ impl DocumentView {
         self.leave_save();
         self.preview_stale = false;
         self.document = Some(Document::untitled());
+        self.file_size.set(None);
         self.kind = FileKind::Markdown;
         self.binary = None;
         let path = self.parse_path();
