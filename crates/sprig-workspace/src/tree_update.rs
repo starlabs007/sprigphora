@@ -58,11 +58,12 @@ pub fn resolve_tree_changes(
         path.parent().is_some_and(|parent| loaded.contains(parent))
             && !is_never_shown_path(path, root)
     };
+    let covered = covered_by_a_later_rename(batch);
     let mut changes = Vec::new();
-    for event in batch {
+    for (event, covered) in batch.iter().zip(covered) {
         match event {
             FsEvent::Created(path) | FsEvent::Removed(path) | FsEvent::Modified(path) => {
-                if shown(path) {
+                if shown(path) && !covered {
                     changes.push(state_of(path));
                 }
             }
@@ -99,6 +100,33 @@ pub fn resolve_tree_changes(
         }
     }
     changes
+}
+
+/// For each event of `batch`: whether it is a `Created`, `Removed` or
+/// `Modified` event of a path that a later `Renamed` of the batch starts
+/// from or goes to (#196). The rename reads the disk state of both paths,
+/// so such an event adds nothing, and it can break the rename: FSEvents
+/// can give the old path of a rename the flags of an earlier write too, and
+/// `notify` makes an event for each flag. A `Modified(old)` before the
+/// rename would then remove the node (the old path is gone from disk), and
+/// the rename would add a new node: the selection would go. An event after
+/// the rename still counts: for example a new file at the old path.
+fn covered_by_a_later_rename(batch: &[FsEvent]) -> Vec<bool> {
+    let mut later_renames: HashSet<&Path> = HashSet::new();
+    let mut covered = vec![false; batch.len()];
+    for (ix, event) in batch.iter().enumerate().rev() {
+        match event {
+            FsEvent::Renamed { from, to } => {
+                later_renames.insert(from);
+                later_renames.insert(to);
+            }
+            FsEvent::Created(path) | FsEvent::Removed(path) | FsEvent::Modified(path) => {
+                covered[ix] = later_renames.contains(path.as_path());
+            }
+            FsEvent::Rescan(_) => {}
+        }
+    }
+    covered
 }
 
 fn exists(path: &Path) -> bool {
@@ -191,6 +219,67 @@ mod tests {
                 open,
                 TreeChange::Rescan(root.join("open")),
             ]
+        );
+    }
+
+    #[test]
+    fn events_before_a_rename_of_their_path_are_covered() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        fs::create_dir_all(root.join("sub")).unwrap();
+        // On disk the move is done: `a.md` is gone, `sub/a.md` exists.
+        fs::write(root.join("sub/a.md"), "x").unwrap();
+        fs::write(root.join("other.md"), "x").unwrap();
+        let loaded = HashSet::from([root.clone(), root.join("sub")]);
+        let batch = [
+            FsEvent::Created(root.join("a.md")),
+            FsEvent::Modified(root.join("other.md")),
+            FsEvent::Created(root.join("sub/a.md")),
+            FsEvent::Renamed {
+                from: root.join("a.md"),
+                to: root.join("sub/a.md"),
+            },
+            // After the rename: still a change of its path.
+            FsEvent::Removed(root.join("a.md")),
+        ];
+        assert_eq!(
+            resolve_tree_changes(&batch, &root, &loaded),
+            [
+                TreeChange::Exists {
+                    path: root.join("other.md"),
+                    kind: NodeKind::File
+                },
+                TreeChange::Renamed {
+                    from: root.join("a.md"),
+                    to: root.join("sub/a.md"),
+                    kind: NodeKind::File
+                },
+                TreeChange::Gone(root.join("a.md")),
+            ]
+        );
+    }
+
+    #[test]
+    fn covered_events_are_found_from_the_end() {
+        let path = |name: &str| PathBuf::from("/w").join(name);
+        let batch = [
+            FsEvent::Modified(path("a")),
+            FsEvent::Modified(path("b")),
+            FsEvent::Rescan(path("a")),
+            FsEvent::Renamed {
+                from: path("a"),
+                to: path("c"),
+            },
+            FsEvent::Created(path("a")),
+            FsEvent::Created(path("c")),
+            FsEvent::Renamed {
+                from: path("c"),
+                to: path("d"),
+            },
+        ];
+        assert_eq!(
+            covered_by_a_later_rename(&batch),
+            [true, false, false, false, false, true, false]
         );
     }
 }

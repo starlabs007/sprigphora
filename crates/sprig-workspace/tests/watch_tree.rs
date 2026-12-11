@@ -188,6 +188,89 @@ fn case_only_rename_keeps_one_node() {
     assert_eq!(flow.id("docs/A.md"), Some(a));
 }
 
+/// The batch of a real move just after a write (#196): FSEvents gives the
+/// old path the flags of the write too, so `Modified(old)` comes before the
+/// rename. The node is kept.
+#[test]
+fn a_write_event_before_a_move_keeps_the_node() {
+    let mut flow = Flow::new();
+    let a = flow.id("docs/a.md").unwrap();
+    fs::rename(flow.path("docs/a.md"), flow.path("docs/sub/a.md")).unwrap();
+    flow.send(vec![
+        FsEvent::Modified(flow.path("docs/a.md")),
+        FsEvent::Renamed {
+            from: flow.path("docs/a.md"),
+            to: flow.path("docs/sub/a.md"),
+        },
+    ]);
+    assert_eq!(flow.id("docs/sub/a.md"), Some(a), "the node is kept");
+    assert_eq!(flow.id("docs/a.md"), None);
+}
+
+/// The same for the new path: a `Created(new)` before the rename does not
+/// add a node that the rename then keeps (#196).
+#[test]
+fn a_create_event_of_the_new_path_before_a_rename_keeps_the_node() {
+    let mut flow = Flow::new();
+    let a = flow.id("docs/a.md").unwrap();
+    fs::rename(flow.path("docs/a.md"), flow.path("docs/renamed.md")).unwrap();
+    flow.send(vec![
+        FsEvent::Created(flow.path("docs/renamed.md")),
+        FsEvent::Modified(flow.path("docs/a.md")),
+        FsEvent::Renamed {
+            from: flow.path("docs/a.md"),
+            to: flow.path("docs/renamed.md"),
+        },
+    ]);
+    assert_eq!(flow.id("docs/renamed.md"), Some(a), "the node is kept");
+    assert_eq!(flow.id("docs/a.md"), None);
+}
+
+/// A save through a temp file in one batch, with an event of the file
+/// before the rename: the file keeps its node, and the temp file does not
+/// show (#196).
+#[test]
+fn a_save_with_temp_file_in_one_batch_keeps_the_node() {
+    let mut flow = Flow::new();
+    let a = flow.id("docs/a.md").unwrap();
+    let temp = flow.path("docs/a.md.tmp");
+    fs::write(&temp, "new").unwrap();
+    fs::rename(&temp, flow.path("docs/a.md")).unwrap();
+    flow.send(vec![
+        FsEvent::Created(temp.clone()),
+        FsEvent::Modified(flow.path("docs/a.md")),
+        FsEvent::Renamed {
+            from: temp,
+            to: flow.path("docs/a.md"),
+        },
+    ]);
+    assert_eq!(flow.id("docs/a.md"), Some(a), "the node is kept");
+    assert_eq!(flow.id("docs/a.md.tmp"), None);
+}
+
+/// A new file at the old path after the rename shows, and the renamed file
+/// keeps its node: only the events before a rename are covered by it.
+#[test]
+fn a_new_file_at_the_old_path_after_a_rename_shows() {
+    let mut flow = Flow::new();
+    let a = flow.id("docs/a.md").unwrap();
+    fs::rename(flow.path("docs/a.md"), flow.path("docs/b.md")).unwrap();
+    fs::write(flow.path("docs/a.md"), "new").unwrap();
+    flow.send(vec![
+        FsEvent::Renamed {
+            from: flow.path("docs/a.md"),
+            to: flow.path("docs/b.md"),
+        },
+        FsEvent::Created(flow.path("docs/a.md")),
+    ]);
+    assert!(flow.id("docs/a.md").is_some());
+    assert!(flow.id("docs/b.md").is_some());
+    assert!(
+        [flow.id("docs/a.md"), flow.id("docs/b.md")].contains(&Some(a)),
+        "one of the two keeps the old node"
+    );
+}
+
 #[test]
 fn rescan_reads_loaded_folders_again() {
     let mut flow = Flow::new();
