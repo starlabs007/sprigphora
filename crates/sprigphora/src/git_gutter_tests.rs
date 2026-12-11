@@ -325,6 +325,23 @@ fn a_new_base_updates_the_marks(cx: &mut TestAppContext) {
     assert!(flow.has_collections(cx), "the strip stays");
 }
 
+/// Smoke 9.20 (#164): when the last mark goes (`git add`), the strip keeps
+/// its width, so the text does not move left.
+#[gpui::test]
+fn the_text_does_not_move_when_the_last_mark_goes(cx: &mut TestAppContext) {
+    let flow = open(true, cx);
+    flow.open_in_editor("doc.md", cx);
+    assert!(!flow.marks(cx).is_empty());
+    let before = flow.text_left(0, cx);
+    let repo = flow.repo().clone();
+    flow.git
+        .set_blob(&repo, BlobRev::Index, "doc.md", Some(FILES[1].1.as_bytes()));
+    flow.index_changed(cx);
+    flow.draw(cx);
+    assert!(flow.marks(cx).is_empty(), "the last mark is gone");
+    assert_eq!(flow.text_left(0, cx), before, "the text does not move");
+}
+
 #[gpui::test]
 fn a_new_index_with_an_equal_status_updates_the_marks(cx: &mut TestAppContext) {
     let flow = open(true, cx);
@@ -538,6 +555,33 @@ impl Flow {
                     )
                 })
                 .expect("the strip shows")
+        })
+    }
+
+    /// The x of the left edge of the text of editor line `line`: the first
+    /// point of its row where a click hits the text.
+    fn text_left(&self, line: usize, cx: &TestAppContext) -> gpui::Pixels {
+        let document = self.document(cx);
+        cx.read(|cx| {
+            let editor = document
+                .read(cx)
+                .editor()
+                .expect("the editor exists")
+                .read(cx);
+            let row = editor.row_bounds(line).expect("the line shows");
+            let y = row.center().y;
+            (0..(row.size.width / px(1.)) as i32)
+                .map(|x| row.origin.x + px(x as f32))
+                .find(|x| {
+                    matches!(
+                        editor.hit_test(point(*x, y)),
+                        Some(InputHit {
+                            area: InputHitArea::Text { .. },
+                            ..
+                        })
+                    )
+                })
+                .expect("the text shows")
         })
     }
 

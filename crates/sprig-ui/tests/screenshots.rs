@@ -15,6 +15,8 @@ use std::{
     time::Duration,
 };
 
+use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point};
+use gpui_base::input::{GutterColumn, InputHit, InputHitArea};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, HeadlessAppContext, WindowAppearance, WindowBounds,
@@ -63,6 +65,15 @@ const DIFF_HEAD_CHANGES: [(&str, &str); 3] = [
     ),
     ("- First bullet\n", "- First bullet\n- Second bullet\n"),
 ];
+
+/// Window height of the gutter goldens: the top of the fixture, with the
+/// lines of [`DIFF_HEAD_CHANGES`].
+const GUTTER_WINDOW_HEIGHT: f32 = 600.;
+
+/// The editor line (from 0) whose mark the hunk popover golden clicks: the
+/// changed `title:` line of the front matter (the first change of
+/// [`DIFF_HEAD_CHANGES`]).
+const GUTTER_POPOVER_LINE: usize = 1;
 
 /// The query of the Search panel golden: it is in both fixture files.
 const SEARCH_QUERY: &str = "link";
@@ -465,7 +476,24 @@ fn capture_git(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<image
 /// file row is selected, so its Open File button shows. The commit box is
 /// at the top (#149); with a merge conflict, Commit is off.
 fn capture_git_panel(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<image::RgbaImage> {
-    let (handle, view) = open_git_panel(cx, root, git_panel_status())?;
+    capture_git_panel_in(cx, root, WindowAppearance::Light)
+}
+
+/// [`capture_git_panel`] in the dark theme (smoke 9.33, #164).
+fn capture_git_panel_dark(
+    cx: &mut HeadlessAppContext,
+    root: &Path,
+) -> anyhow::Result<image::RgbaImage> {
+    capture_git_panel_in(cx, root, WindowAppearance::Dark)
+}
+
+/// The Git panel golden in `appearance`.
+fn capture_git_panel_in(
+    cx: &mut HeadlessAppContext,
+    root: &Path,
+    appearance: WindowAppearance,
+) -> anyhow::Result<image::RgbaImage> {
+    let (handle, view) = open_git_panel(cx, root, git_panel_status(), appearance)?;
     let panel = cx.update(|cx| view.read(cx).git_panel().clone());
     cx.update(|cx| {
         panel.update(cx, |panel, cx| {
@@ -491,7 +519,7 @@ fn capture_git_panel_commit(
     cx: &mut HeadlessAppContext,
     root: &Path,
 ) -> anyhow::Result<image::RgbaImage> {
-    let (handle, view) = open_git_panel(cx, root, git_commit_status())?;
+    let (handle, view) = open_git_panel(cx, root, git_commit_status(), WindowAppearance::Light)?;
     let commit_box = cx.update(|cx| view.read(cx).git_panel().read(cx).commit_box().clone());
     cx.update_window(handle, |_, window, cx| {
         commit_box.update(cx, |commit_box, cx| {
@@ -553,11 +581,12 @@ fn git_commit_status() -> RepoStatus {
 }
 
 /// A window on `root` with the fake git backend and `status`, the fixture
-/// open, the Git panel shown, in the light theme.
+/// open, the Git panel shown, in `appearance`.
 fn open_git_panel(
     cx: &mut HeadlessAppContext,
     root: &Path,
     status: RepoStatus,
+    appearance: WindowAppearance,
 ) -> anyhow::Result<(AnyWindowHandle, gpui_kit::Entity<WorkspaceView>)> {
     let git = Arc::new(FakeGitBackend::new());
     let repo = git.add_repo(root);
@@ -581,7 +610,7 @@ fn open_git_panel(
     })?;
     let handle: AnyWindowHandle = handle;
     cx.run_until_parked();
-    cx.update(|cx| ThemeStore::system_appearance_changed(WindowAppearance::Light, cx));
+    cx.update(|cx| ThemeStore::system_appearance_changed(appearance, cx));
     cx.update(|cx| {
         view.update(cx, |view, cx| {
             view.open_file(root.join(FIXTURE_FILE), None, cx);
@@ -592,19 +621,25 @@ fn open_git_panel(
     Ok((handle, view))
 }
 
-/// A diff tab of the fixture, `HEAD` against the working tree, in
-/// `layout`, in the light theme (#126).
-fn capture_diff(
-    cx: &mut HeadlessAppContext,
-    root: &Path,
-    layout: DiffLayout,
-) -> anyhow::Result<image::RgbaImage> {
-    let disk = std::fs::read_to_string(root.join(FIXTURE_FILE))?;
-    let mut head = disk.clone();
+/// The `HEAD` version of the fixture: [`DIFF_HEAD_CHANGES`] undone.
+fn fixture_head(root: &Path) -> anyhow::Result<String> {
+    let mut head = std::fs::read_to_string(root.join(FIXTURE_FILE))?;
     for (in_head, on_disk) in DIFF_HEAD_CHANGES {
         anyhow::ensure!(head.contains(on_disk), "the fixture has no {on_disk:?}");
         head = head.replacen(on_disk, in_head, 1);
     }
+    Ok(head)
+}
+
+/// A diff tab of the fixture, `HEAD` against the working tree, in
+/// `layout`, in `appearance` (#126).
+fn capture_diff(
+    cx: &mut HeadlessAppContext,
+    root: &Path,
+    layout: DiffLayout,
+    appearance: WindowAppearance,
+) -> anyhow::Result<image::RgbaImage> {
+    let head = fixture_head(root)?;
     let git = Arc::new(FakeGitBackend::new());
     let repo = git.add_repo(root);
     git.set_status(&repo, git_status());
@@ -628,7 +663,7 @@ fn capture_diff(
     })?;
     let handle: AnyWindowHandle = handle;
     cx.run_until_parked();
-    cx.update(|cx| ThemeStore::system_appearance_changed(WindowAppearance::Light, cx));
+    cx.update(|cx| ThemeStore::system_appearance_changed(appearance, cx));
     settle(cx, handle)?;
     cx.update(|cx| {
         view.update(cx, |view, cx| {
@@ -647,11 +682,137 @@ fn capture_diff(
 }
 
 fn diff_side_by_side(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<image::RgbaImage> {
-    capture_diff(cx, root, DiffLayout::SideBySide)
+    capture_diff(cx, root, DiffLayout::SideBySide, WindowAppearance::Light)
+}
+
+/// The side-by-side diff in the dark theme (smoke 9.33, #164).
+fn diff_side_by_side_dark(
+    cx: &mut HeadlessAppContext,
+    root: &Path,
+) -> anyhow::Result<image::RgbaImage> {
+    capture_diff(cx, root, DiffLayout::SideBySide, WindowAppearance::Dark)
 }
 
 fn diff_inline(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<image::RgbaImage> {
-    capture_diff(cx, root, DiffLayout::Inline)
+    capture_diff(cx, root, DiffLayout::Inline, WindowAppearance::Light)
+}
+
+/// The fixture in Split mode with git marks in the gutter (smoke 9.18,
+/// #164): a changed line, a removed line and an added line, with the badges
+/// in the file tree. With `popover`, a click on the mark of the changed
+/// line shows its hunk popover (smoke 10.25).
+fn capture_gutter(
+    cx: &mut HeadlessAppContext,
+    root: &Path,
+    appearance: WindowAppearance,
+    popover: bool,
+) -> anyhow::Result<image::RgbaImage> {
+    let head = fixture_head(root)?;
+    let git = Arc::new(FakeGitBackend::new());
+    let repo = git.add_repo(root);
+    git.set_status(&repo, git_status());
+    git.set_blob(&repo, BlobRev::Index, FIXTURE_FILE, Some(head.as_bytes()));
+    git.set_blob(&repo, BlobRev::Head, FIXTURE_FILE, Some(head.as_bytes()));
+    cx.update(|cx| cx.set_global(Git(git)));
+    let root = root.to_path_buf();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: Default::default(),
+            size: size(px(WINDOW_WIDTH), px(GUTTER_WINDOW_HEIGHT)),
+        })),
+        focus: false,
+        show: false,
+        ..Default::default()
+    };
+    let (handle, view) = cx.update(|cx| {
+        let root = root.clone();
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| WorkspaceView::new(Some(root), window, cx))
+        })
+    })?;
+    let handle: AnyWindowHandle = handle;
+    cx.run_until_parked();
+    cx.update(|cx| ThemeStore::system_appearance_changed(appearance, cx));
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.open_file(root.join(FIXTURE_FILE), None, cx);
+        })
+    });
+    settle(cx, handle)?;
+    let document = cx
+        .update(|cx| view.read(cx).document().cloned())
+        .ok_or_else(|| anyhow::anyhow!("no document"))?;
+    cx.update_window(handle, |_, window, cx| {
+        document.update(cx, |document, cx| {
+            document.set_mode(ViewMode::SplitVertical, window, cx)
+        });
+    })?;
+    settle(cx, handle)?;
+    if popover {
+        let at = cx
+            .update(|cx| {
+                let editor = document.read(cx).editor()?.read(cx);
+                let row = editor.row_bounds(GUTTER_POPOVER_LINE)?;
+                let y = row.center().y;
+                (0..(row.size.width / px(1.)) as i32)
+                    .map(|x| point(row.origin.x + px(x as f32), y))
+                    .find(|at| {
+                        matches!(
+                            editor.hit_test(*at),
+                            Some(InputHit {
+                                area: InputHitArea::Gutter {
+                                    column: Some(GutterColumn::Decorations),
+                                    ..
+                                },
+                                ..
+                            })
+                        )
+                    })
+            })
+            .ok_or_else(|| anyhow::anyhow!("no mark on line {GUTTER_POPOVER_LINE}"))?;
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: at,
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: at,
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })?;
+        settle(cx, handle)?;
+        let open = cx.update(|cx| document.read(cx).hunk_popover().is_some());
+        anyhow::ensure!(open, "the hunk popover shows");
+    }
+    let image = cx.capture_screenshot(handle)?;
+    cx.update_window(handle, |_, window, _| window.remove_window())?;
+    Ok(image)
+}
+
+fn gutter_light(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<image::RgbaImage> {
+    capture_gutter(cx, root, WindowAppearance::Light, false)
+}
+
+fn gutter_dark(cx: &mut HeadlessAppContext, root: &Path) -> anyhow::Result<image::RgbaImage> {
+    capture_gutter(cx, root, WindowAppearance::Dark, false)
+}
+
+fn hunk_popover_light(
+    cx: &mut HeadlessAppContext,
+    root: &Path,
+) -> anyhow::Result<image::RgbaImage> {
+    capture_gutter(cx, root, WindowAppearance::Light, true)
 }
 
 fn main() -> ExitCode {
@@ -772,6 +933,12 @@ fn main() -> ExitCode {
         ("git-panel-commit-light", capture_git_panel_commit),
         ("diff-side-by-side-light", diff_side_by_side),
         ("diff-inline-light", diff_inline),
+        // Dark git views, gutter marks and the hunk popover (#164).
+        ("git-panel-dark", capture_git_panel_dark),
+        ("diff-side-by-side-dark", diff_side_by_side_dark),
+        ("gutter-split-light", gutter_light),
+        ("gutter-split-dark", gutter_dark),
+        ("hunk-popover-light", hunk_popover_light),
     ] {
         let result = capture(&mut cx, &root)
             .map_err(|err| format!("{name}: {err:#}"))
