@@ -23,8 +23,7 @@ use std::{
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     ListAlignment, ListOffset, ListState, MouseButton, ParentElement as _, Pixels, Render,
-    RenderImage, SharedString, Styled as _, Subscription, Window, canvas, div, list,
-    prelude::FluentBuilder as _, px,
+    RenderImage, Styled as _, Subscription, Window, canvas, div, list, px,
 };
 use gpui_component::{ActiveTheme as _, scroll::ScrollableElement as _, v_flex};
 
@@ -41,6 +40,9 @@ pub use text::{PIECE_SEPARATOR, Piece, PieceRef, PreviewText, for_each_piece, ma
 use marks::{RevealCell, RevealPoint};
 
 use crate::{
+    actions::{
+        ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop,
+    },
     images::{self, ImageKey},
     layout,
     settings::SettingsStore,
@@ -81,8 +83,6 @@ pub enum PreviewEvent {
 pub struct PreviewView {
     path: Option<PathBuf>,
     doc: PreviewDoc,
-    /// A notice above the preview, for example "read-only" (F-10, C-5).
-    notice: Option<SharedString>,
     list: ListState,
     /// Whether `list` measures all items (`measure_all`): only for
     /// documents with at most [`MeasureAllLimit`] items (#67).
@@ -128,6 +128,17 @@ struct Reveal {
     misses: u8,
 }
 
+/// The key context of the preview, for its scroll keys (POL-09).
+pub const KEY_CONTEXT: &str = "Preview";
+
+/// Lines of body text that ↑ / ↓ scroll (POL-09). Two lines are about the
+/// step of an arrow key in a macOS text view.
+const LINE_SCROLL_LINES: f32 = 2.;
+
+/// Lines of body text that stay in view after a page key (POL-09), as in
+/// a macOS text view, so the reader keeps the place.
+const PAGE_OVERLAP_LINES: f32 = 2.;
+
 /// Lines of text above the current match after the preview scrolls to it:
 /// the same as in the editor.
 const REVEAL_CONTEXT_LINES: f32 = crate::document_view::MATCH_CONTEXT_LINES as f32;
@@ -162,7 +173,6 @@ impl PreviewView {
         Self {
             path: None,
             doc: PreviewDoc::default(),
-            notice: None,
             list: new_list_state(true),
             measures_all: true,
             height_hint: None,
@@ -182,21 +192,15 @@ impl PreviewView {
         }
     }
 
-    /// Show `doc`, the preview of the file at `path`, with an optional
-    /// notice above it.
+    /// Show `doc`, the preview of the file at `path`. Notices (read-only,
+    /// cannot open) show in the document view, in all modes (POL-09).
     ///
     /// A new version of the same file keeps the scroll anchor: the block at
     /// the top of the view and the offset in it, so the view does not jump
     /// (TDD §9.1). Block ids are new in each parse, so the block is found
     /// again by its source text, near its old line
     /// ([`PreviewDoc::find_item`]). Another file starts at the top.
-    pub fn set_document(
-        &mut self,
-        path: PathBuf,
-        doc: PreviewDoc,
-        notice: Option<SharedString>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_document(&mut self, path: PathBuf, doc: PreviewDoc, cx: &mut Context<Self>) {
         let same_file = self.path.as_deref() == Some(path.as_path());
         let top = self.list.logical_scroll_top();
         let top_item = self.doc.items.get(top.item_ix);
@@ -226,7 +230,6 @@ impl PreviewView {
         }
         self.path = Some(path);
         self.doc = doc;
-        self.notice = notice;
         self.last_scroll_top = self.list.logical_scroll_top();
         cx.emit(PreviewEvent::TextChanged);
         cx.notify();
@@ -584,11 +587,6 @@ impl PreviewView {
         &self.doc
     }
 
-    /// The notice above the preview, if there is one.
-    pub fn notice(&self) -> Option<&SharedString> {
-        self.notice.as_ref()
-    }
-
     /// The scroll position: the item at the top and the offset in it.
     pub fn scroll_top(&self) -> ListOffset {
         self.list.logical_scroll_top()
@@ -601,6 +599,12 @@ impl PreviewView {
         self.list.scroll_to(top);
         self.last_scroll_top = self.list.logical_scroll_top();
         cx.notify();
+    }
+
+    /// How far the list is scrolled from the top, in pixels, from the
+    /// blocks that are measured (the scrollbar uses the same value).
+    pub fn scroll_offset(&self) -> Pixels {
+        -self.list.scroll_px_offset_for_scrollbar().y
     }
 
     /// How far the list can scroll: the content height minus the view
@@ -665,6 +669,64 @@ impl PreviewView {
             self.scroll_to_fraction(item_ix, fraction, cx);
         }
         self.last_scroll_top = self.list.logical_scroll_top();
+    }
+
+    /// ⌘↑ / Home (POL-09): scroll to the start of the document.
+    fn scroll_to_top(&mut self, _: &ScrollToTop, _: &mut Window, cx: &mut Context<Self>) {
+        self.list.scroll_to(ListOffset::default());
+        cx.notify();
+    }
+
+    /// ⌘↓ / End (POL-09): scroll to the end of the document.
+    fn scroll_to_bottom(&mut self, _: &ScrollToBottom, _: &mut Window, cx: &mut Context<Self>) {
+        self.list.scroll_to_end();
+        cx.notify();
+    }
+
+    /// Page Up / ⇧Space (POL-09).
+    fn scroll_page_up(&mut self, _: &ScrollPageUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(-self.page_step(cx), cx);
+    }
+
+    /// Page Down / Space (POL-09).
+    fn scroll_page_down(&mut self, _: &ScrollPageDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(self.page_step(cx), cx);
+    }
+
+    /// ↑ (POL-09).
+    fn scroll_line_up(&mut self, _: &ScrollLineUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(-self.line_step(cx), cx);
+    }
+
+    /// ↓ (POL-09).
+    fn scroll_line_down(&mut self, _: &ScrollLineDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_by(self.line_step(cx), cx);
+    }
+
+    /// Scroll by `distance`; the list stops at the start and at the end.
+    fn scroll_by(&mut self, distance: Pixels, cx: &mut Context<Self>) {
+        self.list.scroll_by(distance);
+        cx.notify();
+    }
+
+    /// The height of one line of body text, at the preview font size and
+    /// zoom.
+    fn text_line_height(&self, cx: &App) -> Pixels {
+        let font_size = px(SettingsStore::global(cx).settings().preview.font_size);
+        render::text_line_height(self.zoom.apply(font_size))
+    }
+
+    /// How far ↑ / ↓ scroll.
+    fn line_step(&self, cx: &App) -> Pixels {
+        self.text_line_height(cx) * LINE_SCROLL_LINES
+    }
+
+    /// How far a page key scrolls: the view height, less some lines that
+    /// stay in view, so the reader keeps the place. At least one line step.
+    fn page_step(&self, cx: &App) -> Pixels {
+        let height = self.list.viewport_bounds().size.height;
+        let overlap = self.text_line_height(cx) * PAGE_OVERLAP_LINES;
+        (height - overlap).max(self.line_step(cx))
     }
 
     /// Scroll so that the item at `item_ix` is at the top.
@@ -830,7 +892,14 @@ impl Render for PreviewView {
         let theme = cx.theme();
         v_flex()
             .id("preview")
+            .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::scroll_to_top))
+            .on_action(cx.listener(Self::scroll_to_bottom))
+            .on_action(cx.listener(Self::scroll_page_up))
+            .on_action(cx.listener(Self::scroll_page_down))
+            .on_action(cx.listener(Self::scroll_line_up))
+            .on_action(cx.listener(Self::scroll_line_down))
             // gpui focuses an element that tracks focus on a mouse down,
             // unless a listener prevents it; this one runs first.
             .on_mouse_down(MouseButton::Left, {
@@ -843,21 +912,6 @@ impl Render for PreviewView {
             })
             .size_full()
             .bg(theme.background)
-            .when_some(self.notice.clone(), |this, notice| {
-                this.child(
-                    div()
-                        .id("preview-notice")
-                        .debug_selector(|| "preview-notice".into())
-                        .w_full()
-                        .px(px(layout::BAR_PADDING_X))
-                        .py(px(layout::BAR_GAP))
-                        .bg(theme.warning.opacity(NOTICE_BACKGROUND_OPACITY))
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .text_color(theme.foreground)
-                        .child(notice),
-                )
-            })
             .child(
                 div()
                     .id("preview-list")
@@ -908,7 +962,3 @@ fn new_list_state(measure_all: bool) -> ListState {
         state
     }
 }
-
-/// How strong the warning color is behind the notice text: light enough
-/// that the text stays easy to read in both themes.
-const NOTICE_BACKGROUND_OPACITY: f32 = 0.15;

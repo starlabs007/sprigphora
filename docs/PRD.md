@@ -429,6 +429,8 @@ Default shortcuts (draft):
 | Save / Save As | ⌘S / ⌘⇧S |
 | Close tab / Close all tabs / Reopen closed tab | ⌘W / ⌥⌘W / ⌘⇧T |
 | Zoom in / out / reset | ⌘+ / ⌘- / ⌘0 |
+| Read mode: start / end of document | ⌘↑ or Home / ⌘↓ or End |
+| Read mode: page up / down; line up / down | Page Up or ⇧Space / Page Down or Space; ↑ / ↓ |
 | Settings | ⌘, |
 | Bold / Italic / Inline code / Link | ⌘⇧B / ⌘I / ⌘⇧C / ⌘K |
 | Heading 1–6 / Remove heading | ⌥⌘1–⌥⌘6 / ⌥⌘0 |
