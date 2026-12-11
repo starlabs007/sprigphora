@@ -10,8 +10,9 @@ use std::ops::Range;
 
 use gpui::{Focusable as _, TestAppContext, VisualTestContext};
 use gpui_kit::Entity;
+use sprig_document::find::FindQuery;
 use sprig_ui::{
-    DocumentView, ViewMode,
+    DocumentView, MatchTarget, ViewMode,
     document_view::{MATCH_CONTEXT_LINES, PARSE_DEBOUNCE},
     search_panel::ResultRow,
 };
@@ -106,6 +107,13 @@ impl Flow {
     /// With the results in the list: select the first line row of `path`
     /// with the keys, and press ⏎.
     fn open_result(&self, path: &str, cx: &mut TestAppContext) {
+        self.press_result(path, cx);
+        // The place applies after the layout of the panes.
+        self.draw(cx);
+    }
+
+    /// As [`Self::open_result`], but no frame is drawn after ⏎.
+    fn press_result(&self, path: &str, cx: &mut TestAppContext) {
         let results = self.results(cx);
         let (rows, _) = self.rows(cx);
         let ix = rows
@@ -113,14 +121,25 @@ impl Flow {
             .position(|row| matches!(row, ResultRow::Line(file, _) if results[*file].0 == path))
             .expect("a line row of the file");
         self.keys("cmd-shift-f", cx);
-        // ↓ from the field selects row 0.
-        for _ in 0..=ix {
+        // ↓ from the field selects row 0; the list keeps its selection
+        // from an earlier ⏎.
+        if self.rows(cx).1.is_some_and(|selected| selected > ix) {
+            for _ in 0..rows.len() {
+                if self.rows(cx).1 == Some(ix) {
+                    break;
+                }
+                self.keys("up", cx);
+            }
+        }
+        for _ in 0..rows.len() {
+            if self.rows(cx).1 == Some(ix) {
+                break;
+            }
             self.keys("down", cx);
         }
         assert_eq!(self.rows(cx).1, Some(ix));
-        self.keys("enter", cx);
-        // The place applies after the layout of the panes.
-        self.draw(cx);
+        cx.simulate_keystrokes(self.handle, "enter");
+        cx.run_until_parked();
     }
 
     fn editor_focused(&self, document: &Entity<DocumentView>, cx: &mut TestAppContext) -> bool {
@@ -590,4 +609,130 @@ fn a_result_far_into_a_long_block_is_in_view_in_read_mode(cx: &mut TestAppContex
         top.offset_in_item > gpui::px(0.),
         "into the block, not its top"
     );
+}
+
+/// How many frames drew `document` with its panes hidden.
+fn hidden_frames(document: &Entity<DocumentView>, cx: &TestAppContext) -> u64 {
+    cx.read(|cx| document.read(cx).hidden_frames())
+}
+
+/// V1.0-09: a click on a result in a tab that shows the file, twice, draws
+/// no frame with the panes hidden, and the panes go to the match.
+fn check_no_hidden_frame(mode: ViewMode, cx: &mut TestAppContext) {
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let before = disk_of(&flow.root, &files);
+    let document = flow.open_tab("long.md", mode, cx);
+    draw_frames(flow.handle, cx);
+    flow.search("needle", cx);
+    for click in ["first", "second"] {
+        let hidden = hidden_frames(&document, cx);
+        flow.open_result("long.md", cx);
+        draw_frames(flow.handle, cx);
+        assert_eq!(
+            hidden_frames(&document, cx),
+            hidden,
+            "{click} click in {mode:?}"
+        );
+        assert_eq!(selection(&document, cx), match_selection(&long));
+        if mode.shows_editor() {
+            let top = (MATCH_LINE - 1) as f64 - MATCH_CONTEXT_LINES;
+            assert_eq!(editor_top_row(&document, cx), top as usize);
+        }
+        if mode.shows_preview() {
+            assert!(near_preview_top(&document, MATCH_LINE, cx));
+        }
+    }
+    assert_eq!(disk_of(&flow.root, &files), before, "F-11");
+}
+
+#[gpui::test]
+fn a_result_in_a_shown_file_draws_no_hidden_frame_in_read_mode(cx: &mut TestAppContext) {
+    check_no_hidden_frame(ViewMode::Read, cx);
+}
+
+#[gpui::test]
+fn a_result_in_a_shown_file_draws_no_hidden_frame_in_split_vertical_mode(cx: &mut TestAppContext) {
+    check_no_hidden_frame(ViewMode::SplitVertical, cx);
+}
+
+#[gpui::test]
+fn a_result_in_a_shown_file_draws_no_hidden_frame_in_split_horizontal_mode(
+    cx: &mut TestAppContext,
+) {
+    check_no_hidden_frame(ViewMode::SplitHorizontal, cx);
+}
+
+#[gpui::test]
+fn a_result_in_a_shown_file_draws_no_hidden_frame_in_source_mode(cx: &mut TestAppContext) {
+    check_no_hidden_frame(ViewMode::Source, cx);
+}
+
+#[gpui::test]
+fn a_result_in_a_new_tab_hides_the_panes_until_the_place(cx: &mut TestAppContext) {
+    // M1-17: the panes of a file that loads are hidden until they have
+    // their place, then show at the match.
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    flow.search("needle", cx);
+    flow.open_result("long.md", cx);
+    draw_frames(flow.handle, cx);
+    let document = flow.active(cx);
+    let hidden = hidden_frames(&document, cx);
+    assert!(hidden > 0, "hidden until the place applies");
+    assert!(near_preview_top(&document, MATCH_LINE, cx));
+    draw_frames(flow.handle, cx);
+    assert_eq!(hidden_frames(&document, cx), hidden, "then shown");
+}
+
+#[gpui::test]
+fn a_mode_change_and_a_zoom_still_hide_the_panes(cx: &mut TestAppContext) {
+    // M1-17: a new width or line height wraps the lines differently.
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let document = flow.open_tab("long.md", ViewMode::Source, cx);
+    draw_frames(flow.handle, cx);
+    let hidden = hidden_frames(&document, cx);
+    document.update_in(
+        &mut VisualTestContext::from_window(flow.handle, cx),
+        |document, window, cx| document.set_mode(ViewMode::SplitVertical, window, cx),
+    );
+    draw_frames(flow.handle, cx);
+    let after_mode = hidden_frames(&document, cx);
+    assert!(after_mode > hidden, "mode change");
+
+    let zoom = cx.read(|cx| document.read(cx).zoom()).zoomed_in();
+    document.update(cx, |document, cx| document.set_zoom(zoom, cx));
+    draw_frames(flow.handle, cx);
+    assert!(hidden_frames(&document, cx) > after_mode, "zoom");
+}
+
+#[gpui::test]
+fn a_zoom_before_the_place_of_a_result_hides_the_panes(cx: &mut TestAppContext) {
+    // A zoom before the place of a result applies: the place needs the
+    // new line height, so the panes hide.
+    let long = long_text();
+    let files = files(&long);
+    let flow = open_with(&files, cx);
+    let document = flow.open_tab("long.md", ViewMode::SplitVertical, cx);
+    draw_frames(flow.handle, cx);
+    let hidden = hidden_frames(&document, cx);
+    let zoom = cx.read(|cx| document.read(cx).zoom()).zoomed_in();
+    let target = MatchTarget {
+        line: MATCH_LINE,
+        range: MATCH_RANGE,
+        query: FindQuery::new("needle"),
+    };
+    // No frame between the two.
+    document.update(cx, |document, cx| {
+        document.go_to_match(target, cx);
+        document.set_zoom(zoom, cx);
+    });
+    draw_frames(flow.handle, cx);
+    assert!(hidden_frames(&document, cx) > hidden);
+    let top = (MATCH_LINE - 1) as f64 - MATCH_CONTEXT_LINES;
+    assert_eq!(editor_top_row(&document, cx), top as usize);
 }

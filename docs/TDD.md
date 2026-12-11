@@ -1273,7 +1273,9 @@ started, not a newer one in the field). `WorkspaceView::open_at_match`:
   mode) or before it has the text, the selection waits in the tab view
   state (`pending_editor_view`), and the editor shows it when the mode
   changes.
-- Scroll: a `Place` after the next layout, as for a mode change. The
+- Scroll: a `Place` after the next layout, as for a mode change, but in a
+  tab that already shows the file the panes are not hidden until it
+  applies (§9.2, V1.0-09). The
   editor gets the match line with `MATCH_CONTEXT_LINES` (3) lines above it
   at the top; the preview gets the block that holds the match line at the
   top. Only the panes that show scroll. In a split mode with scroll sync
@@ -1621,6 +1623,16 @@ Implementation (M0, issue #27): `sprig-ui/src/document_view.rs`.
   the line of the other. The lines are read before the switch and set after
   the next layout (`Place`), because a new width wraps the lines
   differently.
+- Until a `Place` applies, the panes can be hidden (`hidden_until_placed`:
+  they get their layout but do not paint; the parent paints the
+  background). `Place::hide_panes` says if they are. Hidden: a mode
+  change, a zoom, a file that loads (a new tab, a reopened tab) and a
+  reload (F-5), because the width, the line height or the text changes,
+  so the first frame would show other text. Not hidden: a search result
+  in a tab that already shows the file (V1.0-09): the old view stays for
+  that frame, then the view moves to the match, with no empty frame. A
+  place that hides stays hidden if a result comes before it applies, and
+  a zoom before the place of a result hides the panes.
 - With scroll sync off, a hidden pane remembers its place (`Remembered`)
   and returns to it, unless the user scrolled the other pane after it was
   hidden: the pane scrolled last decides. Memory is per tab, and a new
