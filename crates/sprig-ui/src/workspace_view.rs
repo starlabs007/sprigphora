@@ -36,9 +36,9 @@ use crate::{
     actions::{
         AbortMerge, ActivateTab, AmendLastCommit, CloseAllTabs, CloseTab, Commit, CompareWithHead,
         CycleViewMode, DiscardChanges, Fetch, Find, FindAndReplace, FindNext, FindPrevious,
-        NewFile, NextRecentTab, NextTab, OpenFolder, OpenPaths, OpenSettings, PreviousRecentTab,
-        PreviousTab, Pull, Push, QuickOpen, RefreshPreview, ReopenClosedTab, ResetZoom, Save,
-        SaveAs, SearchWorkspace, ShowGitPanel, StageFile, SwapSplitSides, SwitchBranch,
+        NewFile, NextTab, OpenFolder, OpenPaths, OpenSettings, PreviousTab, Pull, Push, QuickOpen,
+        RefreshPreview, ReopenClosedTab, ResetZoom, Save, SaveAs, SearchWorkspace, ShowGitPanel,
+        StageFile, SwapSplitSides, SwitchBranch, SwitchTabBackward, SwitchTabForward,
         ToggleDiffLayout, ToggleFrameRate, ToggleScrollSync, ToggleSidebar, UnstageFile, ZoomIn,
         ZoomOut,
     },
@@ -334,8 +334,8 @@ impl WorkspaceView {
                 this.git.update(cx, |git, cx| git.refresh_all(cx));
             } else {
                 // The ⌃ release goes to the other window: end the ⌃Tab
-                // cycle now (POL-05).
-                this.end_recent_tab_cycle(cx);
+                // tab switch now (POL-05).
+                this.end_tab_switch(cx);
             }
         });
         let git = cx.new(GitStore::new);
@@ -2148,36 +2148,41 @@ impl WorkspaceView {
         self.tab_changed(true, cx);
     }
 
-    fn next_recent_tab(&mut self, _: &NextRecentTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.cycle_recent_tab(true, window, cx);
-    }
-
-    fn previous_recent_tab(
+    fn switch_tab_forward(
         &mut self,
-        _: &PreviousRecentTab,
+        _: &SwitchTabForward,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cycle_recent_tab(false, window, cx);
+        self.switch_tab(true, window, cx);
     }
 
-    /// ⌃Tab / ⌃⇧Tab (POL-05): one step in recent-tab order. While ⌃ is
-    /// held the cycle goes on; the ⌃ release ends it (see
+    fn switch_tab_backward(
+        &mut self,
+        _: &SwitchTabBackward,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.switch_tab(false, window, cx);
+    }
+
+    /// ⌃Tab / ⌃⇧Tab (POL-05): one step of a tab switch. While ⌃ is held
+    /// the switch goes on; the ⌃ release ends it (see
     /// [`Self::on_modifiers_changed`]). macOS reports ⌃ down before the
     /// Tab key; if ⌃ is not down now, the step is a tap and ends at once.
-    fn cycle_recent_tab(&mut self, back: bool, window: &Window, cx: &mut Context<Self>) {
+    fn switch_tab(&mut self, forward: bool, window: &Window, cx: &mut Context<Self>) {
         let held = window.modifiers().control;
         self.update_state(cx, |state| {
             if held {
-                state.cycle_recent(back);
+                state.switch_tab(forward);
             } else {
-                state.tap_recent(back);
+                state.tap_switch_tab(forward);
             }
         });
         self.tab_changed(true, cx);
     }
 
-    /// ⌃ released: the ⌃Tab cycle ends, and its tab becomes the most
+    /// ⌃ released: the tab switch ends, and its tab becomes the most
     /// recently used one (POL-05).
     fn on_modifiers_changed(
         &mut self,
@@ -2186,20 +2191,21 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if !event.modifiers.control {
-            self.end_recent_tab_cycle(cx);
+            self.end_tab_switch(cx);
         }
     }
 
-    /// End a running ⌃Tab cycle (POL-05). Nothing happens if none runs.
-    fn end_recent_tab_cycle(&mut self, cx: &mut Context<Self>) {
-        let cycling = self.state(cx).is_some_and(WorkspaceState::in_recent_cycle);
-        if cycling {
-            self.update_state(cx, WorkspaceState::end_recent_cycle);
+    /// End a running ⌃Tab tab switch (POL-05). Nothing happens if none
+    /// runs.
+    fn end_tab_switch(&mut self, cx: &mut Context<Self>) {
+        let switching = self.state(cx).is_some_and(WorkspaceState::in_tab_switch);
+        if switching {
+            self.update_state(cx, WorkspaceState::end_tab_switch);
         }
     }
 
     /// The tab bar indices of the tabs, most recently used first
-    /// (POL-05). During a ⌃Tab cycle, the order from before the cycle.
+    /// (POL-05). During a ⌃Tab switch, the order from before the switch.
     pub fn recent_tab_indices(&self, cx: &App) -> Vec<usize> {
         self.state(cx)
             .map(|state| {
@@ -3587,8 +3593,8 @@ impl Render for WorkspaceView {
                         .on_action(cx.listener(Self::close_all_tabs))
                         .on_action(cx.listener(Self::next_tab))
                         .on_action(cx.listener(Self::previous_tab))
-                        .on_action(cx.listener(Self::next_recent_tab))
-                        .on_action(cx.listener(Self::previous_recent_tab))
+                        .on_action(cx.listener(Self::switch_tab_forward))
+                        .on_action(cx.listener(Self::switch_tab_backward))
                         .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
                         .on_action(cx.listener(Self::activate_tab))
                 },

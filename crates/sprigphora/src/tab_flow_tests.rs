@@ -357,7 +357,7 @@ fn next_previous_and_numbered_tabs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn ctrl_tab_taps_switch_between_the_last_two_tabs(cx: &mut TestAppContext) {
+fn ctrl_tab_taps_swap_the_last_two_tabs(cx: &mut TestAppContext) {
     let flow = open(&[("a.md", "a\n"), ("b.md", "b\n"), ("c.md", "c\n")], cx);
     for name in ["a.md", "b.md", "c.md"] {
         flow.open_file(name, cx);
@@ -369,10 +369,10 @@ fn ctrl_tab_taps_switch_between_the_last_two_tabs(cx: &mut TestAppContext) {
     assert_eq!(flow.active_name(cx), "c.md");
     flow.keys("ctrl-tab", cx);
     assert_eq!(flow.active_name(cx), "b.md");
-    // A ⌃⇧Tab tap goes to the least recently used tab (#180 OQ-3).
+    // A ⌃⇧Tab tap goes to the tab on the left.
     flow.keys("ctrl-shift-tab", cx);
     assert_eq!(flow.active_name(cx), "a.md");
-    // Another activation counts as a use: ⌃Tab goes back to it.
+    // Another activation counts as a use: ⌃Tab goes back to a.
     flow.keys("cmd-3", cx);
     flow.keys("ctrl-tab", cx);
     assert_eq!(flow.active_name(cx), "a.md");
@@ -383,7 +383,7 @@ fn ctrl_tab_taps_switch_between_the_last_two_tabs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn ctrl_tab_with_ctrl_held_goes_further_back(cx: &mut TestAppContext) {
+fn ctrl_tab_with_ctrl_held_goes_to_the_last_used_tab_then_right(cx: &mut TestAppContext) {
     let flow = open(
         &[
             ("a.md", "a\n"),
@@ -396,35 +396,30 @@ fn ctrl_tab_with_ctrl_held_goes_further_back(cx: &mut TestAppContext) {
     for name in ["a.md", "b.md", "c.md", "d.md"] {
         flow.open_file(name, cx);
     }
+    // Start on b; the last used tab is d.
+    flow.keys("cmd-2", cx);
     let mut visual = flow.visual(cx);
-    // Recent order: d, c, b, a. Hold ⌃, Tab three times: a.
     visual.simulate_modifiers_change(Modifiers::control());
-    for (_, expected) in (0..3).zip(["c.md", "b.md", "a.md"]) {
+    // First Tab: the last used tab. Then right, with wrap.
+    for expected in ["d.md", "a.md", "b.md", "c.md"] {
         flow.keys("ctrl-tab", cx);
         assert_eq!(flow.active_name(cx), expected);
     }
-    // ⌃⇧Tab goes one step back toward newer tabs; ⌃Tab wraps around.
+    // ⌃⇧Tab goes left in the same switch.
     flow.keys("ctrl-shift-tab", cx);
     assert_eq!(flow.active_name(cx), "b.md");
-    flow.keys("ctrl-tab", cx);
-    flow.keys("ctrl-tab", cx);
-    assert_eq!(
-        flow.active_name(cx),
-        "d.md",
-        "after the oldest comes the newest"
-    );
-    flow.keys("ctrl-tab", cx);
-    assert_eq!(flow.active_name(cx), "c.md");
-    // ⌃ up: c is the most recent tab, d the last used. A tap goes to d.
+    flow.keys("ctrl-shift-tab", cx);
+    assert_eq!(flow.active_name(cx), "a.md");
+    // ⌃ up: a is the most recent tab, b (the start) the last used.
     visual.simulate_modifiers_change(Modifiers::none());
     flow.keys("ctrl-tab", cx);
-    assert_eq!(flow.active_name(cx), "d.md");
+    assert_eq!(flow.active_name(cx), "b.md");
     flow.keys("ctrl-tab", cx);
-    assert_eq!(flow.active_name(cx), "c.md");
+    assert_eq!(flow.active_name(cx), "a.md");
 }
 
 #[gpui::test]
-fn closing_a_tab_during_a_ctrl_tab_cycle_ends_the_cycle(cx: &mut TestAppContext) {
+fn closing_a_tab_during_a_ctrl_tab_switch_ends_the_switch(cx: &mut TestAppContext) {
     let flow = open(&[("a.md", "a\n"), ("b.md", "b\n"), ("c.md", "c\n")], cx);
     for name in ["a.md", "b.md", "c.md"] {
         flow.open_file(name, cx);
@@ -433,7 +428,7 @@ fn closing_a_tab_during_a_ctrl_tab_cycle_ends_the_cycle(cx: &mut TestAppContext)
     visual.simulate_modifiers_change(Modifiers::control());
     flow.keys("ctrl-tab", cx);
     assert_eq!(flow.active_name(cx), "b.md");
-    // ⌘W closes b: the cycle ends with b first, then b leaves the order.
+    // ⌘W closes b: the switch ends with b first, then b leaves the order.
     // c (on its right) becomes active and most recent.
     flow.keys("cmd-w", cx);
     assert_eq!(flow.tabs(cx), ["a.md", "c.md"]);
@@ -448,15 +443,17 @@ fn closing_a_tab_during_a_ctrl_tab_cycle_ends_the_cycle(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn the_ctrl_release_ends_the_cycle_with_the_focus_in_quick_open(cx: &mut TestAppContext) {
+fn the_ctrl_release_ends_the_switch_with_the_focus_in_quick_open(cx: &mut TestAppContext) {
     let flow = open(&[("a.md", "a\n"), ("b.md", "b\n"), ("c.md", "c\n")], cx);
     for name in ["a.md", "b.md", "c.md"] {
         flow.open_file(name, cx);
     }
     let mut visual = flow.visual(cx);
     visual.simulate_modifiers_change(Modifiers::control());
-    flow.keys("ctrl-tab", cx);
-    flow.keys("ctrl-tab", cx);
+    // Last used tab (b), then right: c, then a (wrap).
+    for _ in 0..3 {
+        flow.keys("ctrl-tab", cx);
+    }
     assert_eq!(flow.active_name(cx), "a.md");
     flow.keys("cmd-p", cx);
     assert!(cx.read(|cx| flow.view.read(cx).quick_open_panel().is_some()));
@@ -469,7 +466,7 @@ fn the_ctrl_release_ends_the_cycle_with_the_focus_in_quick_open(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn ctrl_tab_cycle_ends_when_the_window_is_not_active(cx: &mut TestAppContext) {
+fn ctrl_tab_switch_ends_when_the_window_is_not_active(cx: &mut TestAppContext) {
     let flow = open(&[("a.md", "a\n"), ("b.md", "b\n"), ("c.md", "c\n")], cx);
     for name in ["a.md", "b.md", "c.md"] {
         flow.open_file(name, cx);
@@ -482,10 +479,12 @@ fn ctrl_tab_cycle_ends_when_the_window_is_not_active(cx: &mut TestAppContext) {
     flow.draw(cx);
     let mut visual = flow.visual(cx);
     visual.simulate_modifiers_change(Modifiers::control());
-    flow.keys("ctrl-tab", cx);
-    flow.keys("ctrl-tab", cx);
+    // Last used tab (b), then right: c, then a (wrap).
+    for _ in 0..3 {
+        flow.keys("ctrl-tab", cx);
+    }
     assert_eq!(flow.active_name(cx), "a.md");
-    // The ⌃ release goes to another window: the cycle ends here anyway.
+    // The ⌃ release goes to another window: the switch ends here anyway.
     visual.deactivate_window();
     cx.run_until_parked();
     let recent = cx.read(|cx| flow.view.read(cx).recent_tab_indices(cx));

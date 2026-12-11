@@ -875,16 +875,19 @@ Tabs (T-1, T-2; M1-02, issue #47):
   after the active tab; a file that a tab shows only activates that tab.
   Closing the active tab activates the tab on its right, else on its left.
   ⌘9 (`MAX_TAB_NUMBER`) goes to the last tab. ⌘⇧] / ⌘⇧[ go in bar order.
-  ⌃Tab / ⌃⇧Tab (POL-05, issue #180) go in recent-tab order: `recent`
-  holds all tab ids, most recently used first; each activation moves its
-  tab to the front. `cycle_recent` steps through `recent` (with wrap)
-  without changing it; `end_recent_cycle` moves the shown tab to the
-  front. `WorkspaceView` ends the cycle when ⌃ is released
-  (`on_modifiers_changed` on the root) and when the window stops being
-  active; a ⌃Tab with ⌃ not down (`window.modifiers()`) is a tap and ends
-  at once. Another activation or a close during a cycle ends it first.
-  Session restore does not keep the order: `reset_recent` puts the active
-  tab first, then bar order. `ClosedTabs` is the ⌘⇧T
+  ⌃Tab / ⌃⇧Tab (POL-05, issue #180): `recent` holds all tab ids, most
+  recently used first; each activation moves its tab to the front.
+  `switch_tab` is one step of a tab switch: the first ⌃Tab step goes to
+  `recent[1]` (the last used tab), each later ⌃Tab step to the tab on the
+  right, each ⌃⇧Tab step to the tab on the left (with wrap). The steps do
+  not change `recent`; `end_tab_switch` moves the shown tab to the front,
+  so the start tab is then the last used one. `WorkspaceView` ends the
+  switch when ⌃ is released (`on_modifiers_changed` on the root) and when
+  the window stops being active. A ⌃Tab with ⌃ not down
+  (`window.modifiers()`) is a tap: `tap_switch_tab` ends an open switch
+  (a missed release), takes one step and ends. Another activation or a
+  close during a switch ends it first. Session restore does not keep the
+  order: `reset_recent` puts the active tab first, then bar order. `ClosedTabs` is the ⌘⇧T
   stack, at most `MAX_CLOSED_TABS` (10) per window. `tab_details` gives the
   fewest last folder names that tell tabs with the same file name apart.
 - `WorkspaceView` keeps one `DocumentView` per `TabId`, so mode, split
