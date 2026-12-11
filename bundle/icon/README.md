@@ -12,8 +12,8 @@
   (#92). `Assets/foreground.svg` is a copy of `appicon-foreground.svg`
   (Icon Composer keeps its own copy). `icon.json` has the background
   gradient (`#FFFFFF` to `#E9F4E6`, as `appicon-fullbleed.svg`), the logo
-  as one glass layer with no translucency (translucency lets the
-  background show through and makes the green pale), a lighter green logo (`#7CC180`) for the dark look
+  as one layer with no glass and a neutral shadow (on macOS 26 a glass
+  layer makes the logo look embossed and its green lighter), a lighter green logo (`#7CC180`) for the dark look
   and a white logo for the tinted look (macOS colors it). Open it in Icon
   Composer (in Xcode ▸ Open Developer Tool) to change it.
 - `Sprigphora.iconset/`: the 10 PNG sizes made from `appicon-legacy.svg`.

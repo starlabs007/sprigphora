@@ -33,7 +33,7 @@
               }
             }
           ],
-          "glass": true,
+          "glass": false,
           "image-name": "foreground.svg",
           "name": "foreground"
         }
