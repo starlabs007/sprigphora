@@ -158,7 +158,7 @@ mod tests {
     use super::*;
     use crate::{
         Appearance, BYTES_PER_MB, DEFAULT_EDITOR_FONT_SIZE, DiffLayout, ModeSwitch, NewFileMode,
-        OpenFileMode, OpenOutsideWorkspace,
+        OpenFileMode, OpenOutsideWorkspace, WordCountItem,
     };
 
     fn invalid_at(text: &str) -> (usize, usize, String) {
@@ -215,6 +215,23 @@ mod tests {
         let loaded = parse(r#"{ "ui": { "show_fps": true } }"#).unwrap().settings;
         assert!(loaded.ui.show_fps);
         assert_eq!(loaded.ui.mode_switch, Settings::default().ui.mode_switch);
+    }
+
+    #[test]
+    fn status_bar_items_load_with_no_warning() {
+        let defaults = Settings::default().ui;
+        assert!(defaults.show_zoom);
+        assert!(defaults.show_word_count);
+        assert_eq!(defaults.word_count_item, WordCountItem::Words);
+        let loaded = parse(
+            r#"{ "ui": { "show_zoom": false, "show_word_count": false, "word_count_item": "size" } }"#,
+        )
+        .unwrap();
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert!(!loaded.settings.ui.show_zoom);
+        assert!(!loaded.settings.ui.show_word_count);
+        assert_eq!(loaded.settings.ui.word_count_item, WordCountItem::Size);
+        assert!(parse(r#"{ "ui": { "word_count_item": "lines" } }"#).is_err());
     }
 
     #[test]

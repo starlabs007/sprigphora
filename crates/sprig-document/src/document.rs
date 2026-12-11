@@ -9,7 +9,7 @@ use ropey::Rope;
 
 use crate::{
     disk::{DiskCheck, DiskState, check_disk, write_atomic},
-    format::{ByteFormat, Decoded, ReadOnlyReason, decode, encode, is_binary},
+    format::{BOM, ByteFormat, Decoded, LineEnding, ReadOnlyReason, decode, encode, is_binary},
 };
 
 /// One open document: the latest text snapshot and how to write it back.
@@ -120,6 +120,31 @@ impl Document {
         );
         self.text = text;
         self.version += 1;
+    }
+
+    /// The size in bytes of the file that a save of the latest snapshot
+    /// writes: the same as `encode(text, format).len()`, with no copy of the
+    /// text (POL-06). A read-only file never changes: its size on disk,
+    /// which also holds for a file that is not UTF-8 (F-10). The line
+    /// count is O(n) only for CRLF files; the caller keeps the value per
+    /// [`Document::version`].
+    pub fn encoded_len(&self) -> u64 {
+        if self.read_only.is_some()
+            && let Some(disk) = &self.disk
+        {
+            return disk.len;
+        }
+        let bom = if self.format.bom { BOM.len() } else { 0 };
+        // Each "\n" is one byte more in a CRLF file.
+        let crlf_extra = match self.format.line_ending {
+            LineEnding::CrLf => self
+                .text
+                .chunks()
+                .map(|chunk| chunk.bytes().filter(|&byte| byte == b'\n').count())
+                .sum(),
+            LineEnding::Lf | LineEnding::Mixed => 0,
+        };
+        (bom + self.text.len() + crlf_extra) as u64
     }
 
     /// The text is not the text of the last load or save. An undo back to
@@ -269,6 +294,20 @@ mod tests {
         match job.run().unwrap() {
             SaveOutcome::Saved(saved) => saved,
             SaveOutcome::ChangedOnDisk(_) => panic!("the file changed on disk"),
+        }
+    }
+
+    #[test]
+    fn encoded_len_is_the_length_of_the_encoded_text() {
+        for bytes in [
+            &b""[..],
+            b"# Hi\n\ntext",
+            b"\xEF\xBB\xBF# Hi\r\n\r\ntext\r\n",
+            "\u{e9}t\u{e9}\r\n".as_bytes(),
+        ] {
+            let decoded = decode(bytes);
+            let doc = Document::new(None, Rope::from(decoded.text), decoded.format, None, None);
+            assert_eq!(doc.encoded_len(), bytes.len() as u64, "{bytes:?}");
         }
     }
 

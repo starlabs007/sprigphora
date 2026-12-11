@@ -245,6 +245,9 @@ fn each_target_shows_its_two_versions(cx: &mut TestAppContext) {
         );
         assert!(view.status_values(cx).diff);
     });
+    // "Diff" is the one mode-like item left (POL-06 OQ-4).
+    assert!(flow.bounds("status-diff", cx).is_some());
+    assert!(flow.bounds("word-count", cx).is_none());
 }
 
 #[gpui::test]

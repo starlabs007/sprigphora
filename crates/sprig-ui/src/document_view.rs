@@ -9,6 +9,7 @@
 //! Save button.
 
 use std::{
+    cell::Cell,
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -157,7 +158,8 @@ impl ViewMode {
         self != ViewMode::Source
     }
 
-    /// The name of the mode in the status bar.
+    /// The name of the mode: the tooltip or label of the title bar mode
+    /// switch.
     pub fn label(self) -> &'static str {
         match self {
             ViewMode::Read => strings::VIEW_MODE_READ,
@@ -465,6 +467,11 @@ pub struct DocumentView {
     /// The load skipped the preview parse (#74), and the first parse has
     /// not ended: the word count is not known yet (#133).
     first_parse_pending: bool,
+    /// The file size of the status bar and the versions it is for:
+    /// [`Self::version`] (+1 on each load) and [`Document::version`] (+1 on
+    /// each edit, also in a file with no parse). A CRLF file needs a pass
+    /// over the text, so it runs once per edit, not on each frame (POL-06).
+    file_size: Cell<Option<((u64, u64), u64)>>,
     load_task: Option<Task<()>>,
     /// When the running load started (executor clock). After
     /// [`LOADING_INDICATOR_DELAY`], the pane, the tab and the status bar
@@ -613,6 +620,7 @@ impl DocumentView {
             horizontal: SplitLayout::HORIZONTAL,
             pending_doc: None,
             first_parse_pending: false,
+            file_size: Cell::new(None),
             load_task: None,
             loading_since: None,
             loading_path: None,
@@ -804,6 +812,21 @@ impl DocumentView {
             Some(doc) => doc.word_count,
             None => self.preview.read(cx).document().word_count,
         })
+    }
+
+    /// The size in bytes of the file as a save writes it now, once a
+    /// document is loaded (POL-06 OQ-3): it changes as the user types.
+    pub fn file_size(&self) -> Option<u64> {
+        let document = self.document.as_ref()?;
+        let versions = (self.version, document.version());
+        if let Some((cached, size)) = self.file_size.get()
+            && cached == versions
+        {
+            return Some(size);
+        }
+        let size = document.encoded_len();
+        self.file_size.set(Some((versions, size)));
+        Some(size)
     }
 
     /// The size of the text in bytes, once a document is loaded.
@@ -1798,6 +1821,9 @@ impl DocumentView {
                 .unwrap_or_default(),
         );
         self.document = loaded.document;
+        // A new document starts at version 0 again, and `self.version` can
+        // be the one of the load: a size read during the load would stay.
+        self.file_size.set(None);
         self.kind = FileKind::of(&loaded.path);
         self.binary = loaded.binary.then_some(loaded.path);
         self.preview_stale = false;
@@ -1861,6 +1887,7 @@ impl DocumentView {
         self.leave_save();
         self.preview_stale = false;
         self.document = Some(Document::untitled());
+        self.file_size.set(None);
         self.kind = FileKind::Markdown;
         self.binary = None;
         let path = self.parse_path();

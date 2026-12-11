@@ -581,6 +581,52 @@ pub fn word_count(words: usize) -> String {
     }
 }
 
+/// Bytes in one KB of the status bar file size. Binary units, as the
+/// `large_files` settings use for MB ([`sprig_settings::BYTES_PER_MB`]).
+pub const BYTES_PER_KB: u64 = 1024;
+
+/// Decimals of a file size in KB or MB ("12.4 KB").
+const FILE_SIZE_DECIMALS: u32 = 1;
+
+/// Status bar: the size of the file (POL-06): "980 B", "12.4 KB",
+/// "3.1 MB", with digit groups as the word count has. MB is the largest
+/// unit: a 1.2 GB file shows "1,234.1 MB", as the `large_files` settings
+/// count in MB.
+pub fn file_size(bytes: u64) -> String {
+    let scale = 10_u64.pow(FILE_SIZE_DECIMALS);
+    // In tenths of the unit, rounded. A size that rounds up to 1,024 KB
+    // shows in MB.
+    let in_unit = |unit: u64| (bytes * scale + unit / 2) / unit;
+    let (value, unit) = if bytes < BYTES_PER_KB {
+        return format!("{} B", group_digits(bytes as usize));
+    } else if in_unit(BYTES_PER_KB) < sprig_settings::BYTES_PER_MB / BYTES_PER_KB * scale {
+        (in_unit(BYTES_PER_KB), "KB")
+    } else {
+        (in_unit(sprig_settings::BYTES_PER_MB), "MB")
+    };
+    format!(
+        "{}.{} {unit}",
+        group_digits((value / scale) as usize),
+        value % scale
+    )
+}
+
+/// The tooltip of the word count: what a click shows.
+pub const STATUS_WORD_COUNT_TOOLTIP: &str = "Click to show the file size";
+/// The tooltip of the file size of a Markdown file: what a click shows.
+pub const STATUS_FILE_SIZE_TOOLTIP: &str = "Click to show the word count";
+/// The tooltip of the file size of a file that is not Markdown: it has no
+/// word count, so a click does nothing (POL-06 OQ-5).
+pub const STATUS_FILE_SIZE_ONLY_TOOLTIP: &str = "File size";
+
+/// Status bar: the zoom of the window (E-12, POL-06), "110%".
+pub fn zoom_percent(percent: u16) -> String {
+    format!("{percent}%")
+}
+
+/// The tooltip of the zoom in the status bar: a click resets it (⌘0).
+pub const STATUS_ZOOM_TOOLTIP: &str = "Zoom. Click to reset to 100% (⌘0)";
+
 /// Digits in one group of a big number (English number format).
 const DIGIT_GROUP_SIZE: usize = 3;
 
@@ -1184,6 +1230,23 @@ mod tests {
             diff_too_large(20),
             "This file is larger than 20 MB: no diff."
         );
+    }
+
+    #[test]
+    fn file_size_units() {
+        assert_eq!(file_size(0), "0 B");
+        assert_eq!(file_size(980), "980 B");
+        assert_eq!(file_size(1_023), "1,023 B");
+        assert_eq!(file_size(1_024), "1.0 KB");
+        assert_eq!(file_size(12_698), "12.4 KB");
+        assert_eq!(file_size(1_048_575), "1.0 MB");
+        assert_eq!(file_size(3_250_586), "3.1 MB");
+        assert_eq!(file_size(1_294_073_446), "1,234.1 MB");
+    }
+
+    #[test]
+    fn zoom_percent_text() {
+        assert_eq!(zoom_percent(110), "110%");
     }
 
     #[test]

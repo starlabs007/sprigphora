@@ -922,6 +922,22 @@ Tabs (T-1, T-2; M1-02, issue #47):
   opens another tab) gives the focus to the active tab, so keys still work.
 - Word count (status bar): `MdDoc::word_count`, made with each parse on the
   background executor. Code blocks, HTML and front matter do not count.
+- File size (status bar, POL-06): `Document::encoded_len`, the size of the
+  file that a save of the text now writes (BOM and CRLF included); a
+  read-only file shows its size on disk. `DocumentView::file_size` keeps it
+  per text version, so a CRLF file is not counted on each frame. It changes
+  with each edit. Text: "980 B", "12.4 KB", "3.1 MB" (`strings::file_size`,
+  1 KB = `BYTES_PER_KB` = 1024 bytes, MB as `large_files`).
+- Status bar items (POL-06): left: branch, sync, cursor, the word count /
+  file size item, notices; right: Idle, session and settings notices, zoom,
+  language, line ending, encoding, frame rate. No view mode item (the title
+  bar shows the mode); a diff tab shows "Diff". The word count / file size
+  item of a Markdown file shows what the window chose
+  (`WorkspaceView::word_count_item`, start value `ui.word_count_item`); a
+  click shows the other, in that window only, and is not written to
+  `settings.json` (F-11). A file that is not Markdown has no word count: the
+  item shows its size and a click does nothing. The zoom item shows when the
+  zoom of the window is not 100 %; a click resets it (as ⌘0).
 
 ### 8.2 Watcher
 
@@ -2887,6 +2903,9 @@ pub struct TokenStyle {
   | `ui.font_family`, `ui.font_size` | `"system"` (the macOS system font), 13 |
   | `ui.mode_switch` | `"icons"` (`"icons"`: the mode name is in the tooltip; `"icons_and_labels"`). Title bar mode switch, §9.3. |
   | `ui.show_fps` | `false`. The frame rate counter in the status bar (§11.3, #140). The start value of each window; View ▸ Show Frame Rate turns it on or off in one window, and a change of the setting applies to all windows. |
+  | `ui.show_zoom` | `true`. The zoom item of the status bar, when the zoom is not 100 % (E-12, POL-06). A change applies to all windows. |
+  | `ui.show_word_count` | `true`. The word count / file size item of the status bar (POL-06). A change applies to all windows. |
+  | `ui.word_count_item` | `"words"` (`"size"`). What the word count / file size item of a Markdown file shows in a new window. A click changes it in one window only (not written, F-11); a change of the setting applies to all windows. |
   | `view.open_file_mode` | `"read"` (`"split_vertical"`, `"split_horizontal"`, `"source"`). Mode of a Markdown file that opens in a new tab (PRD §7.4, #58 Q2). F-3 files and large files open in Source mode. Was `view.default_mode` before #172; the old key is not read (unknown-key warning). |
   | `view.new_file_mode` | `"split_vertical"` (`"split_horizontal"`, `"source"`). Mode of a new untitled file (⌘N, #172). No `"read"`: a new file must show the editor, so `"read"` is a bad value (K-2). |
   | `editor.font_family`, `editor.font_size` | `"system"` (the macOS system monospaced font, SF Mono; #173), 14 |
