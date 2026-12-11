@@ -34,6 +34,11 @@ pub(super) struct MarkStyles {
 }
 
 impl MarkStyles {
+    /// The style of the current match.
+    pub(super) fn current(&self) -> HighlightStyle {
+        self.current
+    }
+
     /// Styles from the theme `warning` color (as in the editor) and the
     /// theme `background` color. The current match has a solid fill, and
     /// its text has the background color so it stays easy to read (#81:

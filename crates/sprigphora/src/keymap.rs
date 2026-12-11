@@ -3,7 +3,10 @@
 //! The menu bar shows these keys next to its items. User key bindings in a
 //! JSON file are K-4 (v1.1).
 
-use gpui_kit::{App, KeyBinding};
+use gpui_kit::{
+    App, KeyBinding,
+    component::input::{Copy, SelectAll},
+};
 
 use sprig_ui::{
     MAX_HEADING_LEVEL, MAX_TAB_NUMBER,
@@ -93,6 +96,10 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("space", ScrollPageDown, Some(preview::KEY_CONTEXT)),
         KeyBinding::new("up", ScrollLineUp, Some(preview::KEY_CONTEXT)),
         KeyBinding::new("down", ScrollLineDown, Some(preview::KEY_CONTEXT)),
+        // Copy and select the preview text (#166, E-14). The same actions
+        // as a text field, so Edit ▸ Copy and Edit ▸ Select All work too.
+        KeyBinding::new("cmd-c", Copy, Some(preview::KEY_CONTEXT)),
+        KeyBinding::new("cmd-a", SelectAll, Some(preview::KEY_CONTEXT)),
         // Quick Open (T-6). ⏎ is the field's own enter event.
         KeyBinding::new("cmd-p", QuickOpen, None),
         KeyBinding::new("escape", CloseQuickOpen, Some(quick_open::KEY_CONTEXT)),
