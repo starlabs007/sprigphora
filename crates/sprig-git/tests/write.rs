@@ -9,8 +9,10 @@ use std::{
     time::SystemTime,
 };
 
-use common::{Sandbox, TestRepo};
-use sprig_git::{BranchKind, Change, EntryKind, GitBackend, GitError, Head, Refusal, StatusEntry};
+use common::{Sandbox, TEST_EMAIL, TestRepo, git_exe};
+use sprig_git::{
+    BranchKind, Change, EntryKind, GitBackend, GitError, GitVersion, Head, Refusal, StatusEntry,
+};
 
 fn ordinary(path: &str, index: Change, worktree: Change) -> StatusEntry {
     StatusEntry {
@@ -528,5 +530,90 @@ fn the_last_message_is_utf8_whatever_the_log_config_says() {
     assert_eq!(
         git.last_commit_message(&repo.id()).unwrap().as_deref(),
         Some("Café\n")
+    );
+}
+
+/// The first git that signs commits with an SSH key (`gpg.format ssh`).
+const SSH_SIGNING_VERSION: GitVersion = GitVersion {
+    major: 2,
+    minor: 34,
+    patch: 0,
+};
+
+/// The name of the signing key file in the sandbox home.
+const SIGNING_KEY: &str = "signing-key";
+
+/// The text of a good SSH signature in `git log --show-signature`.
+const GOOD_SIGNATURE: &str = "Good \"git\" signature";
+
+/// An SSH key with no passphrase in the sandbox home: its private key
+/// path, and its public key line. `None` (with a message) if there is no
+/// `ssh-keygen`.
+fn ssh_signing_key(sandbox: &Sandbox) -> Option<(PathBuf, String)> {
+    let key = sandbox.home().join(SIGNING_KEY);
+    let made = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+        .arg(&key)
+        .status()
+        .is_ok_and(|status| status.success());
+    if !made {
+        println!("skipped: no ssh-keygen to make a signing key");
+        return None;
+    }
+    let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+    Some((key, public.trim().to_owned()))
+}
+
+/// Smoke 10.10 (#164): a commit in a repository that signs commits (an SSH
+/// key) is signed, and `git log --show-signature` shows a good signature.
+/// A signing key that does not exist gives git's signing error, and no
+/// commit. On a git with no SSH signing (before 2.34) the test is skipped.
+#[test]
+fn a_signed_commit_is_good_and_a_bad_key_gives_the_signing_error() {
+    let version = git_exe().version;
+    if version < SSH_SIGNING_VERSION {
+        println!("skipped: git {version} cannot sign with an SSH key");
+        return;
+    }
+    let sandbox = Sandbox::new();
+    let Some((key, public)) = ssh_signing_key(&sandbox) else {
+        return;
+    };
+    let repo = sandbox.init("w");
+    let signers = sandbox.home().join("allowed-signers");
+    // The committer must be the principal of the key, or git reports "No
+    // principal matched" in place of a good signature.
+    std::fs::write(&signers, format!("{TEST_EMAIL} {public}\n")).unwrap();
+    repo.git(["config", "commit.gpgSign", "true"]);
+    repo.git(["config", "gpg.format", "ssh"]);
+    repo.git(["config", "user.signingKey", key.to_str().unwrap()]);
+    repo.git([
+        "config",
+        "gpg.ssh.allowedSignersFile",
+        signers.to_str().unwrap(),
+    ]);
+    let git = sandbox.backend();
+
+    repo.write("a.md", "a\n");
+    git.stage(&repo.id(), &paths(&["a.md"])).unwrap();
+    git.commit(&repo.id(), "Signed\n", false).unwrap();
+    let log = repo.git(["log", "--show-signature", "-1"]);
+    assert!(log.contains(GOOD_SIGNATURE), "{log}");
+
+    let missing = sandbox.home().join("no-such-key");
+    repo.git(["config", "user.signingKey", missing.to_str().unwrap()]);
+    repo.write("b.md", "b\n");
+    git.stage(&repo.id(), &paths(&["b.md"])).unwrap();
+    match git.commit(&repo.id(), "Not signed\n", false) {
+        Err(GitError::Failed { stderr, .. }) => {
+            assert!(!stderr.is_empty(), "git's signing error");
+        }
+        other => panic!("expected the signing error: {other:?}"),
+    }
+    assert_eq!(repo.git(["rev-list", "--count", "HEAD"]).trim(), "1");
+    assert_eq!(
+        entries(&git, &repo),
+        [ordinary("b.md", Change::Added, Change::Unmodified)],
+        "the file stays staged"
     );
 }

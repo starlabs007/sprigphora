@@ -65,6 +65,7 @@ use crate::{
     layout,
     quick_open::FileIndexModel,
     strings,
+    tooltips::text_tooltip,
 };
 
 /// The key context of the panel.
@@ -95,6 +96,15 @@ pub const ROW_CHARS_BEFORE_MATCH: usize = 24;
 
 /// The mark before a line text that was cut at its start.
 const CUT_MARK: &str = "…";
+
+/// The end of the id of the `div` around a button that has its tooltip
+/// (#164): the button keeps its own id.
+const WRAPPER_SUFFIX: &str = "-wrapper";
+
+/// The id of the `div` around the button `id` (see [`WRAPPER_SUFFIX`]).
+fn wrapper_id(id: &str) -> gpui::ElementId {
+    gpui::ElementId::Name(format!("{id}{WRAPPER_SUFFIX}").into())
+}
 
 /// The dirty tabs of the window: their text by path relative to the
 /// workspace root, `"\n"` line endings (a document snapshot).
@@ -1123,16 +1133,20 @@ impl SearchPanel {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let on = self.option(option);
-        div().debug_selector(move || id.into()).child(
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .icon(icon)
-                .selected(on)
-                .tooltip(tooltip)
-                .accessibility_label(tooltip)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_option(option, !on, cx))),
-        )
+        // The tooltip is on the wrapper, so a test can find it (#164).
+        div()
+            .id(wrapper_id(id))
+            .debug_selector(move || id.into())
+            .tooltip(text_tooltip(tooltip))
+            .child(
+                Button::new(id)
+                    .ghost()
+                    .xsmall()
+                    .icon(icon)
+                    .selected(on)
+                    .accessibility_label(tooltip)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_option(option, !on, cx))),
+            )
     }
 
     fn render_fields(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1185,18 +1199,21 @@ impl SearchPanel {
                             ),
                     )
                     .child(
-                        div().debug_selector(|| "search-filters".into()).child(
-                            Button::new("search-filters")
-                                .ghost()
-                                .xsmall()
-                                .icon(icons::SEARCH_FILTERS)
-                                .selected(filters_shown)
-                                .tooltip(strings::SEARCH_TOGGLE_FILTERS)
-                                .accessibility_label(strings::SEARCH_TOGGLE_FILTERS)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_filters_shown(!filters_shown, cx)
-                                })),
-                        ),
+                        div()
+                            .id(wrapper_id("search-filters"))
+                            .debug_selector(|| "search-filters".into())
+                            .tooltip(text_tooltip(strings::SEARCH_TOGGLE_FILTERS))
+                            .child(
+                                Button::new("search-filters")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(icons::SEARCH_FILTERS)
+                                    .selected(filters_shown)
+                                    .accessibility_label(strings::SEARCH_TOGGLE_FILTERS)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_filters_shown(!filters_shown, cx)
+                                    })),
+                            ),
                     ),
             )
             .when(filters_shown, |this| {

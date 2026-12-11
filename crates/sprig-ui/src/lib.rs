@@ -37,6 +37,7 @@ mod session;
 pub mod settings;
 pub mod strings;
 pub mod theme;
+pub mod tooltips;
 pub mod watch;
 mod workspace_view;
 pub mod zoom;

@@ -390,6 +390,29 @@ fn compare_with_head_opens_the_diff_of_the_active_file(cx: &mut TestAppContext) 
     );
 }
 
+/// Smoke 9.24 (#164): View ▸ Toggle Diff Layout is enabled in a diff tab
+/// and disabled in a document tab.
+#[gpui::test]
+fn toggle_diff_layout_is_enabled_only_in_a_diff_tab(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let available = |flow: &Flow, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            flow.handle
+                .update(cx, |_, window, cx| {
+                    window.is_action_available(&ToggleDiffLayout, cx)
+                })
+                .unwrap()
+        })
+    };
+    let path = flow.file();
+    flow.view
+        .update(cx, |view, cx| view.open_file(path, None, cx));
+    draw_all(cx);
+    assert!(!available(&flow, cx), "a document tab");
+    flow.open_diff(DiffTarget::HeadToWorkingTree, cx);
+    assert!(available(&flow, cx), "a diff tab");
+}
+
 #[gpui::test]
 fn quit_and_start_restore_the_diff_tabs(cx: &mut TestAppContext) {
     let flow = open(cx);

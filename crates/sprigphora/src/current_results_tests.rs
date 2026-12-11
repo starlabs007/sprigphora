@@ -4,11 +4,15 @@
 //! hidden panel does no work until it shows. The app writes nothing (F-11);
 //! the tests change files on disk as another app would.
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, process::Command};
 
 use gpui::{TestAppContext, VisualTestContext};
 use sprig_search::{MAX_SEARCH_MATCHES, SearchSummary};
-use sprig_ui::{SearchStatus, ViewMode, search_panel::SEARCH_DEBOUNCE, strings};
+use sprig_ui::{
+    SearchStatus, ViewMode,
+    search_panel::{SEARCH_DEBOUNCE, SEARCH_RESULTS_INTERVAL},
+    strings,
+};
 use sprig_workspace::FsEvent;
 
 use crate::search_flow_tests::{FILES, Flow, disk_of, open_with};
@@ -253,4 +257,124 @@ fn past_the_match_limit_the_update_is_a_full_search(cx: &mut TestAppContext) {
     assert!(!done.limit_reached);
     assert_eq!(flow.results(cx), alpha_results());
     assert_eq!(flow.searches(cx), searches + 3, "a full search, no update");
+}
+
+/// The files of the checkout test: enough that the checkout happens while
+/// the search runs.
+const CHECKOUT_FILES: usize = 120;
+/// On the branch `other`, the files before this one have no match...
+const CHANGED_ON_OTHER: usize = 40;
+/// ...and the files from [`CHANGED_ON_OTHER`] to this one are gone.
+const REMOVED_ON_OTHER: usize = 50;
+
+/// The fixed author and config of the test git commands: no user or
+/// system config (no signing, no hooks), the same branch name on each git.
+const GIT_ENV: &[(&str, &str)] = &[
+    ("GIT_AUTHOR_NAME", "Test"),
+    ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
+    ("GIT_COMMITTER_NAME", "Test"),
+    ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+];
+const GIT_CONFIG: &[&str] = &[
+    "-c",
+    "init.defaultBranch=main",
+    "-c",
+    "commit.gpgSign=false",
+    "-c",
+    "core.hooksPath=",
+];
+
+fn git(root: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .current_dir(root)
+        .envs(GIT_ENV.iter().copied())
+        .args(GIT_CONFIG)
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn checkout_file(ix: usize) -> String {
+    format!("f{ix:03}.md")
+}
+
+/// Smoke 8.10 (#164): `git checkout` of another branch while a search
+/// runs. The watch batch of the checkout comes; the search ends with no
+/// error, and its results are those of the files of the new branch.
+#[gpui::test]
+fn a_git_checkout_during_a_search_ends_with_the_new_branch(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..CHECKOUT_FILES).map(checkout_file).collect();
+    let texts: Vec<String> = (0..CHECKOUT_FILES)
+        .map(|ix| format!("alpha {ix}\n"))
+        .collect();
+    let files: Vec<(&str, &str)> = names
+        .iter()
+        .zip(&texts)
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let flow = open_with(&files, cx);
+    let root = flow.root.clone();
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "main"]);
+    git(&root, &["checkout", "-q", "-b", "other"]);
+    for name in &names[..CHANGED_ON_OTHER] {
+        fs::write(root.join(name), "beta\n").unwrap();
+    }
+    for name in &names[CHANGED_ON_OTHER..REMOVED_ON_OTHER] {
+        fs::remove_file(root.join(name)).unwrap();
+    }
+    fs::write(root.join("new.md"), "alpha new\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "other"]);
+    git(&root, &["checkout", "-q", "main"]);
+
+    // Start the search, and check out while it runs.
+    flow.keys("cmd-shift-f", cx);
+    flow.type_text("alpha", cx);
+    cx.executor().advance_clock(SEARCH_DEBOUNCE);
+    flow.draw(cx);
+    let panel = flow.panel(cx);
+    assert!(
+        cx.read(|cx| panel.read(cx).is_busy()),
+        "the search runs at the checkout"
+    );
+    git(&root, &["checkout", "-q", "other"]);
+    cx.executor().advance_clock(SEARCH_RESULTS_INTERVAL);
+    flow.draw(cx);
+    // The batch of the checkout, as FSEvents gives it.
+    let mut batch: Vec<FsEvent> = names[..CHANGED_ON_OTHER]
+        .iter()
+        .map(|name| FsEvent::Modified(root.join(name)))
+        .collect();
+    batch.extend(
+        names[CHANGED_ON_OTHER..REMOVED_ON_OTHER]
+            .iter()
+            .map(|name| FsEvent::Removed(root.join(name))),
+    );
+    batch.push(FsEvent::Created(root.join("new.md")));
+    batch.push(FsEvent::Modified(root.join(".git/HEAD")));
+    batch.push(FsEvent::Modified(root.join(".git/index")));
+    flow.watcher.send(batch);
+    flow.wait(cx);
+
+    let summary = flow.done(cx);
+    assert_eq!(summary.unreadable, 0, "no error: {summary:?}");
+    let mut expected: Vec<(String, Vec<usize>)> = names[REMOVED_ON_OTHER..]
+        .iter()
+        .map(|name| result(name, &[1]))
+        .chain([result("new.md", &[1])])
+        .collect();
+    expected.sort();
+    let mut results = flow.results(cx);
+    results.sort();
+    assert_eq!(results, expected, "the files of the new branch");
+    assert_eq!(summary.files_with_matches, expected.len());
 }

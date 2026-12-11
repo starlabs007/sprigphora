@@ -815,3 +815,25 @@ fn session_restore_shows_the_search_panel_and_runs_the_query(cx: &mut TestAppCon
     assert!(flow.shows("search-include", &cx));
     assert_eq!(flow.results(&cx), results, "the query runs again");
 }
+
+/// Smoke 8.3 (#164): the pointer on an option button or on the "…" button
+/// shows its tooltip.
+#[gpui::test]
+fn the_option_and_filter_buttons_show_tooltips(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    flow.keys("cmd-shift-f", cx);
+    for (selector, text) in [
+        ("search-case", strings::FIND_MATCH_CASE),
+        ("search-whole-word", strings::FIND_WHOLE_WORD),
+        ("search-regex", strings::FIND_REGEX),
+        ("search-filters", strings::SEARCH_TOGGLE_FILTERS),
+    ] {
+        let button = VisualTestContext::from_window(flow.handle, cx)
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} shows"));
+        assert!(
+            crate::tab_flow_tests::tooltip_shows(flow.handle, button.center(), text, cx),
+            "the tooltip of {selector} shows"
+        );
+    }
+}

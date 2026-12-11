@@ -44,6 +44,8 @@ mod keymap;
 mod logging;
 mod menus;
 #[cfg(test)]
+mod menus_tests;
+#[cfg(test)]
 mod open_at_match_tests;
 #[cfg(test)]
 mod open_flow_tests;

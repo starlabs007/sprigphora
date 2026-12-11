@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.71 (V1.0-07: select and copy in the preview, #166) |
+| Status | Draft v0.72 (V1.0-05: smoke steps moved into tests, #164) |
 | Date | 2026-12-10 |
 | Based on | `docs/PRD.md` v0.25 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -3419,6 +3419,14 @@ bytes of each corpus file, not a hash.
   colors in the editor and the preview (M-8). A colored fence changes less
   than 0.1 % of the pixels, so the tolerance alone does not catch lost
   colors: the gpui tests of M1-05 do.
+- Git goldens (M3, M4): the file tree with badges (`git-tree-light`), the
+  Git panel (`git-panel-light`, `git-panel-commit-light`) and the diff
+  view (`diff-side-by-side-light`, `diff-inline-light`). V1.0-05 (#164)
+  adds the Git panel and the side-by-side diff in the dark theme
+  (`git-panel-dark`, `diff-side-by-side-dark`), the gutter marks in Split
+  mode with the tree badges (`gutter-split-{light,dark}`), and the hunk
+  popover of a changed line (`hunk-popover-light`, opened by a mouse
+  event sent to the window).
 - Before each capture: `run_until_parked`, `advance_clock` (for debounced
   work such as the inline highlight), then `render_frame`.
 - CoreGraphics (`CGWindowListCreateImage`), `screencapture` and
@@ -3447,22 +3455,26 @@ covers the rest.
 
 ### 13.7 Manual smoke checklist (before each release)
 
-Real FSEvents from other apps (Finder, VS Code, `git checkout`), Finder
-"Open With", drag and drop, command-line open, VoiceOver labels, Reduce
-motion and Increase contrast, push and pull with SSH and HTTPS remotes,
-first start on a Mac without Command Line Tools, typing latency (P-2) on an
-M1 and an Intel Mac. M2 adds search in a real repo with `node_modules/`, a
-`git checkout` during a search, ⌘⇧F and ⌘B on a real keyboard, and the
-VoiceOver labels of the Search panel. M3 adds `git checkout`, `git add`
-and `git commit` in Terminal while the app is open, a bad `git.path`, the
-Git panel keys and VoiceOver label, gutter marks and diffs in a real repo,
-a submodule, the dark theme, and P-7 and P-8 on the 100,000-file
-repository of `scripts/make-p7-repo.sh` (§9.4). M4 adds a discard to the
-real Trash, `index.lock` held by Terminal, commit signing, fetch, pull
-and push with real SSH and HTTPS remotes and credentials, cancel of a
-fetch, the hunk popover, P-7 and P-8 for writes on the same repository,
-the VoiceOver labels of the M4 controls and the dark theme. The steps,
-expected results and results are in `docs/smoke-checklist.md`.
+Only what a test cannot do: Finder, the Dock and Launch Services ("Open
+With", drag and drop, command-line open), real keyboards, VoiceOver
+labels, Reduce motion and Increase contrast, real credentials (push and
+pull with SSH and HTTPS remotes), first start on a Mac without Command
+Line Tools, speed on a real display (typing latency P-2 on an Apple
+silicon and an Intel Mac, P-7 and P-8 on the repository of
+`scripts/make-p7-repo.sh`, §9.4), a real repo with `node_modules/`, the
+real Trash, `index.lock` held by Terminal, and one look at the real menu
+bar per release.
+
+V1.0-05 (#164) moved into tests the steps that tests can check: the
+batches of the real watcher (FSEvents) for file and git operations
+(`sprig-workspace/tests/watch_tree.rs`), a `git checkout` during a search,
+the menu bar as a pure function (`menus::menu_bar`, `menus_tests.rs`;
+gpui's test platform drops the menus), tooltips (a tooltip of
+`sprig_ui::tooltips::text_tooltip` has a debug selector with its text), a
+submodule section in the Git panel, signed commits with an SSH key (`sprig-git/tests/write.rs`,
+skipped before git 2.34), and the dark git views, gutter marks and hunk
+popover (goldens, §13.5). The steps, expected results and results are in
+`docs/smoke-checklist.md`.
 
 ### 13.8 CI (GitHub Actions)
 

@@ -14,7 +14,10 @@ use std::{
 use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
-use sprig_git::{BranchStatus, Change, Conflict, EntryKind, Head, RepoId, RepoStatus, StatusEntry};
+use sprig_git::{
+    BranchStatus, Change, Conflict, EntryKind, Head, RepoId, RepoStatus, StatusEntry,
+    SubmoduleState,
+};
 use sprig_test_support::{FakeGitBackend, FakeWatcher};
 use sprig_ui::{
     FileWatcher, Git, GitGroup, GitMessage, GitOff, GitPanel, GitPanelEvent, GitRow, SidebarPanel,
@@ -731,4 +734,55 @@ fn quit_and_start_restore_the_panel_and_its_scroll_place(cx: &mut TestAppContext
     // list, not from the session.
     assert!(!cx.read(|cx| panel.read(cx).is_restoring()));
     assert_eq!(cx.read(|cx| panel.read(cx).session(cx)), state);
+}
+
+/// Smoke 9.32 (#164): a submodule with a change (its `.git` is a file, its
+/// git folder is in the parent's) is a section of its own, with its files.
+#[gpui::test]
+fn a_submodule_with_a_change_is_its_own_section(cx: &mut TestAppContext) {
+    let flow = open(cx);
+    let sub_root = flow.root.join("sub");
+    files_in(
+        &sub_root,
+        &[
+            (".git", "gitdir: ../.git/modules/sub\n"),
+            ("lib.md", "Lib\n"),
+        ],
+    );
+    let sub = flow.git.add_repo(&sub_root);
+    flow.git
+        .set_git_dir(&sub, flow.root.join(".git/modules/sub"));
+    flow.git.set_status(
+        &sub,
+        status(
+            "main",
+            vec![entry(
+                "lib.md",
+                ordinary(Change::Unmodified, Change::Modified),
+            )],
+        ),
+    );
+    let mut parent = root_status();
+    parent.entries.push(entry(
+        "sub",
+        EntryKind::Ordinary {
+            index: Change::Unmodified,
+            worktree: Change::Modified,
+            submodule: Some(SubmoduleState {
+                commit_changed: false,
+                tracked_changes: true,
+                untracked_changes: false,
+            }),
+        },
+    ));
+    flow.git.set_status(&flow.repo, parent);
+    flow.watcher
+        .send(vec![FsEvent::Created(sub_root.join(".git"))]);
+    flow.draw(cx);
+    // The parent lists no row for the submodule: its files are in its own
+    // section, after the other repositories.
+    let mut expected = expected_rows(&flow.root);
+    expected.extend(["sub main".into(), "Changes 1".into(), "M lib.md".into()]);
+    assert_eq!(flow.rows(cx), expected);
+    assert!(flow.dir.path().exists());
 }

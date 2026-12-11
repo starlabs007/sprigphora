@@ -1,5 +1,6 @@
 //! The file tree follows watch events (W-7, #54): with the fake watcher of
-//! `sprig-test-support`, and once with the real `notify` watcher.
+//! `sprig-test-support`, and with the real `notify` watcher for the file
+//! and git operations of the manual smoke steps (#164).
 //!
 //! Node ids stand for expansion and selection: the UI keeps both by id.
 
@@ -256,4 +257,351 @@ fn real_watcher_reports_a_new_file() {
             break;
         }
     }
+}
+
+// Real-watcher tests (V1.0-05 #164, smoke 1.1–1.4, 1.7, 1.8, 9.2, 9.3,
+// 9.27). The UI logic for each batch is tested with `FakeWatcher`; these
+// tests check that the real watcher (FSEvents on macOS) gives the batches
+// that those tests send: the tree changes as in the tests above, and the
+// paths that the tab and the git store look for are in a batch (#164 OQ-1).
+
+/// The file that [`Real::sync`] writes in the workspace root. Its event
+/// comes after the events of all earlier changes, so when it shows, no
+/// late batch of an earlier step is left.
+const SYNC_MARKER: &str = ".sprig-test-sync";
+
+/// How long [`Real::sync`] waits for the marker event before it writes the
+/// marker again: a new FSEvents stream can miss the changes made just
+/// after it starts.
+const SYNC_RETRY: Duration = Duration::from_millis(200);
+
+/// The files that the build writes in the ignored folder (smoke 9.27: a
+/// `cargo build` writes many files).
+const BUILD_FILES: usize = 300;
+
+/// The fixed author, time and config of the test git commands: no user or
+/// system config (no signing, no hooks), and the same branch name on each
+/// git version.
+const GIT_ENV: &[(&str, &str)] = &[
+    ("GIT_AUTHOR_NAME", "Test"),
+    ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
+    ("GIT_COMMITTER_NAME", "Test"),
+    ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+    ("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z"),
+    ("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("LC_ALL", "C"),
+];
+const GIT_CONFIG: &[&str] = &[
+    "-c",
+    "init.defaultBranch=main",
+    "-c",
+    "commit.gpgSign=false",
+    "-c",
+    "core.hooksPath=",
+];
+
+/// The workspace of [`Flow`] (`docs/a.md`, `docs/sub/b.md`, `other/`,
+/// `top.md`), with all folders loaded, watched by the real watcher. Each
+/// batch is applied to the tree as the UI does, and kept.
+struct Real {
+    /// Kept so the folder lives as long as the test.
+    _dir: TempDir,
+    root: PathBuf,
+    workspace: Workspace,
+    receiver: mpsc::Receiver<Vec<FsEvent>>,
+    /// All events of the batches of the step.
+    events: Vec<FsEvent>,
+    _handle: Option<WatchHandle>,
+    /// How many times [`Real::sync`] wrote its marker.
+    syncs: usize,
+}
+
+impl Real {
+    /// The files, and a git repository first if `setup` makes one.
+    fn new(setup: impl FnOnce(&Path)) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        for folder in ["docs/sub", "other"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for file in ["docs/a.md", "docs/sub/b.md", "top.md"] {
+            fs::write(root.join(file), file).unwrap();
+        }
+        setup(&root);
+        let mut workspace = Workspace::open(&root).unwrap();
+        let tree = workspace.tree_mut();
+        tree.load_blocking(tree.root()).unwrap();
+        for folder in ["docs", "docs/sub", "other"] {
+            let id = tree.find(Path::new(folder)).unwrap();
+            tree.load_blocking(id).unwrap();
+        }
+        let (sender, receiver) = mpsc::channel();
+        let sender = Mutex::new(sender);
+        let sink = Arc::new(move |batch| {
+            let _ = sender.lock().unwrap().send(batch);
+        });
+        let handle = NotifyWatcher
+            .watch(&root, Recursion::Recursive, sink)
+            .unwrap();
+        let mut real = Self {
+            _dir: dir,
+            root,
+            workspace,
+            receiver,
+            events: Vec::new(),
+            _handle: Some(handle),
+            syncs: 0,
+        };
+        // The stream runs, and the late batches of the setup are taken.
+        real.sync();
+        real
+    }
+
+    /// Write [`SYNC_MARKER`] (again after each [`SYNC_RETRY`]) until its
+    /// event shows, then forget the events so far.
+    fn sync(&mut self) {
+        let marker = self.path(SYNC_MARKER);
+        let deadline = std::time::Instant::now() + REAL_WATCH_TIMEOUT;
+        loop {
+            self.syncs += 1;
+            fs::write(&marker, self.syncs.to_string()).unwrap();
+            let retry = std::time::Instant::now() + SYNC_RETRY;
+            while std::time::Instant::now() < retry {
+                let left = retry.saturating_duration_since(std::time::Instant::now());
+                let Ok(batch) = self.receiver.recv_timeout(left) else {
+                    break;
+                };
+                self.apply(&batch);
+                if batch.iter().any(|event| event.touches(&marker)) {
+                    self.events.clear();
+                    return;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the watcher reports no event of {SYNC_MARKER}"
+            );
+        }
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.root.join(relative)
+    }
+
+    fn id(&self, relative: &str) -> Option<NodeId> {
+        self.workspace.tree().find(Path::new(relative))
+    }
+
+    /// Apply a batch to the tree, as the UI does, and keep its events.
+    fn apply(&mut self, batch: &[FsEvent]) {
+        let loaded = self.workspace.tree().loaded_folders();
+        let changes = resolve_tree_changes(batch, &self.root, &loaded);
+        let tree = self.workspace.tree_mut();
+        for change in &changes {
+            for folder in tree.apply_change(change) {
+                tree.load_blocking(folder).unwrap();
+            }
+        }
+        self.events.extend(batch.iter().cloned());
+    }
+
+    /// Take batches until `done` holds for the flow, or panic after
+    /// [`REAL_WATCH_TIMEOUT`] with `what`.
+    fn wait(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        let deadline = std::time::Instant::now() + REAL_WATCH_TIMEOUT;
+        while !done(self) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let batch = self
+                .receiver
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("{what}; events: {:#?}", self.events));
+            self.apply(&batch);
+        }
+    }
+
+    /// Whether an event of the step touches `relative`.
+    fn touched(&self, relative: &str) -> bool {
+        let path = self.path(relative);
+        self.events.iter().any(|event| event.touches(&path))
+    }
+
+    /// Start a new step: take the late batches of the step before (see
+    /// [`Real::sync`]), and forget the events so far.
+    fn step(&mut self) {
+        self.sync();
+    }
+
+    /// Run `git` in the workspace, with [`GIT_ENV`] and [`GIT_CONFIG`].
+    fn git(&self, args: &[&str]) {
+        git(&self.root, args);
+    }
+}
+
+fn git(root: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .envs(GIT_ENV.iter().copied())
+        .env("HOME", root)
+        .env("XDG_CONFIG_HOME", root)
+        .args(GIT_CONFIG)
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A repository with all files committed on `main`, and a branch `other`
+/// where `docs/a.md` has other text.
+fn two_branches(root: &Path) {
+    git(root, &["init", "-q"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "first"]);
+    git(root, &["checkout", "-q", "-b", "other"]);
+    fs::write(root.join("docs/a.md"), "other branch").unwrap();
+    git(root, &["commit", "-q", "-am", "other"]);
+    git(root, &["checkout", "-q", "main"]);
+}
+
+/// Smoke 1.1 and 1.2: a new file shows; a rename of an open file moves its
+/// node and the tab sees its old path go.
+#[test]
+fn real_watcher_create_and_rename() {
+    let mut real = Real::new(|_| {});
+    fs::write(real.path("docs/new.md"), "x").unwrap();
+    real.wait("the new file shows", |real| {
+        real.id("docs/new.md").is_some()
+    });
+
+    real.step();
+    let a = real.id("docs/a.md").unwrap();
+    fs::rename(real.path("docs/a.md"), real.path("docs/renamed.md")).unwrap();
+    real.wait("the rename shows", |real| {
+        real.id("docs/renamed.md").is_some() && real.id("docs/a.md").is_none()
+    });
+    assert_eq!(real.id("docs/renamed.md"), Some(a), "the node is kept");
+    assert!(real.touched("docs/a.md"), "the tab of the old path sees it");
+}
+
+/// Smoke 1.3: a move to a subfolder.
+#[test]
+fn real_watcher_move_to_a_subfolder() {
+    let mut real = Real::new(|_| {});
+    let a = real.id("docs/a.md").unwrap();
+    fs::rename(real.path("docs/a.md"), real.path("docs/sub/a.md")).unwrap();
+    real.wait("the move shows", |real| {
+        real.id("docs/sub/a.md").is_some() && real.id("docs/a.md").is_none()
+    });
+    assert_eq!(real.id("docs/sub/a.md"), Some(a), "the node is kept");
+}
+
+/// Smoke 1.4: a move out of the folder, as to the Trash.
+#[test]
+fn real_watcher_move_out_of_the_folder() {
+    let mut real = Real::new(|_| {});
+    let trash = tempfile::tempdir().unwrap();
+    fs::rename(real.path("docs/a.md"), trash.path().join("a.md")).unwrap();
+    real.wait("the file goes", |real| real.id("docs/a.md").is_none());
+    assert!(real.touched("docs/a.md"), "the tab sees the file go");
+}
+
+/// A safe save (a temp file renamed over the file, as TextEdit saves) and
+/// a save in place (as VS Code saves): the tab sees each, and the tree
+/// keeps the node with no temp file.
+#[test]
+fn real_watcher_safe_save_and_save_in_place() {
+    let mut real = Real::new(|_| {});
+    let a = real.id("docs/a.md").unwrap();
+    let temp = real.path("docs/.a.md.sb-tmp");
+    fs::write(&temp, "safe save").unwrap();
+    fs::rename(&temp, real.path("docs/a.md")).unwrap();
+    real.wait("the safe save shows", |real| real.touched("docs/a.md"));
+    real.wait("the temp file goes", |real| {
+        real.id("docs/.a.md.sb-tmp").is_none()
+    });
+    assert_eq!(real.id("docs/a.md"), Some(a), "the node is kept");
+
+    real.step();
+    fs::write(real.path("docs/a.md"), "save in place").unwrap();
+    real.wait("the save in place shows", |real| real.touched("docs/a.md"));
+    assert_eq!(real.id("docs/a.md"), Some(a));
+}
+
+/// Smoke 1.7, 1.8 and 9.3: `git checkout` of another branch, then
+/// `git checkout --detach`. The tab sees its file change, and the git
+/// store sees `HEAD` change each time.
+#[test]
+fn real_watcher_git_checkout() {
+    let mut real = Real::new(two_branches);
+    real.git(&["checkout", "-q", "other"]);
+    real.wait("the checkout shows", |real| {
+        real.touched(".git/HEAD") && real.touched("docs/a.md")
+    });
+
+    real.step();
+    real.git(&["checkout", "-q", "--detach"]);
+    real.wait("the detach shows", |real| real.touched(".git/HEAD"));
+    let head = fs::read_to_string(real.path(".git/HEAD")).unwrap();
+    assert!(!head.starts_with("ref:"), "HEAD is detached: {head}");
+}
+
+/// Smoke 9.2: `git add`, then `git commit`. The git store sees the index
+/// change, then the branch ref.
+#[test]
+fn real_watcher_git_add_and_commit() {
+    let mut real = Real::new(two_branches);
+    fs::write(real.path("docs/a.md"), "changed").unwrap();
+    real.wait("the change shows", |real| real.touched("docs/a.md"));
+
+    real.step();
+    real.git(&["add", "docs/a.md"]);
+    real.wait("git add shows", |real| real.touched(".git/index"));
+
+    real.step();
+    real.git(&["commit", "-q", "-m", "change"]);
+    real.wait("git commit shows", |real| {
+        real.touched(".git/refs/heads/main") && real.touched(".git/index")
+    });
+}
+
+/// Smoke 9.27: many writes only in an ignored folder (as `cargo build`)
+/// give only events in that folder (the git store skips them, #132), and
+/// no event in `.git/objects`. A save after it shows.
+#[test]
+fn real_watcher_writes_in_an_ignored_folder_stay_there() {
+    let mut real = Real::new(|root| {
+        fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        fs::create_dir(root.join("target")).unwrap();
+        two_branches(root);
+    });
+    let target = real.path("target");
+    for ix in 0..BUILD_FILES {
+        let folder = target.join(format!("debug/build/crate-{}", ix % 10));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(format!("{ix}.o")), "obj").unwrap();
+    }
+    // A save after the build: its batch ends the step.
+    fs::write(real.path("docs/a.md"), "saved").unwrap();
+    real.wait("the save shows", |real| real.touched("docs/a.md"));
+    let a = real.path("docs/a.md");
+    // Each path of each event is checked: an event with the save and a
+    // path outside `target/` is a fail too.
+    let outside: Vec<&FsEvent> = real
+        .events
+        .iter()
+        .filter(|event| match event {
+            // The git store skips a rescan of the ignored folder.
+            FsEvent::Rescan(folder) => !folder.starts_with(&target),
+            // A rule for folders matches the paths below the folder.
+            _ => event
+                .paths()
+                .filter(|path| *path != a)
+                .any(|path| !path.starts_with(&target) || path == target),
+        })
+        .collect();
+    assert!(outside.is_empty(), "events outside target/: {outside:#?}");
 }

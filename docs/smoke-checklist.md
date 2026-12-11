@@ -33,18 +33,12 @@ so the numbers in the results table stay correct.
 
 ### Files changed by other apps (W-7, F-5)
 
-Real FSEvents from Finder and `git checkout` only: a reload, the bar
-(Reload, Keep Mine) and `touch` are in
-`crates/sprigphora/src/watch_flow_tests.rs`.
-
-| # | Step | Expected |
-| --- | --- | --- |
-| 1.1 | In Finder, make a new file in the workspace folder. | The tree shows the file. |
-| 1.2 | In Finder, rename an open file. | The tree shows the new name. The tab keeps the old name, struck through, and the "deleted on disk" bar shows (TDD §8.3 step 6). |
-| 1.3 | In Finder, move a file to a subfolder. | The tree shows the file in the subfolder. |
-| 1.4 | In Finder, move an open file to the Trash. | The tab shows that the file is deleted. ⌘S writes the file again. |
-| 1.7 | Open a file with no changes. Run `git checkout` of the other branch. | The tab reloads with the text of the other branch. |
-| 1.8 | Type in a file (do not save). Run `git checkout` of the other branch. | The bar shows. Your text stays until you choose. |
+No manual step. A reload, the bar (Reload, Keep Mine) and `touch` are in
+`crates/sprigphora/src/watch_flow_tests.rs`. The real watcher (FSEvents)
+gives the batches of those tests for a new file, a rename, a move to a
+subfolder or out of the folder (as to the Trash), a safe save, a save in
+place and a `git checkout`: `crates/sprig-workspace/tests/watch_tree.rs`
+(#164).
 
 ### Open files (F-1, F-2)
 
@@ -94,30 +88,28 @@ Open Recent and Clear Menu, are in
 The code block label and copy button are in
 `crates/sprigphora/src/preview_flow_tests.rs`; the large file and the
 loading indicator in `crates/sprigphora/src/split_flow_tests.rs`; the
-status bar of a new tab in `crates/sprigphora/src/status_bar_flow_tests.rs`.
+status bar of a new tab in `crates/sprigphora/src/status_bar_flow_tests.rs`;
+the tab tooltip in `tab_flow_tests.rs`; the Scroll Sync checkmark in
+`menus_tests.rs` (#164).
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 6.1 | Put the pointer on a tab. Also on the tab of a binary file (#170). | The close button and the tooltip with the path show. |
-| 6.2 | View ▸ Scroll Sync. | The menu checkmark follows the state. |
 | 6.5 | Open a file with remote images (needs the internet). | Placeholders, then the images. |
 
 ## M2
 
 ### Search panel (S-1 to S-3)
 
-Large real repos, tooltips and a real `git checkout` only: the selection
-in the field, unsaved text, open at a match, ⌘G, the update of changed
-and deleted files and the hidden panel are in
+Large real repos only: the selection in the field, unsaved text, open at
+a match, ⌘G, the update of changed and deleted files, the hidden panel,
+the tooltips and a `git checkout` while a search runs are in
 `crates/sprigphora/src/search_flow_tests.rs`, `open_at_match_tests.rs` and
 `current_results_tests.rs`.
 
 | # | Step | Expected |
 | --- | --- | --- |
 | 8.1 | Open a large repo (for example this repo with `target/`). Press ⌘⇧F and type a common word. | The first results show at once; the list grows with no jump and does not scroll by itself. `target/` is not searched. |
-| 8.3 | Put the pointer on the option buttons and the "…" button. | The tooltips show. |
 | 8.9 | Open a real repo with a `.gitignore` that ignores `node_modules/`, after `npm install` (or another package install that fills `node_modules/`). Search a word that is also in `node_modules/`. | No result is in `node_modules/` or in another ignored folder. The first results show at once. |
-| 8.10 | Start a search for a common word in a repo with two branches that change many files. While the results come in, run `git checkout` of the other branch in Terminal. | The search ends or starts again with no error. After it ends, the results agree with the files of the new branch (check two files by hand). |
 
 ### Keys on a real keyboard (M2)
 
@@ -138,18 +130,18 @@ and deleted files and the hidden panel are in
 
 ### Git status in the window (G-1 to G-3, #123)
 
-Use a repo with a modified file and an upstream. Real git in Terminal and
-real FSEvents only: badges, folder dots, the branch, the refresh on window
-focus, a file of another repo, a folder in no repo and nested repos are in
-`crates/sprigphora/src/git_status_tests.rs`.
+Use a repo with a modified file and an upstream. Speed and a save in the
+app only: badges, folder dots, the branch, the refresh on window focus, a
+file of another repo, a folder in no repo and nested repos are in
+`crates/sprigphora/src/git_status_tests.rs`. The real watcher gives the
+batches of `git add`, `git commit`, `git checkout` and of writes only in
+an ignored folder (as `cargo build`): `crates/sprig-workspace/tests/watch_tree.rs`
+(#164).
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 9.2 | In Terminal, run `git add` on the modified file, then `git commit`. | Within a moment the badge changes, then goes; the folder dot goes when no changed file is left below it. With an upstream, the status bar shows `↑1`. |
-| 9.3 | In Terminal, `git checkout` another branch, then `git checkout --detach`. | The status bar shows the new branch, then a short commit id. |
 | 9.4 | Edit a tracked file in Sprigphora and save it (⌘S). | The file gets `M`. |
 | 9.9 | Open a large repo (for example this repo with `target/`), then run `cargo build` in Terminal. | Typing and scrolling stay smooth. |
-| 9.27 | Start the app with `SPRIG_LOG=sprig_ui::git_store=debug` and open this repo. In Terminal, run `cargo clean -p sprigphora`, then `cargo build`. Then edit a tracked file in another app and save it. Look at `$HOME/Library/Logs/Sprigphora/sprigphora.log` (`tail -f`). | No `git status` line comes while the clean and the build run (they write only in the ignored `target/`). After the save, one `git status` line comes (#132). |
 
 ### Git panel (G-2, #124)
 
@@ -163,73 +155,63 @@ VoiceOver only: the groups, keys, clicks, the update in place, a bad
 
 ### Gutter marks (G-4, #125)
 
-Colors, layout and speed only: the marks after typing and no strip for an
-untracked file or a file in no repo are in
-`crates/sprigphora/src/git_gutter_tests.rs`.
+Speed only: the marks after typing, no strip for an untracked file or a
+file in no repo, and the text that does not move when the last mark goes
+are in `crates/sprigphora/src/git_gutter_tests.rs`. The colors are in the
+goldens `gutter-split-light` and `gutter-split-dark` (#164).
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 9.18 | Open a tracked file with changes in a split mode. | Added lines have a green bar, changed lines a blue bar, and removed lines a red mark between two lines, before the line numbers. The scrollbar has marks at the same places. |
-| 9.20 | In the file of 9.18, type a new line and save it. Then run `git add` on the file in Terminal. | The marks go; the text does not move left. |
 | 9.22 | Open a tracked 5 MB file with many changes; type at the top. | Typing is as smooth as with no changes. |
 
 ### Diff view (G-7, G-8, G-10, #126)
 
-Real git, real menus and a real display only: the rest of the diff view is in `sprigphora/src/diff_view_tests.rs` and the diff goldens. The disk diff of the bar (Compare) and its line ending warning are in `crates/sprigphora/src/watch_flow_tests.rs`.
+Real git and a real display only: the rest of the diff view is in `sprigphora/src/diff_view_tests.rs` and the diff goldens; the menu items and their keys in `sprigphora/src/menus_tests.rs` (#164). The disk diff of the bar (Compare) and its line ending warning are in `crates/sprigphora/src/watch_flow_tests.rs`.
 
 | # | Step | Expected |
 | --- | --- | --- |
 | 9.23 | In a real repo, change a tracked file and stage a part of it (`git add -p`). In the Git panel, click the file in Staged Changes, then in Changes. Then run `git add` on the file in Terminal. | Two diff tabs, "staged" and "unstaged", with the real git versions. After `git add`, within a moment the "unstaged" tab shows "No changes." and the "staged" tab shows all changes. |
-| 9.24 | With a diff tab active, use View ▸ Toggle Diff Layout; with a document tab active, use Git ▸ Compare with HEAD. | The menu item shows ⌘E and toggles the layout; Compare with HEAD opens a "HEAD" diff tab. In a document tab View ▸ Toggle Diff Layout is disabled. |
 | 9.25 | Turn on View ▸ Show Frame Rate. Open the diff of a tracked 5 MB file with many changes. Scroll fast up and down, and left and right with a trackpad. Stop, and wait 2 s. | The scroll is smooth (no visible frame drops). While it scrolls, the counter in the status bar shows about the refresh rate of the display (for example "120 fps") and a slowest frame under its frame budget (8.3 ms at 120 Hz). After the stop it shows "0 fps" (P-4, P-8). |
 | 9.26 | Add a long line of Chinese or Japanese text to a tracked file; open its diff and scroll to the right end. | While it scrolls, a horizontal scrollbar shows at the bottom. The scroll stops when the end of the line reaches the right edge. |
 
 ### M3 close-out (P-7, P-8, #128)
 
+A submodule section is in `crates/sprigphora/src/git_panel_tests.rs`; the
+dark theme in the goldens `git-panel-dark`, `gutter-split-dark` and
+`diff-side-by-side-dark` (#164).
+
 | # | Step | Expected |
 | --- | --- | --- |
 | 9.30 | Make the P-7 repo: `scripts/make-p7-repo.sh /tmp/p7-repo 100`. Start the app with a scratch `HOME` (see "How to run the checks"), turn on View ▸ Show Frame Rate, open `/tmp/p7-repo` and show the Git panel (⌃⇧G). In Terminal, run `touch /tmp/p7-repo/d1/f1.md` five times, a few seconds apart, and click the window after each one. Look at `$HOME/Library/Logs/Sprigphora/sprigphora.log`. | Badges and the Git panel show 100 changed files. Each refresh writes a `git status done ms=` line; `ms` is under 1,000 and `ui_us` under 2,000. While a refresh runs, scrolling the tree and typing stay smooth: the counter shows no slow frame over the frame budget (P-7). |
 | 9.31 | After 9.30, stop all input and wait 10 s. | The counter shows "0 fps": no redraw when the status did not change (P-8). |
-| 9.32 | Open a repo with a submodule that has a change (for example add a line to a file in the submodule). | The submodule folder has a dot and its own files have badges. The Git panel shows the submodule as its own section. |
-| 9.33 | Set `"appearance": "dark"` in the settings (Default Dark). Look at the badges, the Git panel, the gutter marks and a diff tab (both layouts). | All letters, marks and diff colors are easy to read on the dark background. |
 
 ## M4
 
 ### Stage, unstage and discard (G-12, G-14, #148)
 
-Real git, the real Trash, real alerts and VoiceOver only: the rest is in `sprigphora/src/git_write_tests.rs`.
+Real git, the real Trash, real alerts and VoiceOver only: the rest is in `sprigphora/src/git_write_tests.rs`; the Git menu in `sprigphora/src/menus_tests.rs` (#164).
 
 | # | Step | Expected |
 | --- | --- | --- |
 | 10.1 | In a real repo, make an untracked file `scratch.md`. Open it in a tab, and click its row in the Git panel to open its diff tab. In the Git panel, move the pointer over its row and click Move to Trash (trash icon). Read the alert, then click Move to Trash. Open the Trash in Finder. | The alert reads "Move “scratch.md” to the Trash?" and "Git does not track this file.". macOS does not ask to let the app control Finder. The file is in the Finder Trash, and its row leaves the panel. The document tab and the diff tab of `scratch.md` close. |
-| 10.3 | Look at the menu bar, then open the Git menu. Then open the View menu and the File menu. | The Git menu is between View and Window. It has Git Panel (⌃⇧G), Compare with HEAD, a separator, Stage File, Unstage File and Discard Changes…. View and File have no Git Panel item and no Compare with HEAD item. |
 | 10.5 | In Terminal, run `touch .git/index.lock` in the repo. Stage a file in the Git panel. Then remove the lock file and stage it again. | An alert "Could not stage the changes." with the lock hint and git's text, which names the lock file. The second stage works. |
 | 10.6 | With VoiceOver on, move to a selected row of each group and to each group title, and to the row buttons. | VoiceOver reads a label for each button: Stage, Unstage, Discard Changes, Move to Trash, Stage (Mark Resolved), Stage All, Unstage All, Discard All, Move All to Trash, Open File. |
 
 ### Commit and amend (G-15, #149)
 
-Signing and the real menu bar only: the rest is in `sprigphora/src/commit_flow_tests.rs`. A failing hook is in `crates/sprig-git/tests/write.rs`.
-
-| # | Step | Expected |
-| --- | --- | --- |
-| 10.10 | In a repo where commits are signed (`commit.gpgsign = true` and a key), stage a file and commit from the box. Then set `user.signingkey` to a key that does not exist, and commit again. | The first commit works and `git log --show-signature -1` shows a good signature. The second shows an alert "Could not commit." with git's signing error; the fields keep the message. |
-| 10.12 | Open the Git menu. Use Git ▸ Amend Last Commit, then open the Git menu again. Use Git ▸ Amend Last Commit again. | Commit and Amend Last Commit are after Discard Changes…, after a separator. The first use shows the Git panel, checks "Amend last commit", puts the last commit's message in the fields and the focus in Summary; the menu item has a checkmark. The second use takes the checkmark away and gives the draft back. |
+No manual step. The commit box is in `sprigphora/src/commit_flow_tests.rs`; the menu items and the checkmark in `sprigphora/src/menus_tests.rs`. A failing hook, a signed commit and a bad signing key are in `crates/sprig-git/tests/write.rs` (#164).
 
 ### Branches (G-16, #150)
 
-Real keys and the real menu bar only: the rest is in `sprigphora/src/branch_flow_tests.rs`. A switch to a remote branch is in `crates/sprig-git/tests/write.rs`.
-
-| # | Step | Expected |
-| --- | --- | --- |
-| 10.13 | Open the Git menu. Press Esc, then press ⌃⇧B. | Switch Branch… (⌃⇧B) is the last item, after a separator. ⌃⇧B shows the branch picker under the title bar with the focus in its field; the current branch is the first row with "current" and a checkmark. |
+No manual step. The branch picker is in `sprigphora/src/branch_flow_tests.rs`; the menu item and its key in `sprigphora/src/menus_tests.rs`. A switch to a remote branch is in `crates/sprig-git/tests/write.rs` (#164).
 
 ### Fetch, pull and push (G-17, G-18, #151)
 
-Real remotes, real credentials and the real menu bar only: the rest is in `sprigphora/src/remote_flow_tests.rs`.
+Real remotes and real credentials only: the rest is in `sprigphora/src/remote_flow_tests.rs`; the Git menu items in `sprigphora/src/menus_tests.rs` (#164).
 
 | # | Step | Expected |
 | --- | --- | --- |
-| 10.18 | In a clone with an SSH remote (key in the SSH agent), open the Git menu. Use Git ▸ Fetch. Then click the ↑↓ item after the branch in the status bar and choose Pull. Make a commit, then move the pointer over the section title in the Git panel and click Push (arrow up). | Fetch, Pull, Push and Abort Merge… are the last items of the Git menu, after a separator; Abort Merge… is disabled. The ↑↓ menu opens above the item with Fetch, Pull and Push. Each command shows a spinner and "Fetching…", "Pulling…" or "Pushing…" (with a percent when git sends one) in the status bar and a spinner in the section title, then the status bar shows the new ↑ ↓ counts. `git log origin/main -1` in Terminal shows the pushed commit. |
+| 10.18 | In a clone with an SSH remote (key in the SSH agent), open the Git menu. Use Git ▸ Fetch. Then click the ↑↓ item after the branch in the status bar and choose Pull. Make a commit, then move the pointer over the section title in the Git panel and click Push (arrow up). | The ↑↓ menu opens above the item with Fetch, Pull and Push. Each command shows a spinner and "Fetching…", "Pulling…" or "Pushing…" (with a percent when git sends one) in the status bar and a spinner in the section title, then the status bar shows the new ↑ ↓ counts. `git log origin/main -1` in Terminal shows the pushed commit. |
 | 10.19 | Do 10.18 again in a clone with an HTTPS remote whose credentials are in the macOS Keychain (`credential.helper osxkeychain`). | The three commands work. No password prompt shows. |
 | 10.20 | In Keychain Access, change the password of that HTTPS remote to a wrong one. Use Git ▸ Fetch. Then put the right password back. | An alert "Could not fetch." with the credentials hint and git's text. No password prompt shows. |
 | 10.21 | In a clone with an SSH remote on a host that is not in `~/.ssh/known_hosts` (or remove its line), use Git ▸ Fetch. | An alert "Could not fetch." with the hint to connect once in Terminal and git's text. |
@@ -241,12 +223,8 @@ Real remotes, real credentials and the real menu bar only: the rest is in `sprig
 The gpui tests in `crates/sprigphora/src/git_gutter_tests.rs` check the
 revert itself: each hunk kind, one undo, nothing written before ⌘S, the
 popover closes (Esc, click, scroll, focus), a CRLF file with real git,
-and Edit ▸ Revert Change at Cursor (disabled without marks). This step
-checks only what the tests cannot see: the look of the popover.
-
-| # | Step | Expected |
-| --- | --- | --- |
-| 10.25 | In a test repo, open a tracked file in a split mode. Change one line so it is long, and wait for the marks. Click the line number of the changed line. | A popover shows just below and right of the click: the old line in the editor font, no colors, a long line cut at the edge, and a Revert button. It is not cut off by the window edge. |
+and Edit ▸ Revert Change at Cursor (disabled without marks). The look of
+the popover is in the golden `hunk-popover-light` (#164). No manual step.
 
 ### M4 close-out (P-7, P-8, #153)
 
@@ -273,6 +251,7 @@ repository, VoiceOver and the dark theme.
 | 7.5 | Typing latency (P-2) on an Apple silicon Mac and an Intel Mac. |
 | 7.6 | macOS 26 or later: the app icon in the Dock and in Finder has no grey frame, in the default, dark and tinted looks (System Settings ▸ Appearance ▸ Icon and widget style) (#92). |
 | 7.7 | macOS 14 or 15: the app icon in the Dock and in Finder is the `.icns` icon, as before (#92). |
+| 7.8 | Open each menu of the menu bar once: the menus, items, separators, checkmarks and keys are as `crates/sprigphora/src/menus_tests.rs` checks them (gpui's test platform has no menu bar, #164). |
 
 ## Results
 
