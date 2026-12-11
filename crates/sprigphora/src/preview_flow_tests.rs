@@ -13,9 +13,9 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
 use sprig_ui::{
-    DocumentView, FileTreeView, PreviewView, ThemeStore, ViewMode, WorkspaceView,
+    DocumentView, FileTreeView, PreviewView, SettingsStore, ThemeStore, ViewMode, WorkspaceView,
     code::{self, CodeKey},
-    preview::{LinkTarget, Node},
+    preview::{self, LinkTarget, Node},
     strings,
 };
 use tempfile::TempDir;
@@ -171,6 +171,23 @@ impl Flow {
     fn scroll_offset(&self, cx: &TestAppContext) -> gpui::Pixels {
         let preview = self.preview(cx);
         cx.read(|cx| preview.read(cx).scroll_offset())
+    }
+
+    /// One line of body text in the preview, at its font size and zoom.
+    fn text_line(&self, cx: &TestAppContext) -> gpui::Pixels {
+        let preview = self.preview(cx);
+        cx.read(|cx| {
+            let font_size = px(SettingsStore::global(cx).settings().preview.font_size);
+            preview::text_line_height(preview.read(cx).zoom().apply(font_size))
+        })
+    }
+
+    fn editor_text(&self, cx: &TestAppContext) -> String {
+        let document = self.document(cx);
+        cx.read(|cx| {
+            let editor = document.read(cx).editor().expect("the editor exists");
+            editor.read(cx).text().to_string()
+        })
     }
 
     fn max_scroll_offset(&self, cx: &TestAppContext) -> gpui::Pixels {
@@ -551,18 +568,27 @@ fn read_mode_scroll_keys(cx: &mut TestAppContext) {
     flow.keys("home", cx);
     assert_eq!(flow.scroll_offset(cx), px(0.), "Home goes to the start");
 
-    // A line step is smaller than a page step.
+    // ↓ scrolls LINE_SCROLL_LINES lines of body text.
+    let text_line = flow.text_line(cx);
     flow.keys("down", cx);
     let line = flow.scroll_offset(cx);
-    assert!(line > px(0.), "↓ scrolls");
+    assert_near(
+        line,
+        text_line * preview::LINE_SCROLL_LINES,
+        "↓ scrolls a line step",
+    );
     flow.keys("up", cx);
     assert_eq!(flow.scroll_offset(cx), px(0.), "↑ scrolls back");
 
+    // Page Down scrolls the view height less PAGE_OVERLAP_LINES lines.
     flow.keys("pagedown", cx);
     let page = flow.scroll_offset(cx);
-    assert!(page > line, "Page Down scrolls a page");
     let view = flow.bounds("preview-list", cx).unwrap().size.height;
-    assert!(page < view, "a page keeps some lines in view");
+    assert_near(
+        page,
+        view - text_line * preview::PAGE_OVERLAP_LINES,
+        "Page Down scrolls a page",
+    );
     flow.keys("pageup", cx);
     assert_eq!(flow.scroll_offset(cx), px(0.), "Page Up scrolls back");
 
@@ -587,4 +613,40 @@ fn read_mode_scroll_keys(cx: &mut TestAppContext) {
     assert_eq!(flow.mode(cx), ViewMode::Read);
     flow.keys("space down end", cx);
     assert_eq!(flow.scroll_offset(cx), px(0.));
+    flow.keys("escape", cx);
+
+    // The line step grows with the zoom (E-12).
+    flow.focus_preview(cx);
+    flow.keys("cmd-=", cx);
+    let zoomed_line = flow.text_line(cx);
+    assert!(zoomed_line > text_line, "the zoom changed");
+    flow.keys("down", cx);
+    assert_near(
+        flow.scroll_offset(cx),
+        zoomed_line * preview::LINE_SCROLL_LINES,
+        "↓ at a zoom",
+    );
+}
+
+/// In Source mode the editor has the focus: the scroll keys of the
+/// preview do not take its keys (POL-09).
+#[gpui::test]
+fn scroll_keys_are_for_the_preview_only(cx: &mut TestAppContext) {
+    let dir = workspace(&[("short.md", b"text\n")]);
+    let flow = open(&dir, cx);
+    flow.open_file("short.md", cx);
+    flow.set_mode(ViewMode::Source, cx);
+    // ⌘↓ goes to the end of the text in the editor; Space types a space.
+    flow.keys("cmd-down space", cx);
+    assert_eq!(flow.editor_text(cx), "text\n ");
+}
+
+/// `actual` is `expected`, less a rounding error of the layout.
+fn assert_near(actual: gpui::Pixels, expected: gpui::Pixels, what: &str) {
+    // Half a pixel: the list adds item heights that are rounded to pixels.
+    let tolerance = px(0.5);
+    assert!(
+        (actual - expected).abs() < tolerance,
+        "{what}: {actual:?}, expected {expected:?}"
+    );
 }

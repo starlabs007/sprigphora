@@ -3010,8 +3010,6 @@ impl DocumentView {
             )
     }
 
-    /// The bar for a change of the file on disk (F-5, TDD §8.3): changed
-    /// with unsaved changes (Compare, Reload, Keep Mine), or deleted.
     /// The notice of the file (read-only or cannot open), full width above
     /// the panes, in all modes (POL-09).
     fn render_notice_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -3033,6 +3031,8 @@ impl DocumentView {
         )
     }
 
+    /// The bar for a change of the file on disk (F-5, TDD §8.3): changed
+    /// with unsaved changes (Compare, Reload, Keep Mine), or deleted.
     fn render_disk_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let notice = self.disk_notice?;
         let theme = cx.theme();

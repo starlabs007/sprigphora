@@ -82,7 +82,6 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("left", CollapseSelected, Some(file_tree::KEY_CONTEXT)),
         KeyBinding::new("right", ExpandSelected, Some(file_tree::KEY_CONTEXT)),
         KeyBinding::new("enter", OpenSelected, Some(file_tree::KEY_CONTEXT)),
-        // Quick Open (T-6). ⏎ is the field's own enter event.
         // Read mode scroll keys (POL-09): the preview has the focus.
         KeyBinding::new("cmd-up", ScrollToTop, Some(preview::KEY_CONTEXT)),
         KeyBinding::new("home", ScrollToTop, Some(preview::KEY_CONTEXT)),
@@ -94,6 +93,7 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("space", ScrollPageDown, Some(preview::KEY_CONTEXT)),
         KeyBinding::new("up", ScrollLineUp, Some(preview::KEY_CONTEXT)),
         KeyBinding::new("down", ScrollLineDown, Some(preview::KEY_CONTEXT)),
+        // Quick Open (T-6). ⏎ is the field's own enter event.
         KeyBinding::new("cmd-p", QuickOpen, None),
         KeyBinding::new("escape", CloseQuickOpen, Some(quick_open::KEY_CONTEXT)),
         KeyBinding::new("up", SelectPrevious, Some(quick_open::FIELD_KEY_CONTEXT)),

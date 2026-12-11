@@ -34,7 +34,7 @@ pub use model::{
     ImageRef, ImageSource, Item, Link, LinkTarget, ListItem, MARKDOWN_EXTENSIONS,
     MAX_REMOTE_IMAGES, Marker, Node, PreviewDoc, RichText, Segment, SourceRun, Span,
 };
-pub use render::{IMAGE_PLACEHOLDER_SELECTOR, IMAGE_SELECTOR};
+pub use render::{IMAGE_PLACEHOLDER_SELECTOR, IMAGE_SELECTOR, text_line_height};
 pub use text::{PIECE_SEPARATOR, Piece, PieceRef, PreviewText, for_each_piece, match_at};
 
 use marks::{RevealCell, RevealPoint};
@@ -133,11 +133,11 @@ pub const KEY_CONTEXT: &str = "Preview";
 
 /// Lines of body text that ↑ / ↓ scroll (POL-09). Two lines are about the
 /// step of an arrow key in a macOS text view.
-const LINE_SCROLL_LINES: f32 = 2.;
+pub const LINE_SCROLL_LINES: f32 = 2.;
 
 /// Lines of body text that stay in view after a page key (POL-09), as in
 /// a macOS text view, so the reader keeps the place.
-const PAGE_OVERLAP_LINES: f32 = 2.;
+pub const PAGE_OVERLAP_LINES: f32 = 2.;
 
 /// Lines of text above the current match after the preview scrolls to it:
 /// the same as in the editor.
