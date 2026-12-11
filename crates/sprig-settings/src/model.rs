@@ -39,6 +39,17 @@ pub const DEFAULT_DIFF_LAYOUT: DiffLayout = DiffLayout::SideBySide;
 /// It is a tool for checks, not for daily use.
 pub const DEFAULT_SHOW_FPS: bool = false;
 
+/// Default: the status bar shows the zoom of the window when it is not
+/// 100% (E-12, POL-06).
+pub const DEFAULT_SHOW_ZOOM: bool = true;
+
+/// Default: the status bar shows the word count / file size item (POL-06).
+pub const DEFAULT_SHOW_WORD_COUNT: bool = true;
+
+/// Default value of the word count / file size item in a new window: the
+/// word count, as before POL-06.
+pub const DEFAULT_WORD_COUNT_ITEM: WordCountItem = WordCountItem::Words;
+
 /// Default UI font: the system font.
 pub const DEFAULT_UI_FONT_FAMILY: &str = SYSTEM_FONT;
 /// Default UI font size in points: the macOS default for app text.
@@ -157,6 +168,33 @@ pub enum ModeSwitch {
 impl Default for ModeSwitch {
     fn default() -> Self {
         DEFAULT_MODE_SWITCH
+    }
+}
+
+/// What the word count / file size item of the status bar shows (POL-06).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WordCountItem {
+    /// The word count ("1,204 words"). A file that is not Markdown has no
+    /// word count: it shows its size.
+    Words,
+    /// The file size ("12.4 KB").
+    Size,
+}
+
+impl WordCountItem {
+    /// The other value: a click on the item changes to it.
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Words => Self::Size,
+            Self::Size => Self::Words,
+        }
+    }
+}
+
+impl Default for WordCountItem {
+    fn default() -> Self {
+        DEFAULT_WORD_COUNT_ITEM
     }
 }
 
@@ -290,6 +328,17 @@ pub struct UiSettings {
     /// start value of each window; View ▸ Show Frame Rate changes it in one
     /// window, and a change of this setting applies to all windows.
     pub show_fps: bool,
+    /// Show the zoom of the window in the status bar when it is not 100%
+    /// (E-12). A change applies to all windows.
+    pub show_zoom: bool,
+    /// Show the word count / file size item in the status bar. A change
+    /// applies to all windows.
+    pub show_word_count: bool,
+    /// What the word count / file size item shows: the start value of each
+    /// window. A click on the item changes it in one window; the app does
+    /// not write `settings.json` (F-11). A change of this setting applies
+    /// to all windows.
+    pub word_count_item: WordCountItem,
 }
 
 impl Default for UiSettings {
@@ -299,6 +348,9 @@ impl Default for UiSettings {
             font_size: DEFAULT_UI_FONT_SIZE,
             mode_switch: DEFAULT_MODE_SWITCH,
             show_fps: DEFAULT_SHOW_FPS,
+            show_zoom: DEFAULT_SHOW_ZOOM,
+            show_word_count: DEFAULT_SHOW_WORD_COUNT,
+            word_count_item: DEFAULT_WORD_COUNT_ITEM,
         }
     }
 }

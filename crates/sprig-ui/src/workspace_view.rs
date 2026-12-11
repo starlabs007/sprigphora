@@ -26,7 +26,7 @@ use gpui_component::{
 
 use gpui_kit::assets::IconName;
 use sprig_git::{BranchStatus, GitBackend, GitError, Head, Refusal, RepoId, RepoOperation};
-use sprig_settings::{DiffLayout, ModeSwitch};
+use sprig_settings::{DiffLayout, ModeSwitch, WordCountItem};
 use sprig_workspace::{
     ClosedTabs, DiffTarget, FsEvent, Tab, TabId, TabSession, WindowFrame, WindowSession, Workspace,
     WorkspaceState, changed_targets, same_file, tab_bar_details,
@@ -288,18 +288,28 @@ pub struct WorkspaceView {
     /// `ui.show_fps` as last read. When the setting changes, the window
     /// takes the new value.
     show_fps_setting: bool,
+    /// What the word count / file size item of the status bar shows in
+    /// this window (POL-06 OQ-2). A click changes it; the app does not
+    /// write `settings.json` (F-11).
+    word_count_item: WordCountItem,
+    /// `ui.word_count_item` as last read. When the setting changes, the
+    /// window takes the new value.
+    word_count_item_setting: WordCountItem,
     _subscriptions: Vec<Subscription>,
 }
 
 /// The values of the status bar items of the active tab.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatusValues {
-    /// The mode of the tab.
-    pub mode: ViewMode,
     /// "Ln 3, Col 4", in modes that show the editor.
     pub cursor: Option<String>,
-    /// "1,204 words", for Markdown.
+    /// The file has a word count: it is Markdown (F-3). Other files show
+    /// their size in place of it, with no click (POL-06 OQ-5).
+    pub has_word_count: bool,
+    /// "1,204 words", for Markdown, after the first parse.
     pub words: Option<String>,
+    /// "12.4 KB": the size of the file as a save writes it now (POL-06).
+    pub file_size: Option<String>,
     /// The file loads for longer than the loading indicator delay.
     pub loading: bool,
     /// The tab has unsaved changes.
@@ -314,8 +324,8 @@ pub struct StatusValues {
     pub line_ending: Option<&'static str>,
     /// The encoding.
     pub encoding: Option<String>,
-    /// The active tab is a diff tab: the status bar shows "Diff" for the
-    /// mode.
+    /// The active tab is a diff tab: the status bar shows "Diff" (POL-06
+    /// OQ-4). Other tabs show no view mode: the title bar shows it.
     pub diff: bool,
 }
 
@@ -363,8 +373,9 @@ impl WorkspaceView {
         // The drop feedback moves to another window: draw again, so that
         // this window shows or hides its overlay.
         let drop_window = cx.observe_global::<ExternalDropWindow>(|_, cx| cx.notify());
-        // A change of `editor.scroll_sync` or `ui.show_fps` in the settings
-        // file applies to the window: the user changed it on purpose.
+        // A change of `editor.scroll_sync`, `ui.show_fps` or
+        // `ui.word_count_item` in the settings file applies to the window:
+        // the user changed it on purpose.
         let settings = cx.observe_global_in::<SettingsStore>(window, |this, window, cx| {
             let setting = SettingsStore::global(cx).settings().editor.scroll_sync;
             if setting != this.scroll_sync_setting {
@@ -376,9 +387,18 @@ impl WorkspaceView {
                 this.show_fps_setting = show_fps;
                 this.set_show_fps(show_fps, window, cx);
             }
+            let word_count_item = SettingsStore::global(cx).settings().ui.word_count_item;
+            if word_count_item != this.word_count_item_setting {
+                this.word_count_item_setting = word_count_item;
+                this.word_count_item = word_count_item;
+            }
+            // `ui.show_zoom` and `ui.show_word_count` are read when the
+            // status bar draws.
+            cx.notify();
         });
         let scroll_sync = SettingsStore::global(cx).settings().editor.scroll_sync;
         let show_fps = SettingsStore::global(cx).settings().ui.show_fps;
+        let word_count_item = SettingsStore::global(cx).settings().ui.word_count_item;
         // A-2: with "follow macOS", the theme follows the appearance.
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
             ThemeStore::system_appearance_changed(window.appearance(), cx);
@@ -433,6 +453,8 @@ impl WorkspaceView {
             last_status: None,
             frame_rate: None,
             show_fps_setting: show_fps,
+            word_count_item,
+            word_count_item_setting: word_count_item,
             _subscriptions: vec![
                 activation,
                 focus_lost,
@@ -3303,11 +3325,12 @@ impl WorkspaceView {
             return StatusValues::default();
         };
         StatusValues {
-            mode: document.mode(),
             cursor: document.cursor_position(cx).map(|pos| {
                 strings::cursor_position(pos.line as usize + 1, pos.character as usize + 1)
             }),
+            has_word_count: !document.kind().source_only(),
             words: document.word_count(cx).map(strings::word_count),
+            file_size: document.file_size().map(strings::file_size),
             loading: document.is_loading(cx),
             dirty: document.is_dirty(),
             // A file that cannot be edited. A tab with no preview (Source
@@ -3339,8 +3362,71 @@ impl WorkspaceView {
         }
     }
 
-    /// The status bar for the active tab (PRD §6): view mode, cursor, word
-    /// count, unsaved state; line endings and encoding on the right.
+    /// What the word count / file size item of this window shows now
+    /// (POL-06).
+    pub fn word_count_item(&self) -> WordCountItem {
+        self.word_count_item
+    }
+
+    /// Show the other value in the word count / file size item of this
+    /// window (a click on it).
+    pub fn toggle_word_count_item(&mut self, cx: &mut Context<Self>) {
+        self.word_count_item = self.word_count_item.toggled();
+        cx.notify();
+    }
+
+    /// The word count / file size item (POL-06): the word count or the file
+    /// size of a Markdown file, as the window chose; a click shows the
+    /// other. A file that is not Markdown shows its size, and a click does
+    /// nothing (OQ-5). `None` while the value is not known yet.
+    fn render_word_count(
+        &self,
+        has_word_count: bool,
+        words: Option<String>,
+        file_size: Option<String>,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        if !SettingsStore::global(cx).settings().ui.show_word_count {
+            return None;
+        }
+        let (text, tooltip) = match (has_word_count, self.word_count_item) {
+            (false, _) => (file_size?, strings::STATUS_FILE_SIZE_ONLY_TOOLTIP),
+            (true, WordCountItem::Words) => (words?, strings::STATUS_WORD_COUNT_TOOLTIP),
+            (true, WordCountItem::Size) => (file_size?, strings::STATUS_FILE_SIZE_TOOLTIP),
+        };
+        Some(
+            div()
+                .id("word-count")
+                .debug_selector(|| "word-count".into())
+                .child(text)
+                .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+                .when(has_word_count, |item| {
+                    item.cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_word_count_item(cx)))
+                }),
+        )
+    }
+
+    /// The zoom of the window (E-12, POL-06 OQ-1), when it is not 100% and
+    /// `ui.show_zoom` is on. A click resets it, as ⌘0 does.
+    fn render_zoom(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        if self.zoom.is_default() || !SettingsStore::global(cx).settings().ui.show_zoom {
+            return None;
+        }
+        Some(
+            div()
+                .id("zoom")
+                .debug_selector(|| "zoom".into())
+                .cursor_pointer()
+                .child(strings::zoom_percent(self.zoom.percent()))
+                .tooltip(|window, cx| Tooltip::new(strings::STATUS_ZOOM_TOOLTIP).build(window, cx))
+                .on_click(cx.listener(|this, _, _, cx| this.set_zoom(Zoom::default(), cx))),
+        )
+    }
+
+    /// The status bar for the active tab (PRD §6): cursor, word count or
+    /// file size, unsaved state; zoom, line endings and encoding on the
+    /// right. A diff tab shows "Diff".
     fn render_status_bar(
         &self,
         status: StatusValues,
@@ -3349,9 +3435,10 @@ impl WorkspaceView {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let StatusValues {
-            mode,
             cursor,
+            has_word_count,
             words,
+            file_size,
             loading,
             dirty,
             read_only,
@@ -3373,22 +3460,18 @@ impl WorkspaceView {
                     .gap(px(layout::STATUS_ITEM_GAP))
                     .children(self.render_status_branch(cx))
                     .children(self.render_status_sync(cx))
-                    .child(div().id("view-mode").child(if diff {
-                        strings::STATUS_DIFF
-                    } else {
-                        mode.label()
-                    }))
+                    .when(diff, |bar| {
+                        bar.child(
+                            div()
+                                .id("status-diff")
+                                .debug_selector(|| "status-diff".into())
+                                .child(strings::STATUS_DIFF),
+                        )
+                    })
                     .when_some(cursor, |bar, cursor| {
                         bar.child(div().id("cursor-position").child(cursor))
                     })
-                    .when_some(words, |bar, words| {
-                        bar.child(
-                            div()
-                                .id("word-count")
-                                .debug_selector(|| "word-count".into())
-                                .child(words),
-                        )
-                    })
+                    .children(self.render_word_count(has_word_count, words, file_size, cx))
                     .when(loading, |bar| {
                         bar.child(
                             div()
@@ -3416,6 +3499,7 @@ impl WorkspaceView {
                     .when(idle, |bar| bar.child(render_idle(cx)))
                     .children(self.render_session_notice(cx))
                     .children(self.render_settings_status(cx))
+                    .children(self.render_zoom(cx))
                     .when_some(language, |bar, language| {
                         bar.child(
                             div()
@@ -3791,8 +3875,8 @@ struct ModeButton {
     id: &'static str,
     mode: ViewMode,
     icon: IconName,
-    /// The label with `ui.mode_switch: "icons_and_labels"`. The tooltip is
-    /// the mode name of the status bar ([`ViewMode::label`]).
+    /// The label with `ui.mode_switch: "icons_and_labels"`, and the
+    /// tooltip ([`ViewMode::label`]).
     label: &'static str,
 }
 

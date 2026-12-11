@@ -76,7 +76,7 @@ pub const FIND_REPLACE_INDENT: f32 = FIND_TOGGLE_WIDTH + BAR_GAP;
 /// after it do not move while the count changes.
 pub const FIND_STATUS_MIN_WIDTH: f32 = 72.;
 
-/// Space between the items of the status bar (view mode, cursor, edited).
+/// Space between the items of the status bar (cursor, word count, edited).
 pub const STATUS_ITEM_GAP: f32 = 12.;
 
 /// Gap between a small icon and its text (the branch in the status bar).

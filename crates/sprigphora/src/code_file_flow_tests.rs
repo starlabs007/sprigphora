@@ -166,7 +166,7 @@ impl Flow {
         cx.read(|cx| document.read(cx).kind())
     }
 
-    fn shows(&self, selector: &'static str, cx: &TestAppContext) -> bool {
+    pub(crate) fn shows(&self, selector: &'static str, cx: &TestAppContext) -> bool {
         self.visual(cx).debug_bounds(selector).is_some()
     }
 
@@ -182,11 +182,12 @@ fn a_rust_file_opens_in_source_mode_only(cx: &mut TestAppContext) {
     assert_eq!(flow.kind(cx), FileKind::Code("rust"));
     assert_eq!(flow.mode(cx), ViewMode::Source);
     assert_eq!(flow.editor_text(cx), RUST);
-    // No mode switch, the language in the status bar, no word count.
+    // No mode switch, the language in the status bar, no word count: the
+    // word count item shows the file size (POL-06 OQ-5).
     assert!(!flow.shows("mode-switch", cx));
     assert_eq!(flow.status_language(cx), Some("Rust"));
     assert_eq!(flow.word_count(cx), None);
-    assert!(!flow.shows("word-count", cx));
+    assert!(flow.shows("word-count", cx));
     // No preview parse.
     assert!(flow.preview_items(cx).is_empty());
 

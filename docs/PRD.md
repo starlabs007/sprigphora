@@ -166,7 +166,7 @@ rendering, performance, tests) is in [TDD.md](TDD.md).
 ├───────────────┤                                              │     │     │
 │ [Files|Git|🔍]│                                              │     │     │
 ├───────────────┴──────────────────────────────────────────────┴─────┴─────┤
-│ main ↑1 ↓0 · 3 changes │ Ln 12, Col 4 │ 1,204 words │ Markdown │ UTF-8   │  status bar
+│ main ↑1 ↓0 · 3 changes │ Ln 12, Col 4 │ 1,204 words │ 110% │ LF │ UTF-8  │  status bar
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -174,7 +174,13 @@ rendering, performance, tests) is in [TDD.md](TDD.md).
   A switch at the bottom (or top) selects the panel.
 - **Content area**: tabs and one or more panes.
 - **Right side** (v1.1): minimap next to the editor, and an outline panel (toggle).
-- **Status bar**: branch and sync state, cursor position, word count, mode.
+- **Status bar**: branch and sync state, cursor position, word count (a click
+  shows the file size, and a second click the word count again), notices; on
+  the right the zoom (when it is not 100 %; a click resets it), the language
+  of a file that is not Markdown, line endings and encoding. No view mode:
+  the title bar mode switch shows it; a diff tab shows "Diff". The settings
+  `ui.show_zoom`, `ui.show_word_count` and `ui.word_count_item` (K-1) control
+  the zoom and word count items (POL-06).
 - The look follows Markforge: translucent backdrop, quiet chrome, content first.
 
 ## 7. Functional requirements

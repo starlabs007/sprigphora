@@ -6,8 +6,8 @@ use crate::{
     DEFAULT_EDITOR_FONT_SIZE, DEFAULT_LINE_NUMBERS, DEFAULT_MARKDOWN_HIGHLIGHTING,
     DEFAULT_PLAIN_SOURCE_MB, DEFAULT_PREVIEW_CONTENT_WIDTH, DEFAULT_PREVIEW_FONT_FAMILY,
     DEFAULT_PREVIEW_FONT_SIZE, DEFAULT_PREVIEW_ON_SAVE_MB, DEFAULT_SCROLL_SYNC, DEFAULT_SHOW_FPS,
-    DEFAULT_SOFT_WRAP, DEFAULT_UI_FONT_FAMILY, DEFAULT_UI_FONT_SIZE, FONT_SIZE_RANGE,
-    LARGE_FILE_MB_RANGE, SYSTEM_FONT, Settings,
+    DEFAULT_SHOW_WORD_COUNT, DEFAULT_SHOW_ZOOM, DEFAULT_SOFT_WRAP, DEFAULT_UI_FONT_FAMILY,
+    DEFAULT_UI_FONT_SIZE, FONT_SIZE_RANGE, LARGE_FILE_MB_RANGE, SYSTEM_FONT, Settings,
 };
 
 /// Text of a new `settings.json`. The app writes it only when the user opens
@@ -30,6 +30,8 @@ pub fn default_settings_text() -> String {
     let appearance = serde_json::to_string(&defaults.appearance).expect("an enum value serializes");
     let mode_switch =
         serde_json::to_string(&defaults.ui.mode_switch).expect("an enum value serializes");
+    let word_count_item =
+        serde_json::to_string(&defaults.ui.word_count_item).expect("an enum value serializes");
     let open_file_mode =
         serde_json::to_string(&defaults.view.open_file_mode).expect("an enum value serializes");
     let new_file_mode =
@@ -68,7 +70,16 @@ pub fn default_settings_text() -> String {
     "mode_switch": {mode_switch},
     // Show the frame rate in the status bar: frames drawn in the last
     // second and the slowest frame. For checks of smooth scrolling.
-    "show_fps": {DEFAULT_SHOW_FPS}
+    "show_fps": {DEFAULT_SHOW_FPS},
+    // Show the zoom of the window (⌘+, ⌘-) in the status bar when it is
+    // not 100%. A click on it resets the zoom.
+    "show_zoom": {DEFAULT_SHOW_ZOOM},
+    // Show the word count / file size item in the status bar.
+    "show_word_count": {DEFAULT_SHOW_WORD_COUNT},
+    // What that item shows in a new window: "words" or "size". A click on
+    // the item changes it in that window. A file that is not Markdown
+    // always shows its size.
+    "word_count_item": {word_count_item}
   }},
 
   // The view of a tab.

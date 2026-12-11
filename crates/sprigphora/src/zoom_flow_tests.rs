@@ -153,6 +153,34 @@ fn zoom_keys_change_the_editor_and_preview_fonts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_status_bar_shows_the_zoom_when_it_is_not_100_percent(cx: &mut TestAppContext) {
+    let flow = open(&long_text(), cx);
+    let shows_zoom = |cx: &TestAppContext| flow.visual(cx).debug_bounds("zoom").is_some();
+    // At 100% (POL-06 OQ-1): no zoom item.
+    assert!(!shows_zoom(cx));
+    flow.keys("cmd-= cmd-=", cx);
+    assert!(shows_zoom(cx));
+    assert_eq!(
+        sprig_ui::strings::zoom_percent(flow.zoom(cx).percent()),
+        "120%"
+    );
+    flow.keys("cmd-0", cx);
+    assert!(!shows_zoom(cx));
+
+    // A click on the item resets the zoom, as ⌘0.
+    flow.keys("cmd--", cx);
+    let bounds = flow
+        .visual(cx)
+        .debug_bounds("zoom")
+        .expect("the zoom shows");
+    flow.visual(cx)
+        .simulate_click(bounds.center(), gpui::Modifiers::none());
+    flow.draw(cx);
+    assert!(flow.zoom(cx).is_default());
+    assert!(!shows_zoom(cx));
+}
+
+#[gpui::test]
 fn zoom_stops_at_the_limits(cx: &mut TestAppContext) {
     let flow = open(&long_text(), cx);
     assert!(!flow.action_available(&ResetZoom, cx));

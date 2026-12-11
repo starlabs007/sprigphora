@@ -55,7 +55,7 @@ impl FileKind {
     }
 
     /// The language name of the status bar. `None` for Markdown, which
-    /// shows its view mode and word count there instead.
+    /// shows its word count there instead.
     pub fn label(self) -> Option<&'static str> {
         match self {
             FileKind::Markdown => None,
