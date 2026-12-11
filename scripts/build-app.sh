@@ -14,6 +14,8 @@ app_name=Sprigphora
 targets=(aarch64-apple-darwin x86_64-apple-darwin)
 plist=bundle/Info.plist
 icon=bundle/Sprigphora.icns
+# Compiled from bundle/icon/Sprigphora.icon (#92); see bundle/icon/README.md.
+assets=bundle/Assets.car
 out=target/bundle
 app="$out/$app_name.app"
 
@@ -53,7 +55,7 @@ done
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "target/universal/$bin" "$app/Contents/MacOS/$bin"
-cp "$icon" "$app/Contents/Resources/"
+cp "$icon" "$assets" "$app/Contents/Resources/"
 cp "$plist" "$app/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"
