@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.25 (V1.0-06: find in the preview, no ⌘F exception to §7.4, #81) |
+| Status | Draft v0.26 (V1.0-07: E-14 select and copy in the preview, #166) |
 | Date | 2026-12-10 |
 | License | MIT (public, free, open source) |
 | Platform | macOS 14 Sonoma or later (Apple silicon and Intel) |
@@ -272,6 +272,7 @@ mode, where the preview marks the matches too.
 | E-11 | Folding of headings and code blocks. | P2 |
 | E-12 | Zoom editor and preview (⌘+ / ⌘- / ⌘0): 10 % steps from 50 % to 300 %, per window. The UI font does not change. The zoom is not written to the settings file. | P0 |
 | E-13 | Find history: ↑ / ↓ in the find field show earlier queries. | v1.1 |
+| E-14 | Read mode and the preview of split modes: select text with the mouse (drag, double-click word, triple-click paragraph, shift-click) and ⌘A. ⌘C copies the selected text as plain text: the rendered text with no Markdown markers and no formatting. | P0 |
 
 ### 7.5 Markdown support and syntax highlighting
 

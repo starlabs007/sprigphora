@@ -1329,10 +1329,10 @@ impl DocumentView {
         }
     }
 
-    /// The selected editor text, for the find field when the bar opens
-    /// (#51 Q2). `None` keeps the last query:
-    /// - the editor does not show or does not have the focus (the focus is
-    ///   in the find bar, or the tab is in Read mode);
+    /// The selected editor or preview text, for the find field when the
+    /// bar opens (#51 Q2, OQ-5 of #166). `None` keeps the last query:
+    /// - neither the editor nor the preview has the focus (the focus is in
+    ///   the find bar);
     /// - no selection, or a selection on more than one line (not a usual
     ///   query);
     /// - the selection is a match of the last query: find selects its
@@ -1345,10 +1345,16 @@ impl DocumentView {
         (!is_match).then_some(text)
     }
 
-    /// The selected editor text, if the editor shows, has the focus and has
-    /// a selection on one line: the text for the find field (⌘F) and the
-    /// Search panel (⌘⇧F).
+    /// The selected text, if the editor or the preview shows, has the
+    /// focus and has a selection on one line: the text for the find field
+    /// (⌘F) and the Search panel (⌘⇧F). The preview gives its plain text
+    /// (OQ-5 of #166).
     pub fn selected_line_text(&self, window: &Window, cx: &App) -> Option<String> {
+        let preview = self.preview.read(cx);
+        if self.mode.shows_preview() && preview.focus_handle(cx).is_focused(window) {
+            let text = preview.selected_text()?;
+            return (!text.contains('\n')).then_some(text);
+        }
         let editor = self.editor.as_ref().filter(|_| self.mode.shows_editor())?;
         let editor = editor.read(cx);
         if !editor.focus_handle(cx).is_focused(window) {

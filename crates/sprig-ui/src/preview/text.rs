@@ -48,6 +48,9 @@ pub struct Piece {
     pub item: usize,
     /// Its bytes in [`PreviewText::text`].
     pub range: Range<usize>,
+    /// Source text (a code block, an HTML block, the front matter): a
+    /// triple-click selects one line of it, not all of it (#166).
+    pub code: bool,
 }
 
 /// A piece, as a node holds it.
@@ -58,6 +61,8 @@ pub struct PieceRef<'a> {
     /// Where it comes from in the source. A run can be longer than `text`
     /// (the front matter shows without its last line breaks).
     pub source: &'a [SourceRun],
+    /// Source text: see [`Piece::code`].
+    pub code: bool,
 }
 
 impl<'a> PieceRef<'a> {
@@ -65,6 +70,15 @@ impl<'a> PieceRef<'a> {
         Self {
             text: &text.text,
             source: &text.source,
+            code: false,
+        }
+    }
+
+    fn code(text: &'a str, source: &'a [SourceRun]) -> Self {
+        Self {
+            text,
+            source,
+            code: true,
         }
     }
 }
@@ -79,10 +93,9 @@ pub fn for_each_piece<'a>(node: &'a Node, f: &mut impl FnMut(PieceRef<'a>)) {
         // The renderer draws the text without its last line breaks, also
         // when the box is collapsed (then nothing shows, but the number is
         // the same).
-        Node::FrontMatter { text, source, .. } => f(PieceRef {
-            text: text.trim_end_matches('\n'),
-            source,
-        }),
+        Node::FrontMatter { text, source, .. } => {
+            f(PieceRef::code(text.trim_end_matches('\n'), source));
+        }
         Node::Heading { text, .. } => f(PieceRef::rich(text)),
         Node::Paragraph(segments) => {
             for segment in segments {
@@ -91,7 +104,7 @@ pub fn for_each_piece<'a>(node: &'a Node, f: &mut impl FnMut(PieceRef<'a>)) {
                 }
             }
         }
-        Node::Code { code, source, .. } => f(PieceRef { text: code, source }),
+        Node::Code { code, source, .. } => f(PieceRef::code(code, source)),
         Node::List(items) => {
             for ListItem { children, .. } in items {
                 children.iter().for_each(|child| for_each_piece(child, f));
@@ -110,7 +123,7 @@ pub fn for_each_piece<'a>(node: &'a Node, f: &mut impl FnMut(PieceRef<'a>)) {
                 }
             }
         }
-        Node::Html { html, source } => f(PieceRef { text: html, source }),
+        Node::Html { html, source } => f(PieceRef::code(html, source)),
         Node::Rule => {}
     }
 }
@@ -119,6 +132,7 @@ pub fn for_each_piece<'a>(node: &'a Node, f: &mut impl FnMut(PieceRef<'a>)) {
 const EMPTY: PieceRef<'static> = PieceRef {
     text: "",
     source: &[],
+    code: false,
 };
 
 /// The number of columns that the renderer draws for a table with
@@ -145,6 +159,7 @@ impl PreviewText {
                 model.pieces.push(Piece {
                     item: ix,
                     range: start..model.text.len(),
+                    code: piece.code,
                 });
             });
             if matches!(item.node, Node::FrontMatter { .. }) {

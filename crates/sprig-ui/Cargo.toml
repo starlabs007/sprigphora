@@ -86,6 +86,8 @@ sprig-git.workspace = true
 sprig-diff.workspace = true
 # Columns of wide chars in the diff view (CJK, emoji).
 unicode-width.workspace = true
+# Word edges for a double-click in the preview (#166).
+unicode-segmentation.workspace = true
 futures-channel.workspace = true
 ropey.workspace = true
 serde_json.workspace = true
