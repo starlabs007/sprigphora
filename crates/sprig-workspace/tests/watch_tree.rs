@@ -271,6 +271,85 @@ fn a_new_file_at_the_old_path_after_a_rename_shows() {
     );
 }
 
+/// The batches of a real folder move just after a change in it (#199):
+/// FSEvents can give the path in the folder the flags of the change, so
+/// its event comes before the move, at its old path. The folder is read
+/// again at its new place after the move.
+#[test]
+fn a_write_in_a_folder_before_its_move_keeps_the_node() {
+    let mut flow = Flow::new();
+    let sub = flow.id("docs/sub").unwrap();
+    let b = flow.id("docs/sub/b.md").unwrap();
+    fs::write(flow.path("docs/sub/b.md"), "changed").unwrap();
+    fs::rename(flow.path("docs/sub"), flow.path("other/sub")).unwrap();
+    flow.send(vec![
+        FsEvent::Modified(flow.path("docs/sub/b.md")),
+        FsEvent::Renamed {
+            from: flow.path("docs/sub"),
+            to: flow.path("other/sub"),
+        },
+    ]);
+    assert_eq!(flow.id("other/sub"), Some(sub), "the folder keeps its node");
+    assert_eq!(
+        flow.id("other/sub/b.md"),
+        Some(b),
+        "the file keeps its node"
+    );
+    assert_eq!(flow.id("docs/sub"), None);
+}
+
+#[test]
+fn a_delete_in_a_folder_before_its_move_does_not_show() {
+    let mut flow = Flow::new();
+    fs::remove_file(flow.path("docs/sub/b.md")).unwrap();
+    fs::rename(flow.path("docs/sub"), flow.path("other/sub")).unwrap();
+    flow.send(vec![
+        FsEvent::Removed(flow.path("docs/sub/b.md")),
+        FsEvent::Renamed {
+            from: flow.path("docs/sub"),
+            to: flow.path("other/sub"),
+        },
+    ]);
+    assert!(flow.id("other/sub").is_some());
+    assert_eq!(flow.id("other/sub/b.md"), None, "a deleted file goes");
+}
+
+#[test]
+fn a_new_file_in_a_folder_before_its_move_shows() {
+    let mut flow = Flow::new();
+    let b = flow.id("docs/sub/b.md").unwrap();
+    fs::write(flow.path("docs/sub/c.md"), "new").unwrap();
+    fs::rename(flow.path("docs/sub"), flow.path("other/sub")).unwrap();
+    flow.send(vec![
+        FsEvent::Created(flow.path("docs/sub/c.md")),
+        FsEvent::Renamed {
+            from: flow.path("docs/sub"),
+            to: flow.path("other/sub"),
+        },
+    ]);
+    assert!(flow.id("other/sub/c.md").is_some(), "the new file shows");
+    assert_eq!(flow.id("other/sub/b.md"), Some(b));
+}
+
+/// A folder moved out of the workspace: the events in it change nothing
+/// that shows, and nothing of it is left.
+#[test]
+fn a_write_in_a_folder_before_its_move_out_of_the_workspace() {
+    let mut flow = Flow::new();
+    let away = tempfile::tempdir().unwrap();
+    fs::write(flow.path("docs/sub/b.md"), "changed").unwrap();
+    fs::rename(flow.path("docs/sub"), away.path().join("sub")).unwrap();
+    flow.send(vec![
+        FsEvent::Modified(flow.path("docs/sub/b.md")),
+        FsEvent::Renamed {
+            from: flow.path("docs/sub"),
+            to: away.path().join("sub"),
+        },
+    ]);
+    assert_eq!(flow.id("docs/sub"), None);
+    assert_eq!(flow.id("docs/sub/b.md"), None);
+}
+
 #[test]
 fn rescan_reads_loaded_folders_again() {
     let mut flow = Flow::new();
@@ -614,6 +693,26 @@ fn real_watcher_move_out_of_the_folder() {
     fs::rename(real.path("docs/a.md"), trash.path().join("a.md")).unwrap();
     real.wait("the file goes", |real| real.id("docs/a.md").is_none());
     assert!(real.touched("docs/a.md"), "the tab sees the file go");
+}
+
+/// A write in a loaded folder, then at once a move of the folder (#199,
+/// OQ-3): the file moves with the folder and keeps its node.
+#[test]
+fn real_watcher_write_then_move_the_folder() {
+    let mut real = Real::new(|_| {});
+    let sub = real.id("docs/sub").unwrap();
+    let b = real.id("docs/sub/b.md").unwrap();
+    fs::write(real.path("docs/sub/b.md"), "changed").unwrap();
+    fs::rename(real.path("docs/sub"), real.path("other/sub")).unwrap();
+    real.wait("the folder moves with its file", |real| {
+        real.id("docs/sub").is_none() && real.id("other/sub/b.md").is_some()
+    });
+    assert_eq!(real.id("other/sub"), Some(sub), "the folder keeps its node");
+    assert_eq!(
+        real.id("other/sub/b.md"),
+        Some(b),
+        "the file keeps its node"
+    );
 }
 
 /// A safe save (a temp file renamed over the file, as TextEdit saves) and

@@ -58,34 +58,30 @@ pub fn resolve_tree_changes(
         path.parent().is_some_and(|parent| loaded.contains(parent))
             && !is_never_shown_path(path, root)
     };
+    let mut renames: Vec<Option<Vec<TreeChange>>> = batch
+        .iter()
+        .map(|event| match event {
+            FsEvent::Renamed { from, to } => Some(resolve_rename(from, to, shown)),
+            _ => None,
+        })
+        .collect();
     let covered = covered_by_a_later_rename(batch);
+    let held = held_for_a_later_folder_rename(batch, &renames, shown);
+    let rescan_after: HashSet<usize> = held.iter().flatten().copied().collect();
     let mut changes = Vec::new();
-    for (event, covered) in batch.iter().zip(covered) {
+    for (ix, event) in batch.iter().enumerate() {
         match event {
             FsEvent::Created(path) | FsEvent::Removed(path) | FsEvent::Modified(path) => {
-                if shown(path) && !covered {
+                if shown(path) && !covered[ix] && held[ix].is_none() {
                     changes.push(state_of(path));
                 }
             }
-            FsEvent::Renamed { from, to } => match (shown(from), shown(to)) {
-                (true, true) => match state_of(to) {
-                    TreeChange::Exists { kind, .. } if !exists(from) || same_item(from, to) => {
-                        changes.push(TreeChange::Renamed {
-                            from: from.clone(),
-                            to: to.clone(),
-                            kind,
-                        });
-                    }
-                    // Not a plain rename any more: give each path its state.
-                    to_state => {
-                        changes.push(state_of(from));
-                        changes.push(to_state);
-                    }
-                },
-                (true, false) => changes.push(state_of(from)),
-                (false, true) => changes.push(state_of(to)),
-                (false, false) => {}
-            },
+            FsEvent::Renamed { to, .. } => {
+                changes.extend(renames[ix].take().unwrap_or_default());
+                if rescan_after.contains(&ix) {
+                    changes.push(TreeChange::Rescan(to.clone()));
+                }
+            }
             FsEvent::Rescan(folder) => {
                 // The folder itself can be new or gone.
                 if folder != root && shown(folder) {
@@ -102,6 +98,32 @@ pub fn resolve_tree_changes(
     changes
 }
 
+/// The changes of one `Renamed` event, with the disk read.
+fn resolve_rename(from: &Path, to: &Path, shown: impl Fn(&Path) -> bool) -> Vec<TreeChange> {
+    match (shown(from), shown(to)) {
+        (true, true) => match state_of(to) {
+            TreeChange::Exists { kind, .. } if !exists(from) || same_item(from, to) => {
+                vec![TreeChange::Renamed {
+                    from: from.to_path_buf(),
+                    to: to.to_path_buf(),
+                    kind,
+                }]
+            }
+            // Not a plain rename any more: give each path its state.
+            to_state => vec![state_of(from), to_state],
+        },
+        (true, false) => vec![state_of(from)],
+        (false, true) => vec![state_of(to)],
+        (false, false) => vec![],
+    }
+}
+
+/// Whether the changes of a `Renamed` event move the node (and, for a
+/// folder, its loaded children) to the new path.
+fn is_plain_rename(changes: &[TreeChange]) -> bool {
+    matches!(changes, [TreeChange::Renamed { .. }])
+}
+
 /// For each event of `batch`: whether it is a `Created`, `Removed` or
 /// `Modified` event of a path that a later `Renamed` of the batch starts
 /// from or goes to (#196). The rename reads the disk state of each of its
@@ -114,8 +136,8 @@ pub fn resolve_tree_changes(
 /// `Batcher` can move its event before the rename, but the rename reads
 /// the disk (for example a new file at the old path).
 ///
-/// Known limit: only the paths of the rename itself are covered, not the
-/// paths below a renamed folder (see TDD §8.2).
+/// The paths below a renamed folder are not covered here (a `Removed` there
+/// can be a real delete): see [`held_for_a_later_folder_rename`].
 fn covered_by_a_later_rename(batch: &[FsEvent]) -> Vec<bool> {
     let mut later_renames: HashSet<&Path> = HashSet::new();
     let mut covered = vec![false; batch.len()];
@@ -132,6 +154,46 @@ fn covered_by_a_later_rename(batch: &[FsEvent]) -> Vec<bool> {
         }
     }
     covered
+}
+
+/// For each event of `batch`: the index of the nearest later `Renamed`
+/// that moves a folder (a plain rename, `renames[ix]`) from a path above
+/// it, if the event is a `Created`, `Removed` or `Modified` event of a path
+/// that the tree shows (V1.0-15, #199). The same FSEvents flags as in
+/// [`covered_by_a_later_rename`] can give `[Modified(old/x.md), Renamed {
+/// old → new }]`: at its old path `x.md` is gone from disk, so it would be
+/// removed, and it would not move with the folder. Such an event is held,
+/// and the folder at its new place is read again after the rename
+/// (`TreeChange::Rescan(new)`): a reload keeps the ids of the nodes that
+/// still exist, a deleted file goes, and a new file shows.
+fn held_for_a_later_folder_rename(
+    batch: &[FsEvent],
+    renames: &[Option<Vec<TreeChange>>],
+    shown: impl Fn(&Path) -> bool,
+) -> Vec<Option<usize>> {
+    // The plain renames after the event, the nearest last.
+    let mut later_renames: Vec<(usize, &Path)> = Vec::new();
+    let mut held = vec![None; batch.len()];
+    for (ix, event) in batch.iter().enumerate().rev() {
+        match event {
+            FsEvent::Renamed { from, .. } => {
+                if renames[ix].as_deref().is_some_and(is_plain_rename) {
+                    later_renames.push((ix, from));
+                }
+            }
+            FsEvent::Created(path) | FsEvent::Removed(path) | FsEvent::Modified(path) => {
+                if shown(path) {
+                    held[ix] = later_renames
+                        .iter()
+                        .rev()
+                        .find(|(_, from)| path != from && path.starts_with(from))
+                        .map(|&(rename, _)| rename);
+                }
+            }
+            FsEvent::Rescan(_) => {}
+        }
+    }
+    held
 }
 
 fn exists(path: &Path) -> bool {
@@ -319,6 +381,157 @@ mod tests {
         assert_eq!(
             covered_by_a_later_rename(&batch),
             [true, false, false, false, false, true, false]
+        );
+    }
+
+    /// The disk after `docs/sub` moved to `other/sub` (with `b.md` in it),
+    /// and the loaded folders from before the move.
+    fn moved_folder() -> (tempfile::TempDir, PathBuf, HashSet<PathBuf>) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::create_dir_all(root.join("other/sub")).unwrap();
+        fs::write(root.join("other/sub/b.md"), "x").unwrap();
+        let loaded = HashSet::from([
+            root.clone(),
+            root.join("docs"),
+            root.join("docs/sub"),
+            root.join("other"),
+        ]);
+        (dir, root, loaded)
+    }
+
+    fn folder_move(root: &Path) -> FsEvent {
+        FsEvent::Renamed {
+            from: root.join("docs/sub"),
+            to: root.join("other/sub"),
+        }
+    }
+
+    fn folder_moved(root: &Path) -> TreeChange {
+        TreeChange::Renamed {
+            from: root.join("docs/sub"),
+            to: root.join("other/sub"),
+            kind: NodeKind::Folder,
+        }
+    }
+
+    #[test]
+    fn events_below_a_folder_before_its_move_are_held_for_a_rescan() {
+        let (_dir, root, loaded) = moved_folder();
+        for event in [
+            FsEvent::Modified(root.join("docs/sub/b.md")),
+            FsEvent::Removed(root.join("docs/sub/gone.md")),
+            FsEvent::Created(root.join("docs/sub/c.md")),
+        ] {
+            let batch = [event.clone(), folder_move(&root)];
+            assert_eq!(
+                resolve_tree_changes(&batch, &root, &loaded),
+                [
+                    folder_moved(&root),
+                    TreeChange::Rescan(root.join("other/sub"))
+                ],
+                "{event:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn many_held_events_give_one_rescan() {
+        let (_dir, root, loaded) = moved_folder();
+        let batch = [
+            FsEvent::Modified(root.join("docs/sub/b.md")),
+            FsEvent::Modified(root.join("docs/other.md")),
+            FsEvent::Removed(root.join("docs/sub/gone.md")),
+            folder_move(&root),
+        ];
+        assert_eq!(
+            resolve_tree_changes(&batch, &root, &loaded),
+            [
+                TreeChange::Gone(root.join("docs/other.md")),
+                folder_moved(&root),
+                TreeChange::Rescan(root.join("other/sub")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_move_with_no_event_below_it_adds_no_rescan() {
+        let (_dir, root, loaded) = moved_folder();
+        let batch = [
+            FsEvent::Modified(root.join("other/sub/b.md")),
+            folder_move(&root),
+            // After the move: not held.
+            FsEvent::Modified(root.join("docs/sub/b.md")),
+        ];
+        assert_eq!(
+            resolve_tree_changes(&batch, &root, &loaded),
+            [
+                folder_moved(&root),
+                TreeChange::Gone(root.join("docs/sub/b.md"))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_moved_out_of_the_loaded_tree_holds_nothing() {
+        let (_dir, root, mut loaded) = moved_folder();
+        loaded.remove(&root.join("other"));
+        let batch = [
+            FsEvent::Modified(root.join("docs/sub/b.md")),
+            folder_move(&root),
+        ];
+        assert_eq!(
+            resolve_tree_changes(&batch, &root, &loaded),
+            [
+                TreeChange::Gone(root.join("docs/sub/b.md")),
+                TreeChange::Gone(root.join("docs/sub")),
+            ]
+        );
+    }
+
+    #[test]
+    fn events_in_a_folder_that_is_not_loaded_are_not_held() {
+        let (_dir, root, mut loaded) = moved_folder();
+        loaded.remove(&root.join("docs/sub"));
+        let batch = [
+            FsEvent::Modified(root.join("docs/sub/b.md")),
+            folder_move(&root),
+        ];
+        assert_eq!(
+            resolve_tree_changes(&batch, &root, &loaded),
+            [folder_moved(&root)]
+        );
+    }
+
+    #[test]
+    fn a_held_event_waits_for_the_nearest_folder_move() {
+        // `docs/sub` moved to `docs/sub2`, then `docs` to `other/docs`. Both
+        // count as plain renames here (no disk read).
+        let root = PathBuf::from("/w");
+        let loaded = HashSet::from([root.clone(), root.join("docs"), root.join("docs/sub")]);
+        let batch = [
+            FsEvent::Modified(root.join("docs/sub/b.md")),
+            FsEvent::Renamed {
+                from: root.join("docs/sub"),
+                to: root.join("docs/sub2"),
+            },
+            FsEvent::Renamed {
+                from: root.join("docs"),
+                to: root.join("other/docs"),
+            },
+        ];
+        let renames: Vec<_> = batch
+            .iter()
+            .map(|event| match event {
+                FsEvent::Renamed { .. } => Some(vec![folder_moved(&root)]),
+                _ => None,
+            })
+            .collect();
+        let shown = |path: &Path| path.parent().is_some_and(|parent| loaded.contains(parent));
+        assert_eq!(
+            held_for_a_later_folder_rename(&batch, &renames, shown),
+            [Some(1), None, None]
         );
     }
 }

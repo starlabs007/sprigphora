@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.75 (V1.0-14: real-watcher test sync with a new marker file for each write, #198) |
+| Status | Draft v0.76 (V1.0-15: events below a renamed folder, #199) |
 | Date | 2026-12-11 |
 | Based on | `docs/PRD.md` v0.25 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1025,12 +1025,21 @@ Batch handling (W-7, F-5):
   rename adds a new node. A change after the rename is not lost: `Batcher`
   can move its event before the rename (one entry for each path, at its
   first place), but the rename reads the disk (a new file at the old
-  path shows). Known limits (#196): if the two events come in two
-  batches, the node is still new (OQ-3). An event of a path below a
-  renamed folder is not covered: with `[Modified(old/x.md), Renamed { old
-  → new }]`, `x.md` is removed, and it shows under `new/` only after the
-  next read of that folder (review of #197). A skip is not a fix there: a
-  `Removed(old/x.md)` before the rename is a real delete. On `Rescan`, the loaded folders at and below that
+  path shows). A `Created`, `Removed` or `Modified` event of a path that
+  the tree shows, below the `from` of a later `Renamed` of the batch that
+  moves the node (a plain rename), is held (V1.0-15, #199). After the
+  nearest such rename, `Rescan(to)` is added once: with `[Modified(old/x.md),
+  Renamed { old → new }]`, `x.md` keeps its node under `new/`. Reason: the
+  same FSEvents flags; at its old path `x.md` is gone from disk, so it
+  would be removed and would not move with the folder. A skip is not a
+  fix: a `Removed(old/x.md)` before the rename is a real delete. The
+  rescan reads the disk and keeps the ids of the nodes that still exist,
+  so a change, a delete and a new file are all right. A batch with no
+  such event gets no rescan. An event below the `to` of a later rename is
+  not held: `to` is not a loaded folder before the batch, so the event is
+  dropped, and the rescan reads that folder (#199 OQ-2). Known limit
+  (#196): if the two events come in two batches, the node is still new
+  (OQ-3). On `Rescan`, the loaded folders at and below that
   folder are read again in the background. Batches apply in order, and a
   batch waits for the rescan reads of the batch before it. An event in a
   folder whose first read (an expand) runs makes that folder read again
