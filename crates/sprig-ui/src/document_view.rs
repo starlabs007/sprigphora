@@ -1689,6 +1689,7 @@ impl DocumentView {
             if self.mode.shows_preview() && self.preview.read(cx).shows_revealed_current() {
                 if let Some(place) = &mut self.pending_place {
                     place.preview = None;
+                    place.preview_match = None;
                 }
                 self.reveal_after_place = false;
             }
@@ -2847,6 +2848,13 @@ impl DocumentView {
         }
     }
 
+    /// Whether the preview model is of the current text: no parse waits,
+    /// runs or waits to show, and a large file has no edits that only a
+    /// save or ⌘R shows (TDD §11.4).
+    fn preview_has_text(&self) -> bool {
+        self.parse_task.is_none() && self.pending_doc.is_none() && !self.preview_stale
+    }
+
     /// Gives the panes the pending place. It runs after their layout,
     /// because a new width wraps the lines differently.
     fn apply_place(&mut self, cx: &mut Context<Self>) {
@@ -2871,11 +2879,14 @@ impl DocumentView {
         self.drive(Side::Preview, cx);
         if let Some(line) = place.preview.filter(|_| self.mode.shows_preview()) {
             // A search match that the last frame drew: its exact place, so
-            // the reveal after it does not scroll again (#191).
-            let exact = place.preview_match.is_some_and(|(start, end)| {
-                self.preview
-                    .update(cx, |preview, cx| preview.place_at_source(&(start..end), cx))
-            });
+            // the reveal after it does not scroll again (#191). Not while
+            // the preview model is older than the text: the bytes of the
+            // match would map through its old source map.
+            let exact = self.preview_has_text()
+                && place.preview_match.is_some_and(|(start, end)| {
+                    self.preview
+                        .update(cx, |preview, cx| preview.place_at_source(&(start..end), cx))
+                });
             let target = (!exact)
                 .then(|| self.preview.read(cx).document().item_fraction_at_line(line))
                 .flatten();

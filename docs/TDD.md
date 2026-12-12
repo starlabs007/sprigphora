@@ -1346,10 +1346,13 @@ started, not a newer one in the field). `WorkspaceView::open_at_match`:
   from the view, a new text, an out-of-date result) the place is a
   fraction of the block (`item_fraction_at_line`). In a block whose lines
   wrap to very different row counts, that is not where the match is, so
-  the reveal after the place moves the preview again. Scroll sync (§9.2)
-  still uses the fraction (#191 OQ-2). That reveal is not a user scroll (`Reveal::quiet`): it sends no
-  `PreviewEvent::Scrolled`, so scroll sync does not move the editor from
-  its place. A second click on the same result, with no scroll and no
+  the reveal after the place moves the preview again. That reveal is not
+  a user scroll (`Reveal::quiet`): it sends no `PreviewEvent::Scrolled`,
+  so scroll sync does not move the editor from its place. The exact place
+  is not used while the preview model is older than the text (a parse
+  waits or runs, or a large file has edits that only a save shows): the
+  bytes of the match would map through the old model. Scroll sync (§9.2)
+  still uses the fraction (#191 OQ-2). A second click on the same result, with no scroll and no
   new width since the reveal (`PreviewView::shows_revealed_current`), does
   not move the preview (V1.0-09). At another width the blocks wrap
   differently, so the click places and reveals again.

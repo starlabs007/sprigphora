@@ -906,16 +906,16 @@ fn a_second_click_in_an_uneven_block_moves_no_pane_in_read_mode(cx: &mut TestApp
     check_uneven_block(ViewMode::Read, cx);
 }
 
-/// V1.0-11 (#191): the uneven block shows (below
-/// [`SHOWN_BLOCKS_ABOVE`] blocks at the top of the preview), so the last
-/// frame drew the match. The first click places the
-/// preview by the text layout: it moves one time, and the reveal after it
-/// does not scroll. In a split mode the editor goes to its place too.
 /// The short paragraphs above the uneven block at the top of the preview
 /// before the click: the match shows, but not where the click puts it
 /// (with the block at the top, the match is already at that place).
 const SHOWN_BLOCKS_ABOVE: usize = 2;
 
+/// V1.0-11 (#191): the uneven block shows (below
+/// [`SHOWN_BLOCKS_ABOVE`] blocks at the top of the preview), so the last
+/// frame drew the match. The first click places the preview by the text
+/// layout: it moves one time, and the reveal after it does not scroll. In
+/// a split mode the editor goes to its place too.
 fn check_first_click_in_a_shown_uneven_block(mode: ViewMode, cx: &mut TestAppContext) {
     let (text, match_line) = uneven_block_text();
     let files = files(&text);
