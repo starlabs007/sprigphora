@@ -142,8 +142,11 @@ pub struct PreviewView {
     selection: Option<Selection>,
     /// Set while the user drags to select.
     drag: Option<Drag>,
-    /// The text layouts that the last frame drew, for hit-testing.
+    /// The text layouts that the last frame drew, for hit-testing and
+    /// for [`Self::place_at_source`].
     hits: Hits,
+    /// The text that the layouts of `hits` show.
+    hits_text: Arc<PreviewText>,
     /// Scrolls the view while a drag is past its top or bottom edge.
     autoscroll: Option<Task<()>>,
     focus_handle: FocusHandle,
@@ -255,6 +258,7 @@ impl PreviewView {
             selection: None,
             drag: None,
             hits: Rc::default(),
+            hits_text: Arc::default(),
             autoscroll: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -920,16 +924,7 @@ impl PreviewView {
                     }
                     return;
                 };
-                // Above the item top if the match is on its first lines:
-                // then into the items before it.
-                let offset = y - item.top() - line_height * REVEAL_CONTEXT_LINES;
-                self.list.scroll_to(ListOffset {
-                    item_ix,
-                    offset_in_item: offset.max(px(0.)),
-                });
-                if offset < px(0.) {
-                    self.list.scroll_by(offset);
-                }
+                self.scroll_to_text_at(item_ix, item.top(), y, line_height);
                 self.scrolled_by_reveal(reveal);
                 self.reveal_ended();
                 cx.notify();
@@ -940,6 +935,72 @@ impl PreviewView {
             }
             None => tracing::debug!("the current match was not drawn: no scroll"),
         }
+    }
+
+    /// Scroll so that the text row at `y` (window coordinates of the last
+    /// frame) of the item `item_ix`, whose top was at `item_top`, is in
+    /// view with [`REVEAL_CONTEXT_LINES`] above it.
+    fn scroll_to_text_at(
+        &mut self,
+        item_ix: usize,
+        item_top: Pixels,
+        y: Pixels,
+        line_height: Pixels,
+    ) {
+        // Above the item top if the text is on its first lines: then into
+        // the items before it.
+        let offset = y - item_top - line_height * REVEAL_CONTEXT_LINES;
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: offset.max(px(0.)),
+        });
+        if offset < px(0.) {
+            self.list.scroll_by(offset);
+        }
+    }
+
+    /// Give the view the place of a search result (#191): the text of the
+    /// source bytes `source` in view with [`REVEAL_CONTEXT_LINES`] above
+    /// it, as [`Self::reveal_step`] puts it. The place comes from the text
+    /// layouts that the last frame drew, so it is exact also in a block
+    /// whose lines wrap to very different row counts, where the fraction
+    /// of the block by source line is far off. Then the reveal after it
+    /// finds the match in view and does not scroll. `false` (no scroll) if
+    /// the last frame did not draw that text (a block far from the view)
+    /// or drew another text: then the caller uses the fraction. Not a user
+    /// scroll: it sends no [`PreviewEvent::Scrolled`].
+    pub(crate) fn place_at_source(
+        &mut self,
+        source: &Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !Arc::ptr_eq(&self.hits_text, &self.doc.text) {
+            return false;
+        }
+        let Some(shown) = self.doc.text_of_source(source) else {
+            return false;
+        };
+        let text = &self.doc.text;
+        let Some(item_ix) = text
+            .piece_at(shown.start)
+            .map(|piece| text.pieces()[piece].item)
+        else {
+            return false;
+        };
+        let place = self.hits.borrow().iter().find_map(|hit| {
+            let local = shown.start.checked_sub(hit.range.start)?;
+            hit.range.contains(&shown.start).then_some(())?;
+            let point = hit.layout.position_for_index(local)?;
+            Some((point.y, hit.layout.line_height()))
+        });
+        let (Some((y, line_height)), Some(item)) = (place, self.list.bounds_for_item(item_ix))
+        else {
+            return false;
+        };
+        self.scroll_to_text_at(item_ix, item.top(), y, line_height);
+        self.last_scroll_top = self.list.logical_scroll_top();
+        cx.notify();
+        true
     }
 
     /// Put the block `item_ix` at the top and wait for the next frame.
@@ -1214,6 +1275,7 @@ impl Render for PreviewView {
         let view = cx.entity().downgrade();
         // The items of this frame give their text layouts again.
         self.hits.borrow_mut().clear();
+        self.hits_text = self.doc.text.clone();
         let text = self.doc.text.clone();
         let selection = self.selection.map(|selection| selection.range());
         let hits = self.hits.clone();

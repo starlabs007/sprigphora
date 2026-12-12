@@ -848,6 +848,12 @@ fn uneven_block_text() -> (String, usize) {
     (text, match_line)
 }
 
+/// How many times the preview of `document` moved from one frame to the
+/// next.
+fn preview_moves(document: &Entity<DocumentView>, cx: &TestAppContext) -> u64 {
+    cx.read(|cx| document.read(cx).preview_moves())
+}
+
 /// How many times a pane of `document` moved from one frame to the next.
 fn pane_moves(document: &Entity<DocumentView>, cx: &TestAppContext) -> u64 {
     cx.read(|cx| document.read(cx).pane_moves())
@@ -898,6 +904,79 @@ fn a_second_click_in_an_uneven_block_moves_no_pane_in_split_mode(cx: &mut TestAp
 #[gpui::test]
 fn a_second_click_in_an_uneven_block_moves_no_pane_in_read_mode(cx: &mut TestAppContext) {
     check_uneven_block(ViewMode::Read, cx);
+}
+
+/// V1.0-11 (#191): the uneven block shows (below
+/// [`SHOWN_BLOCKS_ABOVE`] blocks at the top of the preview), so the last
+/// frame drew the match. The first click places the
+/// preview by the text layout: it moves one time, and the reveal after it
+/// does not scroll. In a split mode the editor goes to its place too.
+/// The short paragraphs above the uneven block at the top of the preview
+/// before the click: the match shows, but not where the click puts it
+/// (with the block at the top, the match is already at that place).
+const SHOWN_BLOCKS_ABOVE: usize = 2;
+
+fn check_first_click_in_a_shown_uneven_block(mode: ViewMode, cx: &mut TestAppContext) {
+    let (text, match_line) = uneven_block_text();
+    let files = files(&text);
+    let flow = open_with(&files, cx);
+    let before = disk_of(&flow.root, &files);
+    let document = flow.open_tab("long.md", mode, cx);
+    draw_frames(flow.handle, cx);
+    let preview = cx.read(|cx| document.read(cx).preview().clone());
+    let (block, _) = cx
+        .read(|cx| {
+            preview
+                .read(cx)
+                .document()
+                .item_fraction_at_line((match_line - 1) as f64)
+        })
+        .unwrap();
+    preview.update(cx, |preview, cx| {
+        preview.set_scroll_top(
+            gpui::ListOffset {
+                item_ix: block - SHOWN_BLOCKS_ABOVE,
+                offset_in_item: gpui::px(0.),
+            },
+            cx,
+        )
+    });
+    flow.search("needle", cx);
+    draw_frames(flow.handle, cx);
+
+    let moves = preview_moves(&document, cx);
+    flow.open_result("long.md", cx);
+    draw_frames(flow.handle, cx);
+    assert_eq!(
+        preview_moves(&document, cx),
+        moves + 1,
+        "one move in {mode:?}, no scroll of the reveal after it"
+    );
+    assert!(preview_match_in_view(flow.handle, &document, cx));
+    if mode.shows_editor() {
+        let top = ((match_line - 1) as f64 - MATCH_CONTEXT_LINES) as usize;
+        assert_eq!(editor_top_row(&document, cx), top);
+    }
+    assert_eq!(disk_of(&flow.root, &files), before, "F-11");
+}
+
+#[gpui::test]
+fn a_first_click_in_a_shown_uneven_block_moves_once_in_split_vertical_mode(
+    cx: &mut TestAppContext,
+) {
+    check_first_click_in_a_shown_uneven_block(ViewMode::SplitVertical, cx);
+}
+
+#[gpui::test]
+fn a_first_click_in_a_shown_uneven_block_moves_once_in_split_horizontal_mode(
+    cx: &mut TestAppContext,
+) {
+    check_first_click_in_a_shown_uneven_block(ViewMode::SplitHorizontal, cx);
+}
+
+#[gpui::test]
+fn a_first_click_in_a_shown_uneven_block_moves_once_in_read_mode(cx: &mut TestAppContext) {
+    check_first_click_in_a_shown_uneven_block(ViewMode::Read, cx);
 }
 
 /// The window width after a resize, as a part of the old width.
