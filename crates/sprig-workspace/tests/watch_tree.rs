@@ -359,6 +359,10 @@ fn real_watcher_reports_a_new_file() {
 /// and the first marker event can come two times: in the replay, and again
 /// live, about one `DEBOUNCE_WINDOW` later. A late event of an older marker
 /// write must not end the sync, so the sync waits for the last file only.
+///
+/// The marker files stay in the workspace (and in the tree) until the test
+/// ends; a retry adds one more. A test that lists the root or reads its git
+/// status must skip the names that start with this prefix.
 const SYNC_MARKER: &str = ".sprig-test-sync";
 
 /// How long [`Real::sync`] waits for the marker event before it writes the
@@ -456,7 +460,9 @@ impl Real {
 
     /// Write a new [`SYNC_MARKER`] file (a new one again after each
     /// [`SYNC_RETRY`]) until the event of the last file shows, then forget
-    /// the events so far. Events of older marker files do not end the sync.
+    /// the events so far. Events of older marker files do not end the sync,
+    /// and a `Rescan` does not either: it touches every path below its
+    /// folder, so a `Rescan` of the root is not a sign of the marker event.
     fn sync(&mut self) {
         let deadline = std::time::Instant::now() + REAL_WATCH_TIMEOUT;
         loop {
@@ -470,14 +476,18 @@ impl Real {
                     break;
                 };
                 self.apply(&batch);
-                if batch.iter().any(|event| event.touches(&marker)) {
+                if batch
+                    .iter()
+                    .any(|event| !matches!(event, FsEvent::Rescan(_)) && event.touches(&marker))
+                {
                     self.events.clear();
                     return;
                 }
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "the watcher reports no event of {SYNC_MARKER}"
+                "the watcher reports no event of {}",
+                marker.display()
             );
         }
     }
