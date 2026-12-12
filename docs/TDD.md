@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Draft v0.76 (V1.0-15: events below a renamed folder, #199) |
+| Status | Draft v0.77 (V1.0-11: exact preview place of a search result in a drawn block, #191) |
 | Date | 2026-12-11 |
 | Based on | `docs/PRD.md` v0.25 |
 | Scope | v1.0 (MVP). Notes for v1.1 only where v1.0 must leave a seam. |
@@ -1336,12 +1336,23 @@ started, not a newer one in the field). `WorkspaceView::open_at_match`:
   (`Place::preview` is `None`, no reveal), as find does (owner, PR #167);
   a file that loads (a new tab) has no place to keep, so both panes go
   to the match.
-- The preview place is a fraction of the block (`item_fraction_at_line`).
-  In a block whose lines wrap to very different row counts, that is not
-  where the match is, so the reveal after the place moves the preview
-  again. That reveal is not a user scroll (`Reveal::quiet`): it sends no
-  `PreviewEvent::Scrolled`, so scroll sync does not move the editor from
-  its place. A second click on the same result, with no scroll and no
+- The preview place (V1.0-11, #191): if the last frame drew the text of
+  the match (`Place::preview_match`, the source bytes of the match), the
+  preview takes its place from that text layout
+  (`PreviewView::place_at_source`, the `TextLayout`s of the hit-testing
+  list, #166): the match line with 3 lines above it at the top, as the
+  reveal puts it. Then the reveal after the place finds the match in view
+  and does not scroll, so the preview moves one time. Else (a block far
+  from the view, a new text, an out-of-date result) the place is a
+  fraction of the block (`item_fraction_at_line`). In a block whose lines
+  wrap to very different row counts, that is not where the match is, so
+  the reveal after the place moves the preview again. That reveal is not
+  a user scroll (`Reveal::quiet`): it sends no `PreviewEvent::Scrolled`,
+  so scroll sync does not move the editor from its place. The exact place
+  is not used while the preview model is older than the text (a parse
+  waits or runs, or a large file has edits that only a save shows): the
+  bytes of the match would map through the old model. Scroll sync (§9.2)
+  still uses the fraction (#191 OQ-2). A second click on the same result, with no scroll and no
   new width since the reveal (`PreviewView::shows_revealed_current`), does
   not move the preview (V1.0-09). At another width the blocks wrap
   differently, so the click places and reveals again.
@@ -1586,8 +1597,9 @@ Implementation (M0, issue #26), in `sprig-ui/src/preview/`:
   (`window.defer`): no scroll if the match is in view, else the match line
   with 3 lines above it at the top. If the match was not drawn (far away,
   maybe not measured), its block goes to the top first, and the next frame
-  tries again (at most 3 times). The reveal after a place (open at match)
-  is quiet: its scroll is not a user scroll, so scroll sync does not
+  tries again (at most 3 times). Open at match places the preview by the
+  same rule from the last frame where it can (§8.4), so its reveal does
+  not scroll then. The reveal after a place (open at match) is quiet: its scroll is not a user scroll, so scroll sync does not
   follow it. When a reveal ends, the preview keeps the current match, the
   scroll top and the view width (`Revealed`); a new current match clears
   it. The wrapper of the piece with the match

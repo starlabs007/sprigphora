@@ -412,6 +412,10 @@ struct Place {
     editor: Option<f64>,
     /// `None`: the preview keeps its position.
     preview: Option<f64>,
+    /// The source bytes of a search match on the `preview` line: the
+    /// preview goes to them by the text layout of its last frame, if it
+    /// drew them (#191). Else by the fraction of the block.
+    preview_match: Option<(usize, usize)>,
     /// Hide the panes until the place applies ([`DocumentView::panes_hidden`]):
     /// their last layout can have another width or text, so the first
     /// frame would show other text. Not for a search result in a file that
@@ -425,6 +429,7 @@ impl Place {
         Self {
             editor,
             preview,
+            preview_match: None,
             hide_panes: true,
         }
     }
@@ -541,6 +546,8 @@ pub struct DocumentView {
     /// frames moved a pane ([`Self::pane_moves`]).
     drawn_scroll: Option<(Option<f64>, ListOffset)>,
     pane_moves: u64,
+    /// How many frames moved the preview ([`Self::preview_moves`]).
+    preview_moves: u64,
     remembered: Remembered,
     /// The pending place waits for the next render. A layout callback that
     /// an earlier frame queued would see the old layout: after a zoom, the
@@ -674,6 +681,7 @@ impl DocumentView {
             waiting_frames: 0,
             drawn_scroll: None,
             pane_moves: 0,
+            preview_moves: 0,
             remembered: Remembered::default(),
             place_waits_for_render: false,
             placing_editor: false,
@@ -1229,6 +1237,15 @@ impl DocumentView {
         self.pane_moves
     }
 
+    /// How many times the preview moved from one frame to the next. Tests
+    /// read it: the first click on a result in a block that shows moves
+    /// the preview once, with no scroll of the reveal after it (#191). The
+    /// editor is not counted here: its scroll reads its new place only
+    /// after the layout that applies it, so its move counts a frame late.
+    pub fn preview_moves(&self) -> u64 {
+        self.preview_moves
+    }
+
     /// The find bar, while it is open.
     pub fn find_bar(&self) -> Option<&Entity<FindBar>> {
         self.find_bar.as_ref()
@@ -1672,6 +1689,7 @@ impl DocumentView {
             if self.mode.shows_preview() && self.preview.read(cx).shows_revealed_current() {
                 if let Some(place) = &mut self.pending_place {
                     place.preview = None;
+                    place.preview_match = None;
                 }
                 self.reveal_after_place = false;
             }
@@ -1733,6 +1751,7 @@ impl DocumentView {
         self.pending_place = Some(Place {
             editor: Some((line - MATCH_CONTEXT_LINES).max(0.)),
             preview: (!keep_preview).then_some(line),
+            preview_match: (found && !keep_preview).then_some((selection.start, selection.end)),
             hide_panes,
         });
         self.remembered = Remembered::default();
@@ -2829,6 +2848,13 @@ impl DocumentView {
         }
     }
 
+    /// Whether the preview model is of the current text: no parse waits,
+    /// runs or waits to show, and a large file has no edits that only a
+    /// save or ⌘R shows (TDD §11.4).
+    fn preview_has_text(&self) -> bool {
+        self.parse_task.is_none() && self.pending_doc.is_none() && !self.preview_stale
+    }
+
     /// Gives the panes the pending place. It runs after their layout,
     /// because a new width wraps the lines differently.
     fn apply_place(&mut self, cx: &mut Context<Self>) {
@@ -2852,7 +2878,18 @@ impl DocumentView {
         // the preview. The user can scroll the preview at once.
         self.drive(Side::Preview, cx);
         if let Some(line) = place.preview.filter(|_| self.mode.shows_preview()) {
-            let target = self.preview.read(cx).document().item_fraction_at_line(line);
+            // A search match that the last frame drew: its exact place, so
+            // the reveal after it does not scroll again (#191). Not while
+            // the preview model is older than the text: the bytes of the
+            // match would map through its old source map.
+            let exact = self.preview_has_text()
+                && place.preview_match.is_some_and(|(start, end)| {
+                    self.preview
+                        .update(cx, |preview, cx| preview.place_at_source(&(start..end), cx))
+                });
+            let target = (!exact)
+                .then(|| self.preview.read(cx).document().item_fraction_at_line(line))
+                .flatten();
             if let Some((item_ix, fraction)) = target {
                 self.preview.update(cx, |preview, cx| {
                     preview.place_at_fraction(item_ix, fraction, cx)
@@ -3353,12 +3390,13 @@ impl Render for DocumentView {
                 .map(|editor| editor.read(cx).scroll_y_f64()),
             self.preview.read(cx).scroll_top(),
         );
-        if self
-            .drawn_scroll
-            .replace(scroll)
-            .is_some_and(|last| last != scroll)
-        {
-            self.pane_moves += 1;
+        if let Some(last) = self.drawn_scroll.replace(scroll) {
+            if last != scroll {
+                self.pane_moves += 1;
+            }
+            if last.1 != scroll.1 {
+                self.preview_moves += 1;
+            }
         }
         // The disk bar above the panes; the panes take the rest.
         let root = v_flex()
