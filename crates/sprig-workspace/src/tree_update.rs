@@ -458,8 +458,10 @@ mod tests {
     #[test]
     fn a_folder_move_with_no_event_below_it_adds_no_rescan() {
         let (_dir, root, loaded) = moved_folder();
+        fs::write(root.join("docs/other.md"), "x").unwrap();
         let batch = [
-            FsEvent::Modified(root.join("other/sub/b.md")),
+            // Shown, but not below the moved folder: not held.
+            FsEvent::Modified(root.join("docs/other.md")),
             folder_move(&root),
             // After the move: not held.
             FsEvent::Modified(root.join("docs/sub/b.md")),
@@ -467,6 +469,10 @@ mod tests {
         assert_eq!(
             resolve_tree_changes(&batch, &root, &loaded),
             [
+                TreeChange::Exists {
+                    path: root.join("docs/other.md"),
+                    kind: NodeKind::File
+                },
                 folder_moved(&root),
                 TreeChange::Gone(root.join("docs/sub/b.md"))
             ]

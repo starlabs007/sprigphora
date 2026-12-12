@@ -1035,11 +1035,17 @@ Batch handling (W-7, F-5):
   fix: a `Removed(old/x.md)` before the rename is a real delete. The
   rescan reads the disk and keeps the ids of the nodes that still exist,
   so a change, a delete and a new file are all right. A batch with no
-  such event gets no rescan. An event below the `to` of a later rename is
+  such event gets no rescan. Cost: the rescan reads all loaded folders at
+  and below `to`, not only the folders of the held events (#199 OQ-1;
+  only in a batch with a held event). An event below the `to` of a later rename is
   not held: `to` is not a loaded folder before the batch, so the event is
   dropped, and the rescan reads that folder (#199 OQ-2). Known limit
   (#196): if the two events come in two batches, the node is still new
-  (OQ-3). On `Rescan`, the loaded folders at and below that
+  (OQ-3). Known limit (review of #201): if the moved folder is being
+  expanded (its first read runs) when the batch comes, that read uses the
+  old path and fails, the folder shows closed, and the held event is lost
+  until the folder is expanded again. This was so before #199 too. On
+  `Rescan`, the loaded folders at and below that
   folder are read again in the background. Batches apply in order, and a
   batch waits for the rescan reads of the batch before it. An event in a
   folder whose first read (an expand) runs makes that folder read again

@@ -332,7 +332,9 @@ fn a_new_file_in_a_folder_before_its_move_shows() {
 }
 
 /// A folder moved out of the workspace: the events in it change nothing
-/// that shows, and nothing of it is left.
+/// that shows, and nothing of it is left. This also passes without the
+/// rule of #199 (a move out is not a plain rename, so nothing is held): it
+/// guards that the rule does not hold events for such a move.
 #[test]
 fn a_write_in_a_folder_before_its_move_out_of_the_workspace() {
     let mut flow = Flow::new();
